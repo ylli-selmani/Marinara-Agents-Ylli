@@ -54,7 +54,7 @@ export interface LmEntryNode {
   constant: boolean;
   locked: boolean;
   selective?: boolean;
-  selectiveLogic?: "andAny" | "andAll" | "notAny" | "notAll";
+  selectiveLogic?: "andAny" | "andAll" | "orAny" | "notAny" | "notAll";
   useRegex?: boolean;
   matchWholeWords?: boolean;
   caseSensitive?: boolean;
@@ -126,7 +126,7 @@ export interface LmBuiltGraph {
 }
 
 export type LmRetrievalReasonKind =
-  "constant" | "keyword" | "bm25" | "semantic" | "location" | "graph_1hop" | "card_inherited" | "card_sheet";
+  "constant" | "keyword" | "bm25" | "semantic" | "location" | "graph_1hop" | "primed" | "card_inherited" | "card_sheet";
 
 export interface LmRetrievalReason {
   kind: LmRetrievalReasonKind;

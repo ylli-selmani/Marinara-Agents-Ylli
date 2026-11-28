@@ -21,6 +21,8 @@ import {
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/graph-model.js";
 import { collectLinkedCastForLorebooks } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/compendium-helpers.js";
 import { simulateLorebookRetrieval } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/retrieval.js";
+import { parseSelectiveLogic } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
+import { gateCandidates } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
 import {
   CompendiumStoreError,
   createCompendium,
@@ -872,6 +874,320 @@ for (const relation of LM_RELATIONS) {
   );
 }
 assert.ok(LM_RELATION_VALUES.includes("is_a") && LM_RELATION_VALUES.includes("leads"), "is_a and leads are offered");
+assert.ok(
+  ["uses", "family_of", "lover_of"].every((rel) => LM_RELATION_VALUES.includes(rel)),
+  "uses, family_of and lover_of are offered",
+);
+assert.ok(
+  ["family_of", "lover_of"].every((rel) => SYMMETRIC_RELATIONS.has(rel)),
+  "family_of and lover_of are symmetric",
+);
+
+// ── D2 Relation semantics: 1-way vs ↔, priming, owns/uses, leads, ↔ part_of 2-hop, selectiveLogic ──
+{
+  const tpl = simNodes.find((n) => n.ref === "lore:class1a") as LmEntryNode;
+  const makeEntry = (id: string, name: string, overrides: Partial<LmEntryNode> = {}): LmEntryNode => ({
+    ...tpl,
+    ref: `lore:${id}`,
+    id,
+    name,
+    keys: [name],
+    secondaryKeys: [],
+    content: `${name} details.`,
+    tag: "lore",
+    family: "lore",
+    relationships: {},
+    ...overrides,
+  });
+
+  // 1) 1-way part_of vs ↔ part_of, plus primed secondary key unlock
+  const kitty = makeEntry("kitty", "Kitty", {
+    keys: ["Kitty"],
+    relationships: { "kitty-rl": "part_of" },
+  });
+  const kittyRl = makeEntry("kitty-rl", "Kitty RL", {
+    keys: ["Kitty RL"],
+    relationships: { kitty: "part_of" },
+  });
+  const kittyAbilities = makeEntry("kitty-abilities", "Kitty - Abilities", {
+    keys: ["Kitty"],
+    secondaryKeys: ["phase", "intangible"],
+    selective: true,
+    selectiveLogic: "andAny",
+    relationships: { kitty: "part_of" },
+  });
+  const partOfPayload: LmGraphPayload = { ...simPayload, nodes: [kitty, kittyRl, kittyAbilities] };
+
+  const kittyOnly = simulateLorebookRetrieval(partOfPayload, {
+    queryText: "Kitty walks into the kitchen.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(
+    kittyOnly.activated.some((a) => a.entry.ref === kittyRl.ref),
+    "↔ part_of pulls sibling entry",
+  );
+  assert.ok(
+    !kittyOnly.activated.some((a) => a.entry.ref === kittyAbilities.ref),
+    "1-way part_of does not auto-dump ability sheet when parent is active",
+  );
+
+  const kittyAbilityDirect = simulateLorebookRetrieval(partOfPayload, {
+    queryText: "Kitty can phase cleanly.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(
+    kittyAbilityDirect.activated.some((a) => a.entry.ref === kitty.ref),
+    "ability sheet pulls parent via 1-way part_of",
+  );
+
+  const primedUnlock = simulateLorebookRetrieval(partOfPayload, {
+    queryText: "Kitty stands ready. Can you phase through the wall?",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  const unlockedAbilities = primedUnlock.activated.find((a) => a.entry.ref === kittyAbilities.ref);
+  assert.ok(
+    unlockedAbilities,
+    "active Kitty primes Kitty - Abilities so secondary key 'phase' unlocks even without 'Kitty'",
+  );
+  // Also verify without the word "Kitty" in queryText via card/seed or secondary-only phrase:
+  const primedNoPrimaryName = simulateLorebookRetrieval(
+    {
+      ...simPayload,
+      nodes: [
+        makeEntry("kitty-card-host", "Shadowcat", {
+          keys: [],
+          characterFilterMode: "exclude",
+          characterFilterIds: ["shadowcat"],
+          relationships: { "char:shadowcat": "represents" },
+        }),
+        makeEntry("phase-sheet", "Shadowcat - Abilities", {
+          keys: ["Shadowcat"],
+          secondaryKeys: ["phase", "intangible"],
+          selective: true,
+          selectiveLogic: "andAny",
+          relationships: { "kitty-card-host": "part_of" },
+        }),
+        {
+          nodeType: "character",
+          ref: "char:shadowcat",
+          id: "shadowcat",
+          name: "Shadowcat",
+          description: "",
+          aliases: [],
+          family: "character",
+        },
+      ],
+    },
+    {
+      queryText: "Can you phase through the wall?",
+      activeCharacterIds: ["shadowcat"],
+      tokenBudget: 2000,
+      maxOneHop: 6,
+      maxTextHits: 0,
+    },
+  );
+  const unlockedNoName = primedNoPrimaryName.activated.find((a) => a.entry.ref === "lore:phase-sheet");
+  assert.ok(
+    unlockedNoName,
+    "active Character Card primes sub-sheet so secondary key fires without primary key in chat",
+  );
+  assert.ok(unlockedNoName.reasons.some((r) => r.kind === "keyword"));
+  assert.ok(unlockedNoName.reasons.some((r) => r.kind === "primed"));
+  assert.equal(gateCandidates(primedNoPrimaryName).length, 0, "keyword + primed is trusted and skips Stage 2 gate");
+  assert.ok(unlockedAbilities?.reasons.some((r) => r.kind === "keyword"));
+
+  // 2) Primed BM25 boost lets a borderline linked child beat bm25Floor when primed, stays out when unprimed
+  const fillerEntries = Array.from({ length: 12 }, (_, idx) =>
+    makeEntry(`filler-${idx}`, `Filler ${idx}`, {
+      keys: [`unique_filler_${idx}`],
+      content: `Unrelated dungeon topic ${idx}.`,
+    }),
+  );
+  const beaconParent = makeEntry("beacon-parent", "Beacon Tower", {
+    keys: ["Beacon Tower"],
+    content: "Signal watchtower.",
+  });
+  const borderlineChild = makeEntry("borderline-child", "Tower Bells", {
+    keys: ["Tower Bells"],
+    content: "Heavy iron bronze chimes rung during midnight storm.",
+    relationships: { "beacon-parent": "part_of" },
+  });
+  const strongHit = makeEntry("strong-hit", "Midnight Storm", {
+    keys: ["unrelated-key"],
+    content: "Midnight storm thunder lightning blizzard storm.",
+  });
+  const bm25PrimePayload: LmGraphPayload = {
+    ...simPayload,
+    nodes: [beaconParent, borderlineChild, strongHit, ...fillerEntries],
+  };
+  const unprimedBm25 = simulateLorebookRetrieval(bm25PrimePayload, {
+    queryText: "A fierce midnight thunder blizzard lightning storm hits the harbor.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 5,
+  });
+  assert.ok(
+    !unprimedBm25.activated.some((a) => a.entry.ref === borderlineChild.ref),
+    "borderline child stays below relative BM25 floor when parent is inactive",
+  );
+  const primedBm25 = simulateLorebookRetrieval(bm25PrimePayload, {
+    queryText: "At Beacon Tower, a fierce midnight thunder blizzard lightning storm hits the harbor.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 5,
+  });
+  const boosted = primedBm25.activated.find((a) => a.entry.ref === borderlineChild.ref);
+  assert.ok(boosted, "active parent primes borderline child over relaxed BM25 floor");
+  assert.ok(boosted.reasons.some((r) => r.kind === "primed"));
+  assert.ok(
+    gateCandidates(primedBm25).some((item) => item.entry.ref === borderlineChild.ref),
+    "bm25 + primed remains eligible for Stage 2 verification",
+  );
+
+  // 3) owns & uses are prime-only in 1-way, strong pull when ↔
+  const wizard = makeEntry("wizard", "Merlin", {
+    keys: ["Merlin"],
+    relationships: { fireball: "uses", excal: "owns", staff: "uses" },
+  });
+  const staff = makeEntry("staff", "Elder Staff", {
+    keys: ["Elder Staff"],
+    relationships: { wizard: "uses" },
+  });
+  const fireball = makeEntry("fireball", "Fireball", {
+    keys: ["Fireball"],
+    secondaryKeys: ["ignite"],
+  });
+  const excal = makeEntry("excal", "Iron Sword", { keys: ["Iron Sword"] });
+  const possPayload: LmGraphPayload = { ...simPayload, nodes: [wizard, staff, fireball, excal] };
+
+  const wizardActive = simulateLorebookRetrieval(possPayload, {
+    queryText: "Merlin adjusts his hat.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(!wizardActive.activated.some((a) => a.entry.ref === fireball.ref), "1-way uses does not auto-pull spell");
+  assert.ok(!wizardActive.activated.some((a) => a.entry.ref === excal.ref), "1-way owns does not auto-pull item");
+  assert.ok(
+    wizardActive.activated.some((a) => a.entry.ref === staff.ref),
+    "↔ uses signature link pulls both ways",
+  );
+
+  const fireballMentioned = simulateLorebookRetrieval(possPayload, {
+    queryText: "A Fireball explodes.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(
+    !fireballMentioned.activated.some((a) => a.entry.ref === wizard.ref),
+    "1-way uses reverse never dumps user",
+  );
+
+  const wizardCastsIgnite = simulateLorebookRetrieval(possPayload, {
+    queryText: "Merlin gestures to ignite the brazier.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(
+    wizardCastsIgnite.activated.some((a) => a.entry.ref === fireball.ref),
+    "1-way uses primes Fireball so its secondary key triggers when relevant",
+  );
+
+  // 4) leads is 1-way out unless ↔, social links pull out or ↔
+  const queen = makeEntry("queen", "Syliveera", { keys: ["Syliveera"], relationships: { court: "leads" } });
+  const court = makeEntry("court", "Unseelie Court", { keys: ["Unseelie Court"] });
+  const partner = makeEntry("partner", "Elric", { keys: ["Elric"], relationships: { queen: "lover_of" } });
+  const leadsPayload: LmGraphPayload = { ...simPayload, nodes: [queen, court, partner] };
+
+  const atCourt = simulateLorebookRetrieval(leadsPayload, {
+    queryText: "Inside the Unseelie Court halls.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(!atCourt.activated.some((a) => a.entry.ref === queen.ref), "1-way leads does not dump leader from faction");
+
+  const queenSpeaks = simulateLorebookRetrieval(leadsPayload, {
+    queryText: "Syliveera enters.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 0,
+  });
+  assert.ok(
+    queenSpeaks.activated.some((a) => a.entry.ref === court.ref),
+    "1-way leads pulls led faction",
+  );
+
+  // 5) ↔ part_of 2-hop hitchhike
+  const stu = makeEntry("stu", "Deku", { keys: ["Deku"], relationships: { ua1a: "member_of" } });
+  const ua1a = makeEntry("ua1a", "Class 1-A", { keys: ["Class 1-A"], relationships: { roster: "part_of" } });
+  const roster = makeEntry("roster", "Class 1-A Roster", {
+    keys: ["Class 1-A Roster"],
+    relationships: { ua1a: "part_of" },
+  });
+  const subNote = makeEntry("sub-note", "Homeroom Note", {
+    keys: ["Homeroom Note"],
+    relationships: { ua1a: "part_of" },
+  });
+  const hitchRes = simulateLorebookRetrieval(
+    { ...simPayload, nodes: [stu, ua1a, roster, subNote] },
+    { queryText: "Deku arrives.", activeCharacterIds: [], tokenBudget: 2000, maxOneHop: 6, maxTextHits: 0 },
+  );
+  assert.ok(
+    hitchRes.activated.some((a) => a.entry.ref === ua1a.ref),
+    "member_of pulls 1-hop group",
+  );
+  assert.ok(
+    hitchRes.activated.some((a) => a.entry.ref === roster.ref),
+    "↔ part_of sibling hitchhikes as 2-hop",
+  );
+  assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "1-way part_of does not hitchhike");
+
+  // 6) parseSelectiveLogic & orAny
+  assert.equal(parseSelectiveLogic("and"), "andAny");
+  assert.equal(parseSelectiveLogic("and_all"), "andAll");
+  assert.equal(parseSelectiveLogic("or"), "orAny");
+  assert.equal(parseSelectiveLogic("not"), "notAny");
+  assert.equal(parseSelectiveLogic("not_all"), "notAll");
+  const orEntry = makeEntry("or-entry", "Or Lore", {
+    keys: ["AlphaPrimary"],
+    secondaryKeys: ["BetaSecondary"],
+    selective: true,
+    selectiveLogic: "orAny",
+  });
+  const orRes = simulateLorebookRetrieval(
+    { ...simPayload, nodes: [orEntry] },
+    {
+      queryText: "Only BetaSecondary appears.",
+      activeCharacterIds: [],
+      tokenBudget: 2000,
+      maxOneHop: 0,
+      maxTextHits: 0,
+    },
+  );
+  assert.ok(
+    orRes.activated.some((a) => a.entry.ref === orEntry.ref),
+    "orAny triggers on secondary key alone",
+  );
+}
 
 const disabledBookRes = simulateLorebookRetrieval(
   { ...simPayload, lorebooks: simPayload.lorebooks.map((b) => ({ ...b, enabled: false })) },

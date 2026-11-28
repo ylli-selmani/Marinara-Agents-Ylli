@@ -81,12 +81,15 @@ const ARROW_MENTION_LIT_ID = "lm-graph-arrow-mention-lit";
 const RELATION_COLORS: Record<string, string> = {
   ally_of: "#22c55e",
   rival_of: "#ef4444",
+  family_of: "#fb923c",
+  lover_of: "#f43f5e",
   located_in: "#14b8a6",
   part_of: "#a855f7",
   member_of: "#6366f1",
   is_a: "#ec4899",
   leads: "#eab308",
   owns: "#f59e0b",
+  uses: "#38bdf8",
   represents: "#06b6d4",
 };
 

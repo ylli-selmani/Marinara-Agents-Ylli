@@ -65,6 +65,8 @@ function loreFingerprint(payload: LmGraphPayload): string {
             node.tag,
             node.enabled,
             node.constant,
+            node.selective ?? false,
+            node.selectiveLogic ?? "andAny",
             node.relationships,
             node.characterFilterMode,
             node.characterFilterIds,

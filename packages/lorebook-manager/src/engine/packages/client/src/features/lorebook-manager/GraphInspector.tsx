@@ -510,7 +510,7 @@ export function GraphInspector({
     return {
       allowed: false,
       reason: cardWithEntry
-        ? "Cards and personas can't store links, so Both ways with them only works for related_to, ally_of or rival_of"
+        ? "Cards and personas can't store links, so Both ways with them only works for symmetric relations (related_to, family_of, lover_of, ally_of, rival_of)"
         : "Both sides must be lorebook entries for Both ways",
     };
   };

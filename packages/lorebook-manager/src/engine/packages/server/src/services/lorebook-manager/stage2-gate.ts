@@ -44,8 +44,8 @@ export interface GateOutcome {
   info: LmGateRunInfo | null;
 }
 
-/** Shared words (BM25) and meaning (similarity) are guesses; keys, constants, location and links are not. */
-const LOOSE_REASONS = new Set(["bm25", "semantic"]);
+/** Shared words (BM25), meaning (similarity) and primed text boosts are guesses; keys, constants, location and links are not. */
+const LOOSE_REASONS = new Set(["bm25", "semantic", "primed"]);
 
 /**
  * The uncertain tail: entries found only by shared words or by meaning, nothing stronger. Keyword, constant, location

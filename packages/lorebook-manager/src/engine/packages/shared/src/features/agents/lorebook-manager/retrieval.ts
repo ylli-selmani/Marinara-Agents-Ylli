@@ -1,5 +1,5 @@
 import { stubSheetLines } from "./sheets.js";
-import { parseEntityRef, representedCardIds } from "./entity-ref.js";
+import { isImpliedMutualLink, parseEntityRef, representedCardIds } from "./entity-ref.js";
 import type {
   LmBm25Strictness,
   LmEntryNode,
@@ -288,19 +288,40 @@ function findMatchingKey(entry: LmEntryNode, text: string): string | null {
     matchWholeWords: entry.matchWholeWords,
     useRegex: entry.useRegex,
   };
-  const matchedPrimary = entry.keys.find((key) => tokenMatchesText(key, text, opts));
-  if (!matchedPrimary) return null;
-
+  const matchedPrimary = entry.keys.find((key) => tokenMatchesText(key, text, opts)) ?? null;
   if (!entry.selective || entry.secondaryKeys.length === 0) return matchedPrimary;
 
-  const secondaryMatches = entry.secondaryKeys.filter((key) => tokenMatchesText(key, text, opts)).length;
+  const matchedSecondary = entry.secondaryKeys.filter((key) => tokenMatchesText(key, text, opts));
   const logic = entry.selectiveLogic ?? "andAny";
-  if (logic === "andAny" && secondaryMatches === 0) return null;
-  if (logic === "andAll" && secondaryMatches < entry.secondaryKeys.length) return null;
-  if (logic === "notAny" && secondaryMatches > 0) return null;
-  if (logic === "notAll" && secondaryMatches >= entry.secondaryKeys.length) return null;
+  if (logic === "orAny") return matchedPrimary ?? matchedSecondary[0] ?? null;
+  if (!matchedPrimary) return null;
+  if (logic === "andAny" && matchedSecondary.length === 0) return null;
+  if (logic === "andAll" && matchedSecondary.length < entry.secondaryKeys.length) return null;
+  if (logic === "notAny" && matchedSecondary.length > 0) return null;
+  if (logic === "notAll" && matchedSecondary.length >= entry.secondaryKeys.length) return null;
 
   return matchedPrimary;
+}
+
+/**
+ * When an entry is primed by an active linked parent/card, the primary key is treated as satisfied so its secondary
+ * keys can act as direct trigger conditions (for example, "Kitty - Abilities" needing only "phase" while Kitty is
+ * active), regardless of whether the raw entry's `selective` switch is toggled on.
+ */
+function findPrimedSecondaryKey(entry: LmEntryNode, text: string): string | null {
+  if (!text.trim() || entry.secondaryKeys.length === 0) return null;
+  const logic = entry.selectiveLogic ?? "andAny";
+  if (logic === "notAny" || logic === "notAll") return null;
+  const opts = {
+    caseSensitive: entry.caseSensitive,
+    matchWholeWords: entry.matchWholeWords,
+    useRegex: entry.useRegex,
+  };
+  const matchedSecondary = entry.secondaryKeys.filter((key) => tokenMatchesText(key, text, opts));
+  if (logic === "andAll") {
+    return matchedSecondary.length === entry.secondaryKeys.length ? (matchedSecondary[0] ?? null) : null;
+  }
+  return matchedSecondary[0] ?? null;
 }
 
 function tokenizeBm25(text: string, extraStopwords?: ReadonlySet<string>): string[] {
@@ -402,36 +423,37 @@ function computeBm25Scores(
   return scores;
 }
 
+const POSSESSIVE_RELATIONS = new Set(["owns", "uses", "has"]);
+
+function relationWeight(base: string): number {
+  if (base === "part_of") return 1.0;
+  if (base === "located_in") return 0.85;
+  if (base === "leads") return 0.8;
+  if (base === "is_a" || base === "member_of") return 0.75;
+  if (POSSESSIVE_RELATIONS.has(base)) return 0.7;
+  if (base === "family_of" || base === "lover_of") return 0.6;
+  if (base === "ally_of" || base === "rival_of") return 0.55;
+  return 0.4;
+}
+
 function oneHopPolicy(
   relation: string,
-  direction: "out" | "in",
-  seedMatchedLocation: boolean,
-  viaCardInherited: boolean,
-): { weight: number; floor: number } {
+  direction: "out" | "in" | "both",
+): { weight: number; autoPull: boolean; primesNeighbor: boolean } {
   const base = relation.trim().toLowerCase();
-  if (base === "part_of") return { weight: 1.0, floor: 0 };
-  if (base === "located_in") {
-    // Outgoing only, like is_a: a place inside Konoha brings Konoha, never Konoha every place in it (Ylli's round 5:
-    // the World State naming Konoha pulled the Inuzuka Clan, the Memorial Stone and the Orphanage).
-    if (direction === "in") return { weight: 0.85, floor: Number.POSITIVE_INFINITY };
-    return { weight: 0.85, floor: seedMatchedLocation || viaCardInherited ? 0 : 0.4 };
+  const weight = relationWeight(base);
+  if (direction === "both") {
+    return { weight, autoPull: true, primesNeighbor: false };
   }
-  if (base === "is_a" || base === "member_of") {
-    // Outgoing only: a child brings its kind (Shiza pulls Dark Fae), a member its group. Never the other way: "Jutsu"
-    // pulled every jutsu under it (Ylli's round 4); an instance needs its own match to come in.
-    return { weight: 0.75, floor: direction === "out" ? 0 : Number.POSITIVE_INFINITY };
+  if (POSSESSIVE_RELATIONS.has(base)) {
+    // 1-way owns/uses/has never auto-dumps inventory or abilities; owner/user -> item/ability primes it only.
+    return { weight, autoPull: false, primesNeighbor: direction === "out" };
   }
-  if (base === "leads") {
-    // A leader and their group travel together both ways (mentioning the court brings its queen).
-    return { weight: 0.8, floor: 0 };
+  if (direction === "out") {
+    return { weight, autoPull: true, primesNeighbor: false };
   }
-  if (base === "owns") {
-    return { weight: 0.7, floor: viaCardInherited || direction === "out" ? 0 : 0.6 };
-  }
-  if (base === "ally_of" || base === "rival_of") {
-    return { weight: 0.55, floor: viaCardInherited ? 0 : 0.5 };
-  }
-  return { weight: 0.4, floor: viaCardInherited ? 0 : 0.8 };
+  // 1-way reverse (parent/target -> child/sender): never auto-pulls, primes child/sender instead.
+  return { weight, autoPull: false, primesNeighbor: true };
 }
 
 /**
@@ -683,76 +705,6 @@ export function simulateLorebookRetrieval(
     }
   }
 
-  if (maxTextHits > 0) {
-    const textPool = eligibleEntries.filter((entry) => !directCandidates.has(entry.ref));
-    const bm25Ranked = textPool
-      .map((entry) => ({ entry, hit: bm25Scores.get(entry.ref) }))
-      .filter((item): item is { entry: LmEntryNode; hit: { score: number; matchedTerms: string[] } } =>
-        Boolean(item.hit && item.hit.score >= bm25Floor),
-      )
-      .sort((a, b) => b.hit.score - a.hit.score);
-    const semanticRanked = semanticScores
-      ? textPool
-          .map((entry) => ({ entry, similarity: semanticHit(entry.ref) }))
-          .filter((item): item is { entry: LmEntryNode; similarity: number } => item.similarity !== null)
-          .sort((a, b) => b.similarity - a.similarity)
-      : [];
-
-    // Reciprocal rank fusion only orders the pool; scores stay on the text-score scale the rest of Stage 1 compares.
-    // Without semantic scores this is the BM25 order, so the result is the same as text matching alone.
-    const RRF_K = 60;
-    const fused = new Map<
-      string,
-      { entry: LmEntryNode; rrf: number; bm25?: { score: number; matchedTerms: string[] }; similarity?: number }
-    >();
-    bm25Ranked.forEach(({ entry, hit }, index) => {
-      fused.set(entry.ref, { entry, rrf: 1 / (RRF_K + index + 1), bm25: hit });
-    });
-    semanticRanked.forEach(({ entry, similarity }, index) => {
-      const existing = fused.get(entry.ref);
-      if (existing) {
-        existing.rrf += 1 / (RRF_K + index + 1);
-        existing.similarity = similarity;
-      } else {
-        fused.set(entry.ref, { entry, rrf: 1 / (RRF_K + index + 1), similarity });
-      }
-    });
-
-    // Meaning-only picks get at most half the text slots, so they can't push every text match out.
-    const maxMeaningOnly = Math.ceil(maxTextHits / 2);
-    let taken = 0;
-    let meaningOnlyTaken = 0;
-    const ordered = [...fused.values()].sort(
-      (a, b) =>
-        b.rrf - a.rrf || (b.bm25?.score ?? 0) - (a.bm25?.score ?? 0) || (b.similarity ?? 0) - (a.similarity ?? 0),
-    );
-    for (const item of ordered) {
-      if (taken >= maxTextHits) break;
-      if (!item.bm25) {
-        if (meaningOnlyTaken >= maxMeaningOnly) continue;
-        meaningOnlyTaken += 1;
-      }
-      taken += 1;
-      const reasons: LmRetrievalReason[] = [];
-      let score = 0;
-      if (item.bm25) {
-        score += item.bm25.score;
-        reasons.push(formatBm25Reason(item.bm25));
-      }
-      if (item.similarity !== undefined) {
-        score += item.similarity * SEMANTIC_WEIGHT;
-        reasons.push(formatSemanticReason(item.similarity));
-      }
-      directCandidates.set(item.entry.ref, {
-        entry: item.entry,
-        tier: "direct",
-        score,
-        reasons,
-        matchedLocation: false,
-      });
-    }
-  }
-
   // Build bidirectional lore adjacency, merging opposing out/in links of the same relation into <->.
   type AdjLink = { neighborRef: string; relation: string; direction: "out" | "in" | "both" };
   const adjacency = new Map<string, AdjLink[]>();
@@ -791,12 +743,191 @@ export function simulateLorebookRetrieval(
         upsertAdj(entry.ref, target.ref, rel, "out");
         upsertAdj(target.ref, entry.ref, rel, "in");
       } else if (parsed.kind === "char") {
+        const mutual = isImpliedMutualLink(parsed.ref, rel);
         for (const stubRef of stubRefsByCardId.get(parsed.id) ?? []) {
           if (stubRef === entry.ref) continue;
           upsertAdj(entry.ref, stubRef, rel, "out");
           upsertAdj(stubRef, entry.ref, rel, "in");
+          if (mutual) {
+            upsertAdj(entry.ref, stubRef, rel, "in");
+            upsertAdj(stubRef, entry.ref, rel, "out");
+          }
         }
       }
+    }
+  }
+
+  // Stage 1b — Priming pass: active entries & cards prime their linked sub-entries/children (unlocking secondary
+  // keys and softening text/meaning thresholds) without dumping unmentioned neighbours into context.
+  const primingSeeds = new Map<string, string>();
+  for (const [ref, direct] of directCandidates) {
+    if (direct.score >= 2.2) primingSeeds.set(ref, direct.entry.name);
+  }
+  for (const [ref, cardName] of cardInheritedSeeds) {
+    if (!primingSeeds.has(ref)) {
+      primingSeeds.set(ref, cardName || entriesByRef.get(ref)?.name || ref);
+    }
+  }
+
+  type PrimeSource = { seedRef: string; seedName: string; relation: string; weight: number };
+  const primedByRef = new Map<string, PrimeSource>();
+  for (const [seedRef, seedName] of primingSeeds) {
+    for (const link of adjacency.get(seedRef) ?? []) {
+      if (!eligibleSet.has(link.neighborRef) || directCandidates.has(link.neighborRef)) continue;
+      const policy = oneHopPolicy(link.relation, link.direction);
+      if (!policy.primesNeighbor) continue;
+      const prev = primedByRef.get(link.neighborRef);
+      if (!prev || policy.weight > prev.weight) {
+        primedByRef.set(link.neighborRef, {
+          seedRef,
+          seedName,
+          relation: link.relation,
+          weight: policy.weight,
+        });
+      }
+    }
+  }
+
+  for (const [ref, prime] of primedByRef) {
+    const entry = entriesByRef.get(ref);
+    if (!entry) continue;
+    const secondaryHit = findPrimedSecondaryKey(entry, queryText);
+    if (!secondaryHit) continue;
+    const reasons: LmRetrievalReason[] = [
+      { kind: "keyword", detail: `Secondary key "${secondaryHit}" (primed)`, score: 10 },
+      {
+        kind: "primed",
+        detail: `Primed by ${prime.seedName} (${prime.relation})`,
+        score: 1,
+        fromRef: prime.seedRef,
+        relation: prime.relation,
+      },
+    ];
+    let score = 11;
+    const bm25Hit = bm25Scores.get(ref);
+    if (bm25Hit && bm25Hit.score >= 2.0) {
+      score += bm25Hit.score;
+      reasons.push(formatBm25Reason(bm25Hit));
+    }
+    const similarity = semanticHit(ref);
+    if (similarity !== null) {
+      score += similarity * SEMANTIC_WEIGHT;
+      reasons.push(formatSemanticReason(similarity));
+    }
+    directCandidates.set(ref, { entry, tier: "direct", score, reasons, matchedLocation: false });
+    primedByRef.delete(ref);
+  }
+
+  if (maxTextHits > 0) {
+    const textPool = eligibleEntries.filter((entry) => !directCandidates.has(entry.ref));
+    const bm25Ranked = textPool
+      .map((entry) => {
+        const hit = bm25Scores.get(entry.ref);
+        if (!hit) return null;
+        const prime = primedByRef.get(entry.ref);
+        const floor = prime ? Math.max(1.4, bm25Floor * 0.65) : bm25Floor;
+        if (hit.score < floor) return null;
+        return { entry, hit, sortScore: prime ? hit.score * 1.35 : hit.score };
+      })
+      .filter(
+        (item): item is { entry: LmEntryNode; hit: { score: number; matchedTerms: string[] }; sortScore: number } =>
+          Boolean(item),
+      )
+      .sort((a, b) => b.sortScore - a.sortScore);
+    const semanticRanked = semanticScores
+      ? textPool
+          .map((entry) => {
+            const raw = semanticScores[entry.ref];
+            if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+            const prime = primedByRef.get(entry.ref);
+            const floor = prime
+              ? Math.min(semanticThreshold, Math.max(0.05, semanticThreshold - 0.08))
+              : semanticThreshold;
+            if (raw < floor) return null;
+            return { entry, similarity: raw, sortScore: prime ? Math.min(1, raw + 0.15) : raw };
+          })
+          .filter((item): item is { entry: LmEntryNode; similarity: number; sortScore: number } => Boolean(item))
+          .sort((a, b) => b.sortScore - a.sortScore)
+      : [];
+
+    // Reciprocal rank fusion only orders the pool; scores stay on the text-score scale the rest of Stage 1 compares.
+    // Without semantic scores this is the BM25 order, so the result is the same as text matching alone.
+    const RRF_K = 60;
+    const fused = new Map<
+      string,
+      {
+        entry: LmEntryNode;
+        rrf: number;
+        bm25?: { score: number; matchedTerms: string[] };
+        bm25SortScore?: number;
+        similarity?: number;
+        similaritySortScore?: number;
+      }
+    >();
+    bm25Ranked.forEach(({ entry, hit, sortScore }, index) => {
+      fused.set(entry.ref, { entry, rrf: 1 / (RRF_K + index + 1), bm25: hit, bm25SortScore: sortScore });
+    });
+    semanticRanked.forEach(({ entry, similarity, sortScore }, index) => {
+      const existing = fused.get(entry.ref);
+      if (existing) {
+        existing.rrf += 1 / (RRF_K + index + 1);
+        existing.similarity = similarity;
+        existing.similaritySortScore = sortScore;
+      } else {
+        fused.set(entry.ref, {
+          entry,
+          rrf: 1 / (RRF_K + index + 1),
+          similarity,
+          similaritySortScore: sortScore,
+        });
+      }
+    });
+
+    // Meaning-only picks get at most half the text slots, so they can't push every text match out.
+    const maxMeaningOnly = Math.ceil(maxTextHits / 2);
+    let taken = 0;
+    let meaningOnlyTaken = 0;
+    const ordered = [...fused.values()].sort(
+      (a, b) =>
+        b.rrf - a.rrf ||
+        (b.bm25SortScore ?? 0) - (a.bm25SortScore ?? 0) ||
+        (b.similaritySortScore ?? 0) - (a.similaritySortScore ?? 0),
+    );
+    for (const item of ordered) {
+      if (taken >= maxTextHits) break;
+      if (!item.bm25) {
+        if (meaningOnlyTaken >= maxMeaningOnly) continue;
+        meaningOnlyTaken += 1;
+      }
+      taken += 1;
+      const reasons: LmRetrievalReason[] = [];
+      let score = 0;
+      if (item.bm25) {
+        score += item.bm25.score;
+        reasons.push(formatBm25Reason(item.bm25));
+      }
+      if (item.similarity !== undefined) {
+        score += item.similarity * SEMANTIC_WEIGHT;
+        reasons.push(formatSemanticReason(item.similarity));
+      }
+      const prime = primedByRef.get(item.entry.ref);
+      if (prime) {
+        score += 0.5;
+        reasons.push({
+          kind: "primed",
+          detail: `Primed by ${prime.seedName} (${prime.relation})`,
+          score: 0.5,
+          fromRef: prime.seedRef,
+          relation: prime.relation,
+        });
+      }
+      directCandidates.set(item.entry.ref, {
+        entry: item.entry,
+        tier: "direct",
+        score,
+        reasons,
+        matchedLocation: false,
+      });
     }
   }
 
@@ -833,11 +964,10 @@ export function simulateLorebookRetrieval(
         const neighborEntry = entriesByRef.get(link.neighborRef);
         if (!neighborEntry) continue;
 
-        const effectiveDirection = link.direction === "both" ? "out" : link.direction;
-        const policy = oneHopPolicy(link.relation, effectiveDirection, seed.matchedLocation, Boolean(seed.viaCardName));
-        const bm25 = bm25Scores.get(link.neighborRef)?.score ?? 0;
-        if (bm25 < policy.floor) continue;
+        const policy = oneHopPolicy(link.relation, link.direction);
+        if (!policy.autoPull) continue;
 
+        const bm25 = bm25Scores.get(link.neighborRef)?.score ?? 0;
         const hopScore = policy.weight * seed.seedScore + bm25 * 0.25;
         // The badge sits on the neighbour, so the arrow reads from it: link "in" (neighbour → seed) shows "→ seed".
         const arrow = link.direction === "both" ? "↔" : link.direction === "in" ? "→" : "←";
@@ -870,6 +1000,38 @@ export function simulateLorebookRetrieval(
             viaRefs: new Set([seedRef]),
           });
         }
+      }
+    }
+
+    // Tiny ↔ part_of 2-hop hitchhike: when a 1-hop entry is split for prompt ordering (`↔ part_of`), bring its sibling
+    // section along so split entries stay whole without opening general 2-hop traversal.
+    for (const [hopRef, hop] of [...oneHopByRef.entries()]) {
+      for (const link of adjacency.get(hopRef) ?? []) {
+        if (link.relation.trim().toLowerCase() !== "part_of" || link.direction !== "both") continue;
+        if (
+          !eligibleSet.has(link.neighborRef) ||
+          directCandidates.has(link.neighborRef) ||
+          oneHopByRef.has(link.neighborRef)
+        ) {
+          continue;
+        }
+        const neighborEntry = entriesByRef.get(link.neighborRef);
+        if (!neighborEntry) continue;
+        const hitchScore = hop.score * 0.9;
+        oneHopByRef.set(link.neighborRef, {
+          entry: neighborEntry,
+          score: hitchScore,
+          reasons: [
+            {
+              kind: "graph_1hop",
+              detail: `2-hop part_of ↔ ${hop.entry.name}`,
+              score: hitchScore,
+              fromRef: hopRef,
+              relation: "part_of",
+            },
+          ],
+          viaRefs: new Set([hopRef]),
+        });
       }
     }
   }

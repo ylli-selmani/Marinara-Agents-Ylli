@@ -103,8 +103,12 @@ function parseFilterMode(value: unknown): LorebookFilterMode {
   return value === "include" || value === "exclude" ? value : "any";
 }
 
-function parseSelectiveLogic(value: unknown): "andAny" | "andAll" | "notAny" | "notAll" {
-  return value === "andAll" || value === "notAny" || value === "notAll" ? value : "andAny";
+export function parseSelectiveLogic(value: unknown): "andAny" | "andAll" | "orAny" | "notAny" | "notAll" {
+  if (value === "andAll" || value === "and_all") return "andAll";
+  if (value === "orAny" || value === "or") return "orAny";
+  if (value === "notAny" || value === "not") return "notAny";
+  if (value === "notAll" || value === "not_all") return "notAll";
+  return "andAny";
 }
 
 function uniqueNonEmpty(single: unknown, list: unknown): string[] {

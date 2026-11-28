@@ -12,18 +12,33 @@ export interface LmRelationDefinition {
 }
 
 export const LM_RELATIONS: readonly LmRelationDefinition[] = [
-  { value: "related_to", hint: "General two-way link, when nothing more specific fits", symmetric: true },
+  {
+    value: "related_to",
+    hint: "General link when no specific relation fits: Quest → Town",
+    symmetric: true,
+  },
   {
     value: "part_of",
-    hint: "A split-off section of the same subject: Roswaal's Personality → Roswaal",
+    hint: "A split-off section of the same subject: Kitty - Abilities → Kitty (use ↔ to always travel together)",
     symmetric: false,
   },
   { value: "is_a", hint: "A kind, form or instance of: Dark Elf → High Elf, Shiza → Dark Fae", symmetric: false },
   { value: "member_of", hint: "Belongs to a group: Student → Class 1-A", symmetric: false },
-  { value: "leads", hint: "Rules or heads a group: Syliveera → Unseelie Court", symmetric: false },
-  { value: "located_in", hint: "Lives or sits inside a place: Fae → Fae Realm", symmetric: false },
-  { value: "owns", hint: "Has an item, power or bloodline: Knight → Sword", symmetric: false },
-  { value: "ally_of", hint: "Friends or allies, both ways", symmetric: true },
+  { value: "leads", hint: "Rules or heads a group or place: Syliveera → Unseelie Court", symmetric: false },
+  { value: "located_in", hint: "Lives, sits, or happens inside a place: Fae → Fae Realm", symmetric: false },
+  {
+    value: "owns",
+    hint: "Physical item, property or place held by someone: Knight → Sword, All Might → Might Tower",
+    symmetric: false,
+  },
+  {
+    value: "uses",
+    hint: "Ability, spell, technique or bloodline practiced by someone: Wizard → Fireball, Uchiha → Sharingan",
+    symmetric: false,
+  },
+  { value: "family_of", hint: "Blood family, parents, siblings, or household kin, both ways", symmetric: true },
+  { value: "lover_of", hint: "Romantic partners, spouses, or lovers, both ways", symmetric: true },
+  { value: "ally_of", hint: "Friends, companions, or allies, both ways", symmetric: true },
   { value: "rival_of", hint: "Enemies or rivals, both ways", symmetric: true },
   {
     value: "represents",

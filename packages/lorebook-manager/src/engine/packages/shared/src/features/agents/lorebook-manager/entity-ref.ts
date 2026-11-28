@@ -47,7 +47,13 @@ export function toRelationshipKey(targetRef: string): string {
 }
 
 /** Relations that read the same in both directions (`A ally_of B` = `B ally_of A`). */
-export const SYMMETRIC_RELATIONS: ReadonlySet<string> = new Set(["related_to", "ally_of", "rival_of"]);
+export const SYMMETRIC_RELATIONS: ReadonlySet<string> = new Set([
+  "related_to",
+  "family_of",
+  "lover_of",
+  "ally_of",
+  "rival_of",
+]);
 
 /** Character Cards and Personas have no `relationships` map, so links to them live on the entry side only. */
 export function isCardOrPersonaRef(ref: string): boolean {

@@ -67,6 +67,7 @@ export const REASON_BADGE_STYLE: Record<string, { border: string; text: string }
   bm25: { border: "#3b82f6", text: "#60a5fa" },
   semantic: { border: "#f59e0b", text: "#fbbf24" },
   graph_1hop: { border: "#a855f7", text: "#c084fc" },
+  primed: { border: "#38bdf8", text: "#7dd3fc" },
   card_sheet: { border: "#06b6d4", text: "#22d3ee" },
   card_inherited: { border: "#06b6d4", text: "#22d3ee" },
 };

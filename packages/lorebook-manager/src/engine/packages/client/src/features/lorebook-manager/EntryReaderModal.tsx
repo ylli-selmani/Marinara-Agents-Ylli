@@ -8,7 +8,7 @@ import type {
   LmGraphNode,
   LmLorebookSummary,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { sheetFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
+import { parseSheetLines, sheetFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { createEntryApi, type LmEntryPatch } from "./api";
 import { getHostComponents } from "./host-components";
 
@@ -147,6 +147,21 @@ export function EntryReaderModal({
 
   const isLore = node.nodeType === "lore";
   const lorebookId = node.nodeType === "lore" ? node.lorebookId : node.nodeType === "lorebook" ? node.id : null;
+  const editResolvedFamily = isLore ? classifyEntryWithFallback(tag, node.lorebookCategory).family : null;
+  const editTemplateFields = editResolvedFamily ? sheetFields(editResolvedFamily) : [];
+
+  const handleApplyEditTemplate = () => {
+    if (editTemplateFields.length === 0) return;
+    const existingFields = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
+    const missingLines = editTemplateFields
+      .filter((field) => !existingFields.has(field.toLowerCase()))
+      .map((field) => `${field}: `);
+    if (missingLines.length === 0) return;
+    setContent((prev) => {
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed}\n${missingLines.join("\n")}` : missingLines.join("\n");
+    });
+  };
 
   const handleSave = async () => {
     if (!isLore) return;
@@ -288,6 +303,16 @@ export function EntryReaderModal({
             <p id="lm-entry-tag-hint" className="text-[0.625rem] text-[var(--muted-foreground)]">
               Comma-separate for multi-tags (e.g. location, faction)
             </p>
+            {editTemplateFields.length > 0 ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleApplyEditTemplate}
+                className="mari-chrome-control mari-chrome-control--small"
+              >
+                Fill {editResolvedFamily} sheet
+              </button>
+            ) : null}
           </div>
         </div>
 

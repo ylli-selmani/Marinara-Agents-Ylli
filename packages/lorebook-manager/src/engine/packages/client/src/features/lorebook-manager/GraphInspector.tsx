@@ -22,10 +22,10 @@ import {
   X,
 } from "lucide-react";
 import {
-  isCardOrPersonaRef,
   isImpliedMutualLink,
   parseEntityRef,
   representedCardIds,
+  representedEntityRefs,
   representedPersonaIds,
   SYMMETRIC_RELATIONS,
   toRelationshipKey,
@@ -188,20 +188,31 @@ export function GraphInspector({
   onUpdateEntry,
 }: GraphInspectorProps) {
   const [stubCard, setStubCard] = useState<LmEntityNode | null>(null);
+  const stubByEntityRef = useMemo(() => {
+    const map = new Map<string, LmEntryNode>();
+    const scopeBookIds = compendium ? new Set(compendium.lorebookIds) : null;
+    for (const node of payload.nodes) {
+      if (node.nodeType !== "lore") continue;
+      if (scopeBookIds && !scopeBookIds.has(node.lorebookId)) continue;
+      for (const entityRef of representedEntityRefs(node.relationships)) {
+        if (!map.has(entityRef.ref)) map.set(entityRef.ref, node);
+      }
+    }
+    if (scopeBookIds) {
+      for (const node of payload.nodes) {
+        if (node.nodeType !== "lore") continue;
+        for (const entityRef of representedEntityRefs(node.relationships)) {
+          if (!map.has(entityRef.ref)) map.set(entityRef.ref, node);
+        }
+      }
+    }
+    return map;
+  }, [compendium, payload.nodes]);
   const cardStub = useMemo<LmEntryNode | null>(() => {
     if (activeNode.nodeType !== "character" && activeNode.nodeType !== "persona") return null;
-    const scopeBookIds = compendium ? new Set(compendium.lorebookIds) : null;
-    return (
-      payload.nodes.find(
-        (node): node is LmEntryNode =>
-          node.nodeType === "lore" &&
-          (!scopeBookIds || scopeBookIds.has(node.lorebookId)) &&
-          (activeNode.nodeType === "persona"
-            ? representedPersonaIds(node.relationships).includes(activeNode.id)
-            : representedCardIds(node.relationships).includes(activeNode.id)),
-      ) ?? null
-    );
-  }, [activeNode, compendium, payload.nodes]);
+    return stubByEntityRef.get(activeNode.ref) ?? null;
+  }, [activeNode, stubByEntityRef]);
+  const effectiveOwner: LmEntryNode | null = activeNode.nodeType === "lore" ? activeNode : cardStub;
   const canCreateStub =
     Boolean(compendium) &&
     payload.lorebooks.some((book) => compendium!.lorebookIds.includes(book.id)) &&
@@ -214,26 +225,36 @@ export function GraphInspector({
   const [promoteDirection, setPromoteDirection] = useState<PromoteDirection>("both");
   const [addTargetRef, setAddTargetRef] = useState<string>("");
   const [addRelation, setAddRelation] = useState<string>("related_to");
-  const [addBothWays, setAddBothWays] = useState<boolean>(true);
-  const [addFlipped, setAddFlipped] = useState<boolean>(false);
+  const [addDirection, setAddDirection] = useState<PromoteDirection>("both");
+  const [bindStubEntryRef, setBindStubEntryRef] = useState<string>("");
   const [editingLink, setEditingLink] = useState<EditingLinkState | null>(null);
   const [sectionOpenOverrides, setSectionOpenOverrides] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setAddTargetRef("");
-    setAddFlipped(false);
+    setBindStubEntryRef("");
     setEditingLink(null);
-    if (activeNode.nodeType === "character" || activeNode.nodeType === "persona") {
+    if ((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && !cardStub) {
       setPromoteDirection("incoming");
+    } else {
+      setPromoteDirection(SYMMETRIC_RELATIONS.has(relationDraft) ? "both" : "outgoing");
     }
-  }, [activeNode.ref, activeNode.nodeType]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeNode.ref, activeNode.nodeType, cardStub?.ref]);
 
   const explicitGroups = useMemo(() => {
     const outItems: Array<{ key: string; targetRef: string; targetName: string; relation: string }> = [];
-    if (activeNode.nodeType === "lore") {
-      for (const [key, relation] of Object.entries(activeNode.relationships)) {
+    if (effectiveOwner) {
+      for (const [key, relation] of Object.entries(effectiveOwner.relationships)) {
         const parsed = parseEntityRef(key);
         if (!parsed) continue;
+        if (
+          activeNode.nodeType !== "lore" &&
+          parsed.ref === activeNode.ref &&
+          relation.trim().toLowerCase() === "represents"
+        ) {
+          continue;
+        }
         outItems.push({
           key,
           targetRef: parsed.ref,
@@ -243,9 +264,24 @@ export function GraphInspector({
       }
     }
 
-    const inBySource = new Map<string, LmGraphEdge>();
+    const inTargetRef = effectiveOwner ? effectiveOwner.ref : activeNode.ref;
+    const inBySource = new Map<string, { edge: LmGraphEdge; targetRef: string }>();
     for (const edge of payload.explicitEdges) {
-      if (edge.targetRef === activeNode.ref) inBySource.set(edge.sourceRef, edge);
+      if (edge.targetRef === inTargetRef && edge.sourceRef !== effectiveOwner?.ref) {
+        inBySource.set(edge.sourceRef, { edge, targetRef: inTargetRef });
+      }
+    }
+    if (activeNode.nodeType !== "lore" && effectiveOwner) {
+      for (const edge of payload.explicitEdges) {
+        if (
+          edge.targetRef === activeNode.ref &&
+          edge.sourceRef !== effectiveOwner.ref &&
+          edge.relation.trim().toLowerCase() !== "represents" &&
+          !inBySource.has(edge.sourceRef)
+        ) {
+          inBySource.set(edge.sourceRef, { edge, targetRef: activeNode.ref });
+        }
+      }
     }
 
     const mutual: Array<{
@@ -261,7 +297,7 @@ export function GraphInspector({
 
     for (const item of outItems) {
       const rev = inBySource.get(item.targetRef);
-      if (rev) {
+      if (rev && rev.targetRef === effectiveOwner?.ref) {
         matchedIncoming.add(item.targetRef);
         const other = allNodesByRef.get(item.targetRef);
         mutual.push({
@@ -269,7 +305,7 @@ export function GraphInspector({
           otherName: item.targetName,
           outKey: item.key,
           outRel: item.relation,
-          inRel: rev.relation,
+          inRel: rev.edge.relation,
           otherEntry: other?.nodeType === "lore" ? other : null,
         });
       } else {
@@ -280,25 +316,27 @@ export function GraphInspector({
     const incoming: Array<{
       sourceRef: string;
       sourceName: string;
+      targetRef: string;
       relation: string;
       sourceEntry: LmEntryNode | null;
       keyOnSource: string;
     }> = [];
-    for (const [sourceRef, edge] of inBySource) {
+    for (const [sourceRef, { edge, targetRef }] of inBySource) {
       if (matchedIncoming.has(sourceRef)) continue;
       const sourceNode = allNodesByRef.get(sourceRef);
       const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
       incoming.push({
         sourceRef,
         sourceName: sourceNode?.name ?? sourceRef,
+        targetRef,
         relation: edge.relation,
         sourceEntry,
-        keyOnSource: findRawRelationshipKey(sourceEntry, activeNode.ref) ?? toRelationshipKey(activeNode.ref),
+        keyOnSource: findRawRelationshipKey(sourceEntry, targetRef) ?? toRelationshipKey(targetRef),
       });
     }
 
     return { mutual, outgoing, incoming };
-  }, [activeNode, allNodesByRef, payload.explicitEdges]);
+  }, [activeNode.nodeType, activeNode.ref, allNodesByRef, effectiveOwner, payload.explicitEdges]);
 
   const mentionGroups = useMemo(() => {
     if (activeNode.nodeType === "lorebook") {
@@ -361,66 +399,76 @@ export function GraphInspector({
 
   const loadedBookCount = useMemo(() => payload.lorebooks.filter((book) => book.loaded).length, [payload.lorebooks]);
 
+  const toLinkTargetOption = (target: LmEntryNode | LmEntityNode): LinkTargetOption | null => {
+    if (target.nodeType === "lore") {
+      const isCardStub = representedCardIds(target.relationships).length > 0;
+      const isPersonaStub = representedPersonaIds(target.relationships).length > 0;
+      return {
+        ref: target.ref,
+        name: target.name,
+        nodeType: "lore",
+        lorebookName: isCardStub
+          ? `Card stub · ${target.lorebookName}`
+          : isPersonaStub
+            ? `Persona stub · ${target.lorebookName}`
+            : target.lorebookName,
+      };
+    }
+    if (target.nodeType === "character" || target.nodeType === "persona") {
+      return { ref: target.ref, name: target.name, nodeType: target.nodeType };
+    }
+    return null;
+  };
+
+  const bindableEntryOptions = useMemo<LinkTargetOption[]>(() => {
+    if ((activeNode.nodeType !== "character" && activeNode.nodeType !== "persona") || cardStub) return [];
+    return payload.nodes
+      .filter(
+        (candidate): candidate is LmEntryNode =>
+          candidate.nodeType === "lore" &&
+          representedEntityRefs(candidate.relationships).length === 0 &&
+          !findRawRelationshipKey(candidate, activeNode.ref),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .flatMap((target) => toLinkTargetOption(target) ?? []);
+  }, [activeNode.nodeType, activeNode.ref, cardStub, payload.nodes]);
+
   const linkableTargets = useMemo(() => {
-    if (activeNode.nodeType === "lorebook") return [];
-    if ((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && cardStub) {
-      const existingRefs = new Set([
-        activeNode.ref,
-        cardStub.ref,
-        ...explicitGroups.mutual.map((item) => item.otherRef),
-        ...explicitGroups.outgoing.map((item) => item.targetRef),
-        ...Object.keys(cardStub.relationships)
-          .map((key) => parseEntityRef(key)?.ref)
-          .filter((ref): ref is string => Boolean(ref)),
-      ]);
-      return payload.nodes
-        .filter((candidate) => candidate.nodeType !== "lorebook" && !existingRefs.has(candidate.ref))
-        .sort((a, b) => a.name.localeCompare(b.name));
-    }
-    if (activeNode.nodeType === "character" || activeNode.nodeType === "persona") {
-      const existingIncomingRefs = new Set(explicitGroups.incoming.map((item) => item.sourceRef));
-      return payload.nodes
-        .filter((candidate) => candidate.nodeType === "lore" && !existingIncomingRefs.has(candidate.ref))
-        .sort((a, b) => a.name.localeCompare(b.name));
-    }
+    if (activeNode.nodeType === "lorebook" || !effectiveOwner) return [];
     const existingRefs = new Set([
+      activeNode.ref,
+      effectiveOwner.ref,
       ...explicitGroups.mutual.map((item) => item.otherRef),
       ...explicitGroups.outgoing.map((item) => item.targetRef),
     ]);
+    const allowRepresentsTargets = activeNode.nodeType === "lore" && addRelation.trim() === "represents";
     return payload.nodes
-      .filter(
-        (candidate) =>
-          candidate.nodeType !== "lorebook" && candidate.ref !== activeNode.ref && !existingRefs.has(candidate.ref),
-      )
+      .filter((candidate) => {
+        if (candidate.nodeType === "lorebook" || existingRefs.has(candidate.ref)) return false;
+        if (candidate.nodeType === "lore") return true;
+        return allowRepresentsTargets && !stubByEntityRef.has(candidate.ref);
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [activeNode, cardStub, explicitGroups, payload.nodes]);
+  }, [
+    activeNode.nodeType,
+    activeNode.ref,
+    addRelation,
+    effectiveOwner,
+    explicitGroups,
+    payload.nodes,
+    stubByEntityRef,
+  ]);
 
   const linkTargetOptions = useMemo<LinkTargetOption[]>(
-    () =>
-      linkableTargets.flatMap((target) =>
-        target.nodeType === "lore"
-          ? [{ ref: target.ref, name: target.name, nodeType: "lore" as const, lorebookName: target.lorebookName }]
-          : target.nodeType === "character" || target.nodeType === "persona"
-            ? [{ ref: target.ref, name: target.name, nodeType: target.nodeType }]
-            : [],
-      ),
+    () => linkableTargets.flatMap((target) => toLinkTargetOption(target) ?? []),
     [linkableTargets],
   );
 
   const addTargetNode = addTargetRef ? allNodesByRef.get(addTargetRef) : undefined;
-  const routeViaStub = Boolean(
-    (activeNode.nodeType === "character" || activeNode.nodeType === "persona") &&
-    cardStub &&
-    (addRelation.trim() || "related_to") !== "represents" &&
-    addTargetNode?.ref !== cardStub.ref,
-  );
-  const canBidirectTarget = (activeNode.nodeType === "lore" || routeViaStub) && addTargetNode?.nodeType === "lore";
-  // Entry ↔ card/persona with a symmetric relation: stored once on the entry, shown and read as mutual.
-  const addImpliedMutual =
-    !!addTargetNode &&
-    (activeNode.nodeType === "lore" || routeViaStub
-      ? isImpliedMutualLink(addTargetNode.ref, addRelation)
-      : addTargetNode.nodeType === "lore" && isImpliedMutualLink(activeNode.ref, addRelation));
+  const routeViaStub = Boolean((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && cardStub);
+  const canBidirectTarget =
+    Boolean(effectiveOwner) && addTargetNode?.nodeType === "lore" && addRelation.trim() !== "represents";
+  const addOwnerLabel = effectiveOwner ? effectiveOwner.name : activeNode.name;
 
   const isSectionOpen = (sectionKey: string, count: number) => {
     const stateKey = `${activeNode.ref}::${sectionKey}`;
@@ -462,60 +510,69 @@ export function GraphInspector({
   const handlePromoteMention = async (otherRef: string) => {
     const otherNode = allNodesByRef.get(otherRef);
     const rel = relationDraft.trim() || "related_to";
-    if (promoteDirection === "both") {
-      if (!otherNode) return;
-      // Card or persona on one side: it can't store links, so one symmetric link on the entry stands for both.
-      if (activeNode.nodeType === "lore" && isCardOrPersonaRef(otherRef)) {
-        if (!SYMMETRIC_RELATIONS.has(rel)) return;
+    if (!otherNode || otherNode.nodeType === "lorebook") return;
+    const srcEntry = effectiveOwner;
+    const dstEntry = otherNode.nodeType === "lore" ? otherNode : (stubByEntityRef.get(otherRef) ?? null);
+
+    if (rel === "represents") {
+      if (promoteDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
         await onSaveRelationships(activeNode, { ...activeNode.relationships, [toRelationshipKey(otherRef)]: rel });
-        return;
-      }
-      if (otherNode.nodeType === "lore" && isCardOrPersonaRef(activeNode.ref)) {
-        if (!SYMMETRIC_RELATIONS.has(rel)) return;
+        await maybeAutoExcludeCardForRepresents(activeNode, otherRef, rel);
+      } else if (promoteDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
         await onSaveRelationships(otherNode, { ...otherNode.relationships, [toRelationshipKey(activeNode.ref)]: rel });
-        return;
+        await maybeAutoExcludeCardForRepresents(otherNode, activeNode.ref, rel);
       }
-      if (activeNode.nodeType !== "lore" || otherNode.nodeType !== "lore") return;
+      return;
+    }
+
+    if (!srcEntry || !dstEntry) return;
+    if (promoteDirection === "both") {
       await onBatchSaveRelationships([
-        { entry: activeNode, relationships: { ...activeNode.relationships, [toRelationshipKey(otherRef)]: rel } },
-        { entry: otherNode, relationships: { ...otherNode.relationships, [toRelationshipKey(activeNode.ref)]: rel } },
+        { entry: srcEntry, relationships: { ...srcEntry.relationships, [toRelationshipKey(dstEntry.ref)]: rel } },
+        { entry: dstEntry, relationships: { ...dstEntry.relationships, [toRelationshipKey(srcEntry.ref)]: rel } },
       ]);
       return;
     }
     if (promoteDirection === "outgoing") {
-      if (activeNode.nodeType !== "lore") return;
-      await onSaveRelationships(activeNode, { ...activeNode.relationships, [toRelationshipKey(otherRef)]: rel });
-      await maybeAutoExcludeCardForRepresents(activeNode, otherRef, rel);
+      await onSaveRelationships(srcEntry, { ...srcEntry.relationships, [toRelationshipKey(dstEntry.ref)]: rel });
       return;
     }
-    if (otherNode?.nodeType !== "lore") return;
-    await onSaveRelationships(otherNode, { ...otherNode.relationships, [toRelationshipKey(activeNode.ref)]: rel });
-    await maybeAutoExcludeCardForRepresents(otherNode, activeNode.ref, rel);
+    await onSaveRelationships(dstEntry, { ...dstEntry.relationships, [toRelationshipKey(srcEntry.ref)]: rel });
   };
 
   const canPromoteForOther = (otherRef: string): { allowed: boolean; reason?: string } => {
     const otherNode = allNodesByRef.get(otherRef);
-    if (promoteDirection === "outgoing") {
-      return activeNode.nodeType === "lore"
-        ? { allowed: true }
-        : { allowed: false, reason: "Only lorebook entries can own links — switch direction to Other → This" };
+    const rel = relationDraft.trim() || "related_to";
+    if (!otherNode || otherNode.nodeType === "lorebook") return { allowed: false };
+    const srcEntry = effectiveOwner;
+    const dstEntry = otherNode.nodeType === "lore" ? otherNode : (stubByEntityRef.get(otherRef) ?? null);
+
+    if (rel === "represents") {
+      if (promoteDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
+        return { allowed: true };
+      }
+      if (promoteDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
+        return { allowed: true };
+      }
+      return { allowed: false, reason: "represents only binds one lore entry to one card or persona" };
     }
-    if (promoteDirection === "incoming") {
-      return otherNode?.nodeType === "lore"
-        ? { allowed: true }
-        : { allowed: false, reason: "Only lorebook entries can own links — switch direction to This → Other" };
+
+    if (
+      !srcEntry &&
+      (promoteDirection === "outgoing" || promoteDirection === "both" || activeNode.nodeType !== "lore")
+    ) {
+      return {
+        allowed: false,
+        reason: `Create a stub for this ${activeNode.nodeType === "persona" ? "persona" : "card"} first`,
+      };
     }
-    if (activeNode.nodeType === "lore" && otherNode?.nodeType === "lore") return { allowed: true };
-    const cardWithEntry =
-      (activeNode.nodeType === "lore" && isCardOrPersonaRef(otherRef)) ||
-      (otherNode?.nodeType === "lore" && isCardOrPersonaRef(activeNode.ref));
-    if (cardWithEntry && SYMMETRIC_RELATIONS.has(relationDraft.trim() || "related_to")) return { allowed: true };
-    return {
-      allowed: false,
-      reason: cardWithEntry
-        ? "Cards and personas can't store links, so Both ways with them only works for symmetric relations (related_to, family_of, lover_of, ally_of, rival_of)"
-        : "Both sides must be lorebook entries for Both ways",
-    };
+    if (!dstEntry) {
+      return {
+        allowed: false,
+        reason: `Create a stub for ${otherNode.name} first to link it`,
+      };
+    }
+    return { allowed: true };
   };
 
   const handleRemoveExplicit = async (entryNode: LmEntryNode, key: string) => {
@@ -524,11 +581,26 @@ export function GraphInspector({
     await onSaveRelationships(entryNode, nextRelationships);
   };
 
+  const handleBindStubEntry = async () => {
+    if ((activeNode.nodeType !== "character" && activeNode.nodeType !== "persona") || !bindStubEntryRef) return;
+    const targetNode = allNodesByRef.get(bindStubEntryRef);
+    if (!targetNode || targetNode.nodeType !== "lore") return;
+    const saved = await onSaveRelationships(targetNode, {
+      ...targetNode.relationships,
+      [toRelationshipKey(activeNode.ref)]: "represents",
+    });
+    if (!saved) return;
+    await maybeAutoExcludeCardForRepresents(targetNode, activeNode.ref, "represents");
+    toast.success(`Bound ${targetNode.name} as stub for ${activeNode.name}`);
+    setBindStubEntryRef("");
+  };
+
   const handleAddExplicit = async () => {
     if (
       activeNode.nodeType === "lorebook" ||
+      !effectiveOwner ||
       !addTargetRef ||
-      addTargetRef === activeNode.ref ||
+      addTargetRef === effectiveOwner.ref ||
       !linkableTargets.some((candidate) => candidate.ref === addTargetRef)
     ) {
       return;
@@ -537,94 +609,53 @@ export function GraphInspector({
     const targetNode = allNodesByRef.get(addTargetRef);
     if (!targetNode) return;
 
-    if (activeNode.nodeType === "character" || activeNode.nodeType === "persona") {
-      if (routeViaStub && cardStub) {
-        if (targetNode.nodeType === "lore") {
-          const mutual = isImpliedMutualLink(targetNode.ref, rel);
-          if (!mutual && addBothWays) {
-            const keyOnStub = findRawRelationshipKey(cardStub, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
-            const keyOnTarget = findRawRelationshipKey(targetNode, cardStub.ref) ?? toRelationshipKey(cardStub.ref);
-            const okStub = await onSaveRelationships(cardStub, {
-              ...cardStub.relationships,
-              [keyOnStub]: rel,
-            });
-            const okTarget = okStub
-              ? await onSaveRelationships(targetNode, {
-                  ...targetNode.relationships,
-                  [keyOnTarget]: rel,
-                })
-              : false;
-            if (!okStub || !okTarget) return;
-          } else if (!mutual && addFlipped) {
-            const existingKey = findRawRelationshipKey(targetNode, cardStub.ref);
-            if (existingKey) {
-              toast.error(`${targetNode.name} already links to ${cardStub.name}.`);
-              return;
-            }
-            const saved = await onSaveRelationships(targetNode, {
-              ...targetNode.relationships,
-              [toRelationshipKey(cardStub.ref)]: rel,
-            });
-            if (!saved) return;
-          } else {
-            const keyOnStub = findRawRelationshipKey(cardStub, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
-            const saved = await onSaveRelationships(cardStub, {
-              ...cardStub.relationships,
-              [keyOnStub]: rel,
-            });
-            if (!saved) return;
-          }
-        } else if (targetNode.nodeType === "character" || targetNode.nodeType === "persona") {
-          const keyOnStub = findRawRelationshipKey(cardStub, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
-          const saved = await onSaveRelationships(cardStub, {
-            ...cardStub.relationships,
-            [keyOnStub]: rel,
-          });
-          if (!saved) return;
-        } else {
-          return;
-        }
-        toast.success(`Saved links on stub ${cardStub.name}`);
-        setAddTargetRef("");
-        return;
-      }
-
-      if (targetNode.nodeType !== "lore") return;
-      const saved = await onSaveRelationships(targetNode, {
-        ...targetNode.relationships,
-        [toRelationshipKey(activeNode.ref)]: rel,
+    if (targetNode.nodeType !== "lore") {
+      if (activeNode.nodeType !== "lore" || rel !== "represents") return;
+      const saved = await onSaveRelationships(effectiveOwner, {
+        ...effectiveOwner.relationships,
+        [toRelationshipKey(targetNode.ref)]: "represents",
       });
       if (!saved) return;
-      await maybeAutoExcludeCardForRepresents(targetNode, activeNode.ref, rel);
+      await maybeAutoExcludeCardForRepresents(effectiveOwner, targetNode.ref, "represents");
       setAddTargetRef("");
       return;
     }
 
     let saved: boolean;
-    if (addBothWays && targetNode.nodeType === "lore") {
-      const reverseKey = findRawRelationshipKey(targetNode, activeNode.ref) ?? toRelationshipKey(activeNode.ref);
+    if (addDirection === "both" && rel !== "represents") {
+      const reverseKey =
+        findRawRelationshipKey(targetNode, effectiveOwner.ref) ?? toRelationshipKey(effectiveOwner.ref);
       saved = await onBatchSaveRelationships([
-        { entry: activeNode, relationships: { ...activeNode.relationships, [toRelationshipKey(addTargetRef)]: rel } },
+        {
+          entry: effectiveOwner,
+          relationships: {
+            ...effectiveOwner.relationships,
+            [findRawRelationshipKey(effectiveOwner, targetNode.ref) ?? toRelationshipKey(targetNode.ref)]: rel,
+          },
+        },
         { entry: targetNode, relationships: { ...targetNode.relationships, [reverseKey]: rel } },
       ]);
-    } else if (addFlipped && targetNode.nodeType === "lore") {
-      if (findRawRelationshipKey(targetNode, activeNode.ref)) {
-        toast.error(`${targetNode.name} already links to ${activeNode.name}. Edit it under "Linking to this".`);
+    } else if (addDirection === "incoming" && rel !== "represents") {
+      if (findRawRelationshipKey(targetNode, effectiveOwner.ref)) {
+        toast.error(`${targetNode.name} already links to ${effectiveOwner.name}. Edit it under "Linking to this".`);
         return;
       }
       saved = await onSaveRelationships(targetNode, {
         ...targetNode.relationships,
-        [toRelationshipKey(activeNode.ref)]: rel,
+        [toRelationshipKey(effectiveOwner.ref)]: rel,
       });
     } else {
-      saved = await onSaveRelationships(activeNode, {
-        ...activeNode.relationships,
-        [toRelationshipKey(addTargetRef)]: rel,
+      const relKey = findRawRelationshipKey(effectiveOwner, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
+      saved = await onSaveRelationships(effectiveOwner, {
+        ...effectiveOwner.relationships,
+        [relKey]: rel,
       });
-      if (saved) await maybeAutoExcludeCardForRepresents(activeNode, addTargetRef, rel);
     }
-    // Keep the picked target on failure so the user can retry without re-picking.
-    if (saved) setAddTargetRef("");
+    if (!saved) return;
+    if (activeNode.nodeType !== "lore" && cardStub) {
+      toast.success(`Saved link on stub ${cardStub.name}`);
+    }
+    setAddTargetRef("");
   };
 
   const handleSaveEditedLink = async () => {
@@ -732,9 +763,28 @@ export function GraphInspector({
   const renderMentionRow = (key: string, otherRef: string, subtitle: string) => {
     const otherNode = allNodesByRef.get(otherRef);
     const otherName = otherNode?.name ?? otherRef;
+    const otherKindBadge =
+      otherNode?.nodeType === "character"
+        ? "Card"
+        : otherNode?.nodeType === "persona"
+          ? "Persona"
+          : otherNode?.nodeType === "lore"
+            ? representedCardIds(otherNode.relationships).length > 0
+              ? `Card stub · ${otherNode.lorebookName}`
+              : representedPersonaIds(otherNode.relationships).length > 0
+                ? `Persona stub · ${otherNode.lorebookName}`
+                : otherNode.lorebookName
+            : "";
     const preview = nodeSnippet(otherNode);
     const eligibility = canPromoteForOther(otherRef);
-    const targetOwnerRef = promoteDirection === "incoming" ? otherRef : activeNode.ref;
+    const effectiveOther =
+      otherNode && otherNode.nodeType !== "lore" && relationDraft.trim() !== "represents"
+        ? (stubByEntityRef.get(otherRef) ?? otherNode)
+        : otherNode;
+    const targetOwnerRef =
+      promoteDirection === "incoming" ? (effectiveOther?.ref ?? otherRef) : (effectiveOwner?.ref ?? activeNode.ref);
+    const displaySrc = effectiveOwner ? effectiveOwner.name : activeNode.name;
+    const displayDst = effectiveOther?.name ?? otherName;
     return (
       <div
         key={key}
@@ -742,9 +792,14 @@ export function GraphInspector({
         className="flex items-center justify-between gap-1.5 rounded border border-dashed border-[var(--border)] px-2 py-1 text-xs"
       >
         <button type="button" className="min-w-0 flex-1 text-left hover:underline" onClick={() => onNavigate(otherRef)}>
-          <div className="truncate">
+          <div className="flex flex-wrap items-center gap-1 truncate">
             <span className="font-medium">{otherName}</span>
-            {subtitle ? <span className="text-[0.6875rem] text-[var(--muted-foreground)]"> {subtitle}</span> : null}
+            {otherKindBadge ? (
+              <span className="rounded border border-[var(--border)] px-1 text-[0.6rem] text-[var(--muted-foreground)]">
+                {otherKindBadge}
+              </span>
+            ) : null}
+            {subtitle ? <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{subtitle}</span> : null}
           </div>
           {preview ? <div className="truncate text-[0.65rem] text-[var(--muted-foreground)]/80">{preview}</div> : null}
         </button>
@@ -754,10 +809,10 @@ export function GraphInspector({
           title={
             eligibility.reason ??
             (promoteDirection === "both"
-              ? `${activeNode.name} ↔ ${relationDraft} ↔ ${otherName}`
+              ? `${displaySrc} ↔ ${relationDraft} ↔ ${displayDst}`
               : promoteDirection === "incoming"
-                ? `${otherName} — ${relationDraft} → ${activeNode.name}`
-                : `${activeNode.name} — ${relationDraft} → ${otherName}`)
+                ? `${displayDst} — ${relationDraft} → ${displaySrc}`
+                : `${displaySrc} — ${relationDraft} → ${displayDst}`)
           }
           className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-40"
           onClick={() => void handlePromoteMention(otherRef)}
@@ -1168,8 +1223,19 @@ export function GraphInspector({
 
       {/* Explicit ID links */}
       <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
-        <div className="flex items-center justify-between text-xs font-medium">
-          <span>ID links ({totalExplicitForActive})</span>
+        <div className="flex items-center justify-between gap-2 text-xs font-medium">
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span>ID links ({totalExplicitForActive})</span>
+            {routeViaStub && cardStub ? (
+              <button
+                type="button"
+                onClick={() => onNavigate(cardStub.ref)}
+                className="rounded border border-[var(--border)] px-1.5 py-0 text-[0.625rem] font-normal text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                via stub: {cardStub.name}
+              </button>
+            ) : null}
+          </span>
           <span className="text-[0.6875rem] text-[var(--muted-foreground)]">Solid · relation-colored</span>
         </div>
         {totalExplicitForActive === 0 ? (
@@ -1185,10 +1251,11 @@ export function GraphInspector({
               {() =>
                 explicitGroups.mutual.map((item) => {
                   const rowId = `mut-${item.outKey}`;
+                  const ownerRef = effectiveOwner?.ref ?? activeNode.ref;
                   const isEditing =
-                    editingLink?.ownerRef === activeNode.ref &&
+                    editingLink?.ownerRef === ownerRef &&
                     editingLink.section === "mutual" &&
-                    editingLink.sourceRef === activeNode.ref &&
+                    editingLink.sourceRef === ownerRef &&
                     editingLink.targetRef === item.otherRef;
                   const targetCanBeBidirect =
                     isEditing && allNodesByRef.get(editingLink.targetRef)?.nodeType === "lore";
@@ -1206,7 +1273,7 @@ export function GraphInspector({
                             ({item.outRel} ↔ {item.inRel})
                           </span>
                         </button>
-                        {activeNode.nodeType === "lore" ? (
+                        {effectiveOwner ? (
                           <div className="flex shrink-0 items-center gap-0.5">
                             <button
                               type="button"
@@ -1214,9 +1281,9 @@ export function GraphInspector({
                               aria-label={`Edit link to ${item.otherName}`}
                               onClick={() =>
                                 setEditingLink({
-                                  ownerRef: activeNode.ref,
+                                  ownerRef: effectiveOwner.ref,
                                   section: "mutual",
-                                  sourceRef: activeNode.ref,
+                                  sourceRef: effectiveOwner.ref,
                                   targetRef: item.otherRef,
                                   relation: item.outRel,
                                   initialRelation: item.outRel,
@@ -1229,10 +1296,10 @@ export function GraphInspector({
                             </button>
                             <button
                               type="button"
-                              disabled={savingRef === activeNode.ref}
+                              disabled={savingRef === effectiveOwner.ref}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove link to ${item.otherName}`}
-                              onClick={() => void handleRemoveExplicit(activeNode, item.outKey)}
+                              onClick={() => void handleRemoveExplicit(effectiveOwner, item.outKey)}
                             >
                               <Trash2 size="0.75rem" />
                             </button>
@@ -1289,10 +1356,11 @@ export function GraphInspector({
               {() =>
                 explicitGroups.outgoing.map((item) => {
                   const rowId = `out-${item.key}`;
+                  const ownerRef = effectiveOwner?.ref ?? activeNode.ref;
                   const isEditing =
-                    editingLink?.ownerRef === activeNode.ref &&
+                    editingLink?.ownerRef === ownerRef &&
                     editingLink.section === "outgoing" &&
-                    editingLink.sourceRef === activeNode.ref &&
+                    editingLink.sourceRef === ownerRef &&
                     editingLink.targetRef === item.targetRef;
                   const targetCanBeBidirect =
                     isEditing && allNodesByRef.get(editingLink.targetRef)?.nodeType === "lore";
@@ -1309,7 +1377,7 @@ export function GraphInspector({
                           </span>
                           <span className="font-medium">{item.targetName}</span>
                         </button>
-                        {activeNode.nodeType === "lore" ? (
+                        {effectiveOwner ? (
                           <div className="flex shrink-0 items-center gap-0.5">
                             <button
                               type="button"
@@ -1317,9 +1385,9 @@ export function GraphInspector({
                               aria-label={`Edit link to ${item.targetName}`}
                               onClick={() =>
                                 setEditingLink({
-                                  ownerRef: activeNode.ref,
+                                  ownerRef: effectiveOwner.ref,
                                   section: "outgoing",
-                                  sourceRef: activeNode.ref,
+                                  sourceRef: effectiveOwner.ref,
                                   targetRef: item.targetRef,
                                   relation: item.relation,
                                   initialRelation: item.relation,
@@ -1332,10 +1400,10 @@ export function GraphInspector({
                             </button>
                             <button
                               type="button"
-                              disabled={savingRef === activeNode.ref}
+                              disabled={savingRef === effectiveOwner.ref}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove link to ${item.targetName}`}
-                              onClick={() => void handleRemoveExplicit(activeNode, item.key)}
+                              onClick={() => void handleRemoveExplicit(effectiveOwner, item.key)}
                             >
                               <Trash2 size="0.75rem" />
                             </button>
@@ -1404,12 +1472,13 @@ export function GraphInspector({
             >
               {() =>
                 explicitGroups.incoming.map((item) => {
-                  const rowId = `in-${item.sourceRef}`;
+                  const rowId = `in-${item.sourceRef}-${item.targetRef}`;
+                  const ownerRef = effectiveOwner?.ref ?? activeNode.ref;
                   const isEditing =
-                    editingLink?.ownerRef === activeNode.ref &&
+                    editingLink?.ownerRef === ownerRef &&
                     editingLink.section === "incoming" &&
                     editingLink.sourceRef === item.sourceRef &&
-                    editingLink.targetRef === activeNode.ref;
+                    editingLink.targetRef === item.targetRef;
                   const targetCanBeBidirect =
                     isEditing && allNodesByRef.get(editingLink.targetRef)?.nodeType === "lore";
                   return (
@@ -1423,8 +1492,8 @@ export function GraphInspector({
                           <span className="font-medium">{item.sourceName}</span>
                           <span className="text-[var(--muted-foreground)]">
                             {" "}
-                            {isImpliedMutualLink(activeNode.ref, item.relation) ? "↔" : "—"} {item.relation}{" "}
-                            {isImpliedMutualLink(activeNode.ref, item.relation) ? "↔" : "→"} this
+                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "—"} {item.relation}{" "}
+                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "→"} this
                           </span>
                         </button>
                         {item.sourceEntry ? (
@@ -1435,10 +1504,10 @@ export function GraphInspector({
                               aria-label={`Edit link from ${item.sourceName}`}
                               onClick={() =>
                                 setEditingLink({
-                                  ownerRef: activeNode.ref,
+                                  ownerRef,
                                   section: "incoming",
                                   sourceRef: item.sourceRef,
-                                  targetRef: activeNode.ref,
+                                  targetRef: item.targetRef,
                                   relation: item.relation,
                                   initialRelation: item.relation,
                                   bothWays: false,
@@ -1518,18 +1587,65 @@ export function GraphInspector({
       </div>
 
       {/* Add ID link directly beside ID links */}
-      {activeNode.nodeType !== "lorebook" && linkableTargets.length > 0 ? (
+      {activeNode.nodeType !== "lorebook" && !effectiveOwner ? (
+        <div className="space-y-1.5 border-t border-[var(--border)] pt-2 text-xs">
+          <span className="block font-medium">Add ID link</span>
+          <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+            Create a stub entry to add ID links for this {activeNode.nodeType === "persona" ? "persona" : "card"}.
+          </p>
+          {canCreateStub ? (
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small"
+              onClick={() => setStubCard(activeNode as LmEntityNode)}
+            >
+              <FileText size="0.75rem" />
+              Create stub entry
+            </button>
+          ) : null}
+          {bindableEntryOptions.length > 0 ? (
+            <div className="space-y-1 pt-1">
+              <span className="block text-[0.6875rem] text-[var(--muted-foreground)]">
+                Or bind an existing entry (represents):
+              </span>
+              <div className="flex gap-1.5">
+                <LinkTargetPicker
+                  value={bindStubEntryRef}
+                  targets={bindableEntryOptions}
+                  onChange={setBindStubEntryRef}
+                  placeholder="Pick lorebook entry…"
+                  fallbackClassName="mari-chrome-field min-w-0 flex-1 rounded px-2 py-1 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={!bindStubEntryRef || savingRef === bindStubEntryRef}
+                  onClick={() => void handleBindStubEntry()}
+                  className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-50"
+                >
+                  Bind stub
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {activeNode.nodeType !== "lorebook" && effectiveOwner && linkableTargets.length > 0 ? (
         <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
-          <span className="block text-xs font-medium">Add ID link</span>
+          <div className="flex items-center justify-between gap-2 text-xs font-medium">
+            <span>Add ID link</span>
+            {routeViaStub && cardStub ? (
+              <span className="text-[0.625rem] font-normal text-[var(--muted-foreground)]">
+                Saves on stub: {cardStub.name}
+              </span>
+            ) : null}
+          </div>
           <div className="flex gap-1.5">
             <LinkTargetPicker
               value={addTargetRef}
               targets={linkTargetOptions}
-              onChange={(value) => {
-                setAddTargetRef(value);
-                setAddFlipped(false);
-              }}
-              placeholder={activeNode.nodeType === "lore" ? "Pick entry, card, or persona…" : "Pick lorebook entry…"}
+              onChange={(value) => setAddTargetRef(value)}
+              placeholder="Pick lorebook entry or stub…"
               fallbackClassName="mari-chrome-field min-w-0 flex-1 rounded px-2 py-1 text-xs"
             />
             <RelationPicker
@@ -1538,81 +1654,73 @@ export function GraphInspector({
               onChange={(value) => {
                 const nextRel = value;
                 setAddRelation(nextRel);
-                setAddBothWays(SYMMETRIC_RELATIONS.has(nextRel));
+                if (nextRel === "represents") setAddDirection("outgoing");
+                else setAddDirection(SYMMETRIC_RELATIONS.has(nextRel) ? "both" : "outgoing");
               }}
               fallbackClassName="mari-chrome-field w-28 rounded px-1.5 py-1 text-xs"
             />
           </div>
-          {addTargetNode ? (
-            <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-[var(--border)] bg-[var(--background)]/40 px-2 py-1 text-[0.6875rem]">
-              <span className="min-w-0 truncate text-[var(--muted-foreground)]">
-                {/* Same precedence as handleAddExplicit: implied mutual, then Both ways, then Flip. */}
-                {addImpliedMutual || (addBothWays && canBidirectTarget) ? (
-                  <>
-                    <strong className="text-[var(--foreground)]">
-                      {routeViaStub && cardStub ? cardStub.name : activeNode.name}
-                    </strong>{" "}
-                    ↔ {addRelation} ↔ <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong>
-                  </>
-                ) : (!routeViaStub && activeNode.nodeType !== "lore") || (addFlipped && canBidirectTarget) ? (
-                  <>
-                    <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong> — {addRelation} →{" "}
-                    <strong className="text-[var(--foreground)]">
-                      {routeViaStub && cardStub ? cardStub.name : activeNode.name}
-                    </strong>
-                  </>
-                ) : (
-                  <>
-                    <strong className="text-[var(--foreground)]">
-                      {routeViaStub && cardStub ? cardStub.name : activeNode.name}
-                    </strong>{" "}
-                    — {addRelation} → <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong>
-                  </>
-                )}
-              </span>
-              {routeViaStub && cardStub ? (
-                <span className="w-full text-[0.625rem] text-[var(--muted-foreground)]">
-                  Saves on stub: {cardStub.name}
-                </span>
-              ) : null}
-              {canBidirectTarget ? (
-                <div className="flex shrink-0 items-center gap-2">
-                  {!addBothWays ? (
-                    <button
-                      type="button"
-                      className="mari-chrome-control mari-chrome-control--small"
-                      onClick={() => setAddFlipped((v) => !v)}
-                    >
-                      <ArrowLeftRight size="0.7rem" />
-                      Flip
-                    </button>
-                  ) : null}
-                  <label className="flex items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={addBothWays}
-                      onChange={(event) => {
-                        setAddBothWays(event.target.checked);
-                        if (event.target.checked) setAddFlipped(false);
-                      }}
-                    />
-                    <span>Both ways</span>
-                  </label>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          <button
-            type="button"
-            disabled={
-              !addTargetRef || savingRef === activeNode.ref || (addTargetNode ? savingRef === addTargetNode.ref : false)
-            }
-            onClick={() => void handleAddExplicit()}
-            className="mari-chrome-control mari-chrome-control--small w-full justify-center disabled:opacity-50"
-          >
-            <Link2 size="0.75rem" />
-            Link by ID
-          </button>
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
+              aria-pressed={addDirection === "outgoing" || !canBidirectTarget}
+              onClick={() => setAddDirection("outgoing")}
+            >
+              This → Other
+            </button>
+            <button
+              type="button"
+              disabled={!canBidirectTarget}
+              className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
+              aria-pressed={canBidirectTarget && addDirection === "incoming"}
+              onClick={() => setAddDirection("incoming")}
+            >
+              Other → This
+            </button>
+            <button
+              type="button"
+              disabled={!canBidirectTarget}
+              className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
+              aria-pressed={canBidirectTarget && addDirection === "both"}
+              onClick={() => setAddDirection("both")}
+            >
+              Both ↔
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded bg-[var(--background)]/40 px-2 py-1 text-[0.6875rem]">
+            <span className="min-w-0 truncate text-[var(--muted-foreground)]">
+              {canBidirectTarget && addDirection === "both" ? (
+                <>
+                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> ↔ {addRelation} ↔{" "}
+                  <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong>
+                </>
+              ) : canBidirectTarget && addDirection === "incoming" ? (
+                <>
+                  <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong> — {addRelation}{" "}
+                  → <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong>
+                </>
+              ) : (
+                <>
+                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> — {addRelation} →{" "}
+                  <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong>
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              disabled={
+                !addTargetRef ||
+                savingRef === effectiveOwner.ref ||
+                (addTargetNode ? savingRef === addTargetNode.ref : false)
+              }
+              onClick={() => void handleAddExplicit()}
+              className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-50"
+            >
+              <Link2 size="0.75rem" />
+              Link by ID
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -1668,17 +1776,17 @@ export function GraphInspector({
               <div className="truncate rounded bg-[var(--background)]/40 px-2 py-0.5 text-[0.65rem] text-[var(--muted-foreground)]">
                 {promoteDirection === "both" ? (
                   <>
-                    Creates: <strong className="text-[var(--foreground)]">{activeNode.name}</strong> ↔ {relationDraft} ↔
+                    Creates: <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> ↔ {relationDraft} ↔
                     Other
                   </>
                 ) : promoteDirection === "incoming" ? (
                   <>
                     Creates: Other — {relationDraft} →{" "}
-                    <strong className="text-[var(--foreground)]">{activeNode.name}</strong>
+                    <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong>
                   </>
                 ) : (
                   <>
-                    Creates: <strong className="text-[var(--foreground)]">{activeNode.name}</strong> — {relationDraft} →
+                    Creates: <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> — {relationDraft} →
                     Other
                   </>
                 )}

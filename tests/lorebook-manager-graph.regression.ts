@@ -934,6 +934,20 @@ assert.ok(
     "1-way part_of does not auto-dump ability sheet when parent is active",
   );
 
+  // D4: Selective entries with secondaryKeys must not bypass primary+secondary gating via BM25 or semantic hits.
+  const kittyBm25BypassCheck = simulateLorebookRetrieval(partOfPayload, {
+    queryText: "Kitty stands ready in the kitchen.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+    maxTextHits: 5,
+    semanticScores: { [kittyAbilities.ref]: 0.95 },
+  });
+  assert.ok(
+    !kittyBm25BypassCheck.activated.some((a) => a.entry.ref === kittyAbilities.ref),
+    "selective + secondaryKeys stays excluded from BM25 and semantic fallback without secondary key match",
+  );
+
   const kittyAbilityDirect = simulateLorebookRetrieval(partOfPayload, {
     queryText: "Kitty can phase cleanly.",
     activeCharacterIds: [],

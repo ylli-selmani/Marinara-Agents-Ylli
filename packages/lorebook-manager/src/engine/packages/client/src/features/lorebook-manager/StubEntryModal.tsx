@@ -11,6 +11,27 @@ import { createStubApi, lmQueryKeys } from "./api";
 import { getHostComponents } from "./host-components";
 import { LmSelect } from "./LmSelect";
 
+const STUB_BOOK_KEY_PREFIX = "lm-last-stub-book:";
+
+function readRememberedStubBook(compendiumId: string, books: readonly { id: string }[]): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const saved = window.localStorage.getItem(`${STUB_BOOK_KEY_PREFIX}${compendiumId}`);
+    return saved && books.some((book) => book.id === saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRememberedStubBook(compendiumId: string, lorebookId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(`${STUB_BOOK_KEY_PREFIX}${compendiumId}`, lorebookId);
+  } catch {
+    // Ignore storage quota / private-browsing errors.
+  }
+}
+
 export function StubEntryModal({
   compendium,
   card,
@@ -28,6 +49,8 @@ export function StubEntryModal({
 }) {
   const books = compendium.lorebookIds.flatMap((id) => payload.lorebooks.filter((book) => book.id === id));
   const [lorebookId, setLorebookId] = useState(() => {
+    const remembered = readRememberedStubBook(compendium.id, books);
+    if (remembered) return remembered;
     const categorized = books.find((book) => ["character", "npc"].includes(book.category.trim().toLowerCase()));
     if (categorized) return categorized.id;
     const count = (id: string) =>
@@ -66,6 +89,7 @@ export function StubEntryModal({
           ? { compendiumId: compendium.id, personaId: card.id, lorebookId }
           : { compendiumId: compendium.id, characterId: card.id, lorebookId },
       );
+      writeRememberedStubBook(compendium.id, lorebookId);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not create stub entry");
       inFlight.current = false;

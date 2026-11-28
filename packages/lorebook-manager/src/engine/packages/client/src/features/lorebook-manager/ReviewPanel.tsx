@@ -8,6 +8,8 @@ import {
   isCardOrPersonaRef,
   isImpliedMutualLink,
   parseEntityRef,
+  representedCardIds,
+  representedPersonaIds,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
@@ -73,6 +75,12 @@ const LIST_FIELDS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
 /** Every relation but `represents` (it hides an entry while its card is active): `related_to` is fine by hand. */
 const EDIT_RELATIONS = LM_RELATIONS.filter((relation) => relation.value !== "represents");
 
+const LINK_DIRECTION_OPTIONS = [
+  { value: "out", label: "→ Outgoing", description: "This entry → target" },
+  { value: "in", label: "← Incoming", description: "Target → this entry" },
+  { value: "both", label: "↔ Both ways", description: "Mutual link on both entries" },
+] as const;
+
 interface ReviewLink {
   key: string;
   relation: string;
@@ -85,13 +93,6 @@ function linkArrow(link: ReviewLink): string {
     return "↔";
   }
   return link.direction === "in" ? "←" : "→";
-}
-
-function nextLinkDirection(link: ReviewLink): "out" | "in" | "both" {
-  if (isCardOrPersonaRef(link.key)) return "out";
-  if (link.direction === "in") return "both";
-  if (link.direction === "both") return "out";
-  return "in";
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -157,15 +158,13 @@ function EditableLinkChips({
   onChange: (next: ReviewLink[]) => void;
 }) {
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex flex-wrap gap-1.5">
       {links.map((link) => {
-        const arrow = linkArrow(link);
         const cardTarget = isCardOrPersonaRef(link.key);
         return (
-          <Chip
+          <span
             key={link.key}
-            label={`${link.relation} ${arrow} ${link.name}`}
-            onRemove={() => onChange(links.filter((other) => other.key !== link.key))}
+            className="inline-flex max-w-full flex-wrap items-center gap-1 rounded border border-[var(--border)] px-1.5 py-0.5 text-xs"
           >
             <LmSelect
               label={`Relation to ${link.name}`}
@@ -181,26 +180,42 @@ function EditableLinkChips({
               }))}
             />
             {cardTarget ? (
-              <span className="px-0.5 text-[var(--muted-foreground)]">{arrow}</span>
+              <span className="px-0.5 text-[var(--muted-foreground)]">{linkArrow(link)}</span>
             ) : (
-              <button
-                type="button"
-                title="Cycle direction (→ outgoing, ← incoming, ↔ both ways)"
-                aria-label={`Toggle direction for ${link.name}`}
-                onClick={() =>
+              <LmSelect
+                label={`Direction for ${link.name}`}
+                value={link.direction ?? "out"}
+                onChange={(nextValue) =>
                   onChange(
                     links.map((other) =>
-                      other.key === link.key ? { ...other, direction: nextLinkDirection(other) } : other,
+                      other.key === link.key
+                        ? {
+                            ...other,
+                            direction: nextValue === "out" ? undefined : (nextValue as "in" | "both"),
+                          }
+                        : other,
                     ),
                   )
                 }
-                className="rounded px-1 text-[0.6875rem] font-medium hover:bg-[var(--accent)]/40"
-              >
-                {arrow}
-              </button>
+                className="mari-chrome-field h-6 rounded px-1 text-[0.6875rem]"
+                options={LINK_DIRECTION_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                  description: opt.description,
+                }))}
+              />
             )}
-            <span>{link.name}</span>
-          </Chip>
+            <span className="truncate font-medium">{link.name}</span>
+            <button
+              type="button"
+              aria-label={`Leave out ${link.name}`}
+              title="Leave out"
+              onClick={() => onChange(links.filter((other) => other.key !== link.key))}
+              className="shrink-0 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              <X size="0.7rem" />
+            </button>
+          </span>
         );
       })}
     </div>
@@ -490,14 +505,11 @@ function ProposalCard({
 
       {pending && !isCreate && !isBook && availableTargets.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] pt-1.5">
-          <div className="min-w-[11rem] flex-1">
+          <div className="w-full max-w-[16rem] min-w-[10rem]">
             <LinkTargetPicker
               value={newLinkTarget}
               targets={availableTargets}
-              onChange={(nextRef) => {
-                setNewLinkTarget(nextRef);
-                if (isCardOrPersonaRef(nextRef)) setNewLinkDirection("out");
-              }}
+              onChange={(nextRef) => setNewLinkTarget(nextRef)}
               placeholder="Add ID link…"
               fallbackClassName="mari-chrome-field h-7 w-full rounded px-1.5 text-xs"
             />
@@ -513,16 +525,17 @@ function ProposalCard({
               description: relation.hint,
             }))}
           />
-          {newLinkTarget && !isCardOrPersonaRef(newLinkTarget) ? (
-            <button
-              type="button"
-              title="Cycle direction (→ outgoing, ← incoming, ↔ both ways)"
-              onClick={() => setNewLinkDirection((d) => (d === "out" ? "in" : d === "in" ? "both" : "out"))}
-              className="mari-chrome-control mari-chrome-control--small"
-            >
-              {newLinkDirection === "both" ? "↔" : newLinkDirection === "in" ? "←" : "→"}
-            </button>
-          ) : null}
+          <LmSelect
+            label="New link direction"
+            value={newLinkDirection}
+            onChange={(nextValue) => setNewLinkDirection(nextValue as "out" | "in" | "both")}
+            className="mari-chrome-field h-7 rounded px-1.5 text-xs"
+            options={LINK_DIRECTION_OPTIONS.map((opt) => ({
+              value: opt.value,
+              label: opt.label,
+              description: opt.description,
+            }))}
+          />
           <button
             type="button"
             disabled={!newLinkTarget}
@@ -622,6 +635,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
   const [status, setStatus] = useState<LmProposalStatus>("pending");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [applyingAll, setApplyingAll] = useState(false);
+  const [dismissingAll, setDismissingAll] = useState(false);
   // Polls like Activity: a Crawler run after an Archivist Apply lands here without leaving and coming back (round 6).
   const proposalsQuery = useQuery({
     queryKey: lmQueryKeys.proposals(status),
@@ -638,11 +652,15 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
   const linkTargets = useMemo<LinkTargetOption[]>(() => {
     const options: LinkTargetOption[] = [];
     for (const node of payload?.nodes ?? []) {
-      if (node.nodeType === "lore") {
-        options.push({ ref: node.ref, name: node.name, nodeType: "lore", lorebookName: node.lorebookName });
-      } else if (node.nodeType === "character" || node.nodeType === "persona") {
-        options.push({ ref: node.ref, name: node.name, nodeType: node.nodeType });
-      }
+      if (node.nodeType !== "lore") continue;
+      const isCardStub = representedCardIds(node.relationships).length > 0;
+      const isPersonaStub = representedPersonaIds(node.relationships).length > 0;
+      const lorebookName = isCardStub
+        ? `Card stub · ${node.lorebookName}`
+        : isPersonaStub
+          ? `Persona stub · ${node.lorebookName}`
+          : node.lorebookName;
+      options.push({ ref: node.ref, name: node.name, nodeType: "lore", lorebookName });
     }
     return options.sort((a, b) => a.name.localeCompare(b.name));
   }, [payload]);
@@ -747,7 +765,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
   const proposals = proposalsQuery.data ?? [];
 
   const handleApplyAll = async () => {
-    if (applyingAll || proposals.length === 0) return;
+    if (applyingAll || dismissingAll || proposals.length === 0) return;
     const ok = await confirmWithHostOrBrowser({
       title: `Apply all ${proposals.length} pending suggestions?`,
       message: `This will apply all ${proposals.length} pending suggestions using any edits you made in Review.`,
@@ -797,6 +815,46 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
     }
   };
 
+  const handleDismissAll = async () => {
+    if (applyingAll || dismissingAll || proposals.length === 0) return;
+    const ok = await confirmWithHostOrBrowser({
+      title: `Dismiss all ${proposals.length} pending suggestions?`,
+      message: `This will dismiss all ${proposals.length} pending suggestions without applying any changes.`,
+      confirmLabel: "Dismiss all",
+    });
+    if (!ok) return;
+    setDismissingAll(true);
+    let dismissed = 0;
+    let failed = 0;
+    try {
+      for (const proposal of proposals) {
+        try {
+          await decideProposalApi(proposal.id, "dismiss");
+          draftCache.delete(draftKey(proposal));
+          dismissed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (dismissed > 0) {
+        toast.success(
+          failed > 0
+            ? `Dismissed ${dismissed} of ${proposals.length} suggestions (${failed} failed)`
+            : `Dismissed all ${dismissed} suggestions`,
+        );
+      } else {
+        toast.error("Could not dismiss pending suggestions");
+      }
+    } finally {
+      setDismissingAll(false);
+      await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] }),
+      ]);
+    }
+  };
+
   return (
     <div className="space-y-3 pr-1" ref={fillRef} style={{ overflowY: "auto" }}>
       {compendium ? <TidyEntries compendium={compendium} /> : null}
@@ -816,15 +874,26 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
           ))}
         </div>
         {status === "pending" && proposals.length > 1 ? (
-          <button
-            type="button"
-            disabled={applyingAll || busyId !== null}
-            onClick={() => void handleApplyAll()}
-            className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
-          >
-            {applyingAll ? <Loader2 size="0.8rem" className="animate-spin" /> : <CheckCheck size="0.8rem" />}
-            Apply all ({proposals.length})
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={applyingAll || dismissingAll || busyId !== null}
+              onClick={() => void handleDismissAll()}
+              className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
+            >
+              {dismissingAll ? <Loader2 size="0.8rem" className="animate-spin" /> : <X size="0.8rem" />}
+              Dismiss all ({proposals.length})
+            </button>
+            <button
+              type="button"
+              disabled={applyingAll || dismissingAll || busyId !== null}
+              onClick={() => void handleApplyAll()}
+              className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
+            >
+              {applyingAll ? <Loader2 size="0.8rem" className="animate-spin" /> : <CheckCheck size="0.8rem" />}
+              Apply all ({proposals.length})
+            </button>
+          </div>
         ) : null}
       </div>
 
@@ -851,7 +920,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
               current={proposal.targetEntryId ? (entriesById.get(proposal.targetEntryId) ?? null) : null}
               lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
               linkTargets={linkTargets}
-              busy={applyingAll || busyId === proposal.id}
+              busy={applyingAll || dismissingAll || busyId === proposal.id}
               onDecide={(decision, patch, extraLinks) => void decide(proposal, decision, patch, extraLinks)}
               onInspectNode={onInspectNode}
             />

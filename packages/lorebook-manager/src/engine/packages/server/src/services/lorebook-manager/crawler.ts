@@ -1,6 +1,7 @@
 import {
   isStubRelationships,
   parseEntityRef,
+  representedEntityRefs,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
@@ -851,6 +852,19 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     // More than offered: the ones already linked or mentioned drop out below, and the cap there decides.
     { limit: MAX_SIMILAR_TARGETS + MAX_LINK_TARGETS, minSimilarity: SIMILAR_MIN },
   );
+  const stubRefByEntityRef = new Map<string, string>();
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore" || !ownBooks.has(node.lorebookId)) continue;
+    for (const entityRef of representedEntityRefs(node.relationships)) {
+      if (!stubRefByEntityRef.has(entityRef.ref)) stubRefByEntityRef.set(entityRef.ref, node.ref);
+    }
+  }
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore") continue;
+    for (const entityRef of representedEntityRefs(node.relationships)) {
+      if (!stubRefByEntityRef.has(entityRef.ref)) stubRefByEntityRef.set(entityRef.ref, node.ref);
+    }
+  }
   const shortIds = new Map<string, string>();
   const byShortId = new Map<string, LmEntryNode | LmEntityNode>();
   const linkTargets = new Map<string, CrawlerLinkTarget[]>();
@@ -869,10 +883,14 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     const linked = new Set(Object.keys(entry.relationships).map((key) => parseEntityRef(key)?.ref ?? key));
     const seen = new Set<string>();
     const targets: CrawlerLinkTarget[] = [];
-    const offer = (ref: string) => {
-      if (ref === entry.ref || linked.has(ref) || seen.has(ref)) return;
+    const offer = (rawRef: string) => {
+      const rawNode = nodesByRef.get(rawRef);
+      if (!rawNode || rawNode.nodeType === "lorebook") return;
+      // Route card/persona mentions to their representing stub entry; skip unstubbed raw cards/personas.
+      const ref = rawNode.nodeType === "lore" ? rawRef : stubRefByEntityRef.get(rawRef);
+      if (!ref || ref === entry.ref || linked.has(ref) || seen.has(ref)) return;
       const node = nodesByRef.get(ref);
-      if (!node || node.nodeType === "lorebook") return;
+      if (!node || node.nodeType !== "lore") return;
       const target = targetFor(node);
       if (!target) return;
       seen.add(ref);

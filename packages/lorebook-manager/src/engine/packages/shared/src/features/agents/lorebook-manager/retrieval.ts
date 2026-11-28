@@ -858,7 +858,10 @@ export function simulateLorebookRetrieval(
   }
 
   if (maxTextHits > 0) {
-    const textPool = eligibleEntries.filter((entry) => !directCandidates.has(entry.ref));
+    // Entries gated by selective + secondary keys require explicit condition/primed match rather than loose text hits.
+    const textPool = eligibleEntries.filter(
+      (entry) => !directCandidates.has(entry.ref) && !(entry.selective && entry.secondaryKeys.length > 0),
+    );
     const bm25Ranked = textPool
       .map((entry) => {
         const hit = bm25Scores.get(entry.ref);

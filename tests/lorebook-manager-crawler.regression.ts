@@ -109,6 +109,7 @@ async function main() {
   const prompts: string[] = [];
   const systems: string[] = [];
   let answer: Answer = () => '{"entries": []}';
+  let extraCharacters: Array<Record<string, unknown>> = [];
   const runtime: LorebookManagerRuntimeHost = {
     logger: { debug() {}, info() {}, warn() {}, error() {} },
     persistence: {
@@ -138,7 +139,7 @@ async function main() {
         return ids ? books.filter((book) => ids.includes(book.id)) : books;
       },
       async listCharacters() {
-        return [];
+        return extraCharacters;
       },
       async listPersonas() {
         return [];
@@ -735,6 +736,44 @@ ${content}`)
       inOnlyProposal.revision,
     );
     assert.equal((sheetEntry("complete").relationships as Record<string, string>).half, "leads");
+
+    // D4 Crawler target routing: mentions of a stubbed card redirect to its stub; unstubbed raw cards are omitted.
+    extraCharacters = [
+      { id: "scout", data: { name: "Scout Card", description: "Field scout." } },
+      { id: "ghost", data: { name: "Ghost Card", description: "No stub yet." } },
+    ];
+    const cardRouteCompendium = await createCompendium(documents, {
+      name: "Card Routing",
+      lorebookIds: ["sheets"],
+      characterIds: ["scout", "ghost"],
+    });
+    books
+      .find((book) => book.id === "sheets")!
+      .entries.push({
+        id: "watcher",
+        name: "Watcher",
+        keys: ["Watcher"],
+        description: "",
+        tag: "",
+        content: "Watcher tracks Scout Card and Ghost Card across the border.",
+        relationships: {},
+      });
+    const prevPromptCount = prompts.length;
+    answer = (text) => {
+      if (text.includes("targets:")) return '{"entries": []}';
+      return JSON.stringify({
+        entries: [{ id: shortId(text, "Watcher"), description: "Border observer.", tag: "lore" }],
+      });
+    };
+    await runCrawler(cardRouteCompendium.id, { entryIds: ["watcher"] });
+    const watcherLinksPrompt = prompts.slice(prevPromptCount).find((p) => p.includes("targets:")) ?? "";
+    const targetLines = watcherLinksPrompt
+      .split("\n")
+      .filter((line) => /^- t\d+\s/.test(line))
+      .join("\n");
+    assert.ok(targetLines.includes("Stub"), "links prompt redirects Scout Card mention to its stub");
+    assert.ok(!targetLines.includes("Scout Card"), "links prompt does not offer raw Scout Card");
+    assert.ok(!targetLines.includes("Ghost Card"), "links prompt omits unstubbed raw card");
   } finally {
     resetLiveClaims();
     release();

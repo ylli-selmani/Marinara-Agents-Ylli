@@ -1117,15 +1117,60 @@ export function LorebookGraph({
 
   const labelEveryNode = shown.nodes.length <= LABEL_ALL_LIMIT || view.k >= LABEL_ZOOM;
 
-  const edgeLayer = useMemo(
-    () =>
-      relationFilter.edges.map((edge, index) => {
+  const displayEdges = useMemo(() => {
+    const seatOwner = (ref: string) => seats.get(ref) ?? ref;
+    const canonPair = (a: string, b: string) => (a < b ? `${a}~${b}` : `${b}~${a}`);
+    const explicitPairs = new Set<string>();
+    for (const edge of relationFilter.edges) {
+      if (edge.kind !== "explicit") continue;
+      if (edge.relation.trim().toLowerCase() === "represents" && seats.get(edge.sourceRef) === edge.targetRef) {
+        continue;
+      }
+      explicitPairs.add(canonPair(seatOwner(edge.sourceRef), seatOwner(edge.targetRef)));
+    }
+    const result: LmGraphEdge[] = [];
+    const seenMentions = new Map<string, number>();
+    const preferMention = (candidate: LmGraphEdge, existing: LmGraphEdge) => {
+      const candidateMutual = candidate.bidirectional === true ? 1 : 0;
+      const existingMutual = existing.bidirectional === true ? 1 : 0;
+      if (candidateMutual !== existingMutual) return candidateMutual > existingMutual;
+      const candidateLore =
+        (candidate.sourceRef.startsWith("lore:") ? 1 : 0) + (candidate.targetRef.startsWith("lore:") ? 1 : 0);
+      const existingLore =
+        (existing.sourceRef.startsWith("lore:") ? 1 : 0) + (existing.targetRef.startsWith("lore:") ? 1 : 0);
+      return candidateLore > existingLore;
+    };
+    for (const edge of relationFilter.edges) {
+      if (edge.kind !== "mention") {
         if (
           edge.kind === "explicit" &&
           edge.relation.trim().toLowerCase() === "represents" &&
           seats.get(edge.sourceRef) === edge.targetRef
-        )
-          return null;
+        ) {
+          continue;
+        }
+        result.push(edge);
+        continue;
+      }
+      const ownerA = seatOwner(edge.sourceRef);
+      const ownerB = seatOwner(edge.targetRef);
+      if (ownerA === ownerB) continue;
+      const key = canonPair(ownerA, ownerB);
+      if (explicitPairs.has(key)) continue;
+      const existingIndex = seenMentions.get(key);
+      if (existingIndex === undefined) {
+        seenMentions.set(key, result.length);
+        result.push(edge);
+      } else if (preferMention(edge, result[existingIndex]!)) {
+        result[existingIndex] = edge;
+      }
+    }
+    return result;
+  }, [relationFilter.edges, seats]);
+
+  const edgeLayer = useMemo(
+    () =>
+      displayEdges.map((edge, index) => {
         const from = effectivePositions.get(edge.sourceRef);
         const to = effectivePositions.get(edge.targetRef);
         const fromNode = nodesByRef.get(edge.sourceRef);
@@ -1268,17 +1313,7 @@ export function LorebookGraph({
           </line>
         );
       }),
-    [
-      relationFilter.edges,
-      effectivePositions,
-      nodesByRef,
-      activeGroup,
-      hoverGroup,
-      hoverRef,
-      edgeScale,
-      simHighlight,
-      seats,
-    ],
+    [displayEdges, effectivePositions, nodesByRef, activeGroup, hoverGroup, hoverRef, edgeScale, simHighlight, seats],
   );
 
   const nodeLayer = useMemo(

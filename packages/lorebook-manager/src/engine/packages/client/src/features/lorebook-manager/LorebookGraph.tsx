@@ -1041,14 +1041,43 @@ export function LorebookGraph({
     ? (nodesByRef.get(selectedNodeRef) ?? allNodesByRef.get(selectedNodeRef))
     : undefined;
   const activeId = hoverRef ?? (activeNode ? activeNode.ref : null);
+  const pairRefsByRef = useMemo(() => {
+    const groups = new Map<string, Set<string>>();
+    for (const [stubRef, cardRef] of seats) {
+      let group = groups.get(cardRef);
+      if (!group) {
+        group = new Set([cardRef]);
+        groups.set(cardRef, group);
+      }
+      group.add(stubRef);
+      groups.set(stubRef, group);
+    }
+    return groups;
+  }, [seats]);
+  const hoverGroup = useMemo(
+    () => (hoverRef ? (pairRefsByRef.get(hoverRef) ?? new Set([hoverRef])) : null),
+    [hoverRef, pairRefsByRef],
+  );
+  const activeGroup = useMemo(
+    () => (activeId ? (pairRefsByRef.get(activeId) ?? new Set([activeId])) : null),
+    [activeId, pairRefsByRef],
+  );
   const pointNear = useMemo(() => {
-    if (!hoverRef) return null;
-    return new Set([hoverRef, ...(adjacency.get(hoverRef) ?? [])]);
-  }, [hoverRef, adjacency]);
+    if (!hoverGroup) return null;
+    const refs = new Set<string>(hoverGroup);
+    for (const ref of hoverGroup) {
+      for (const neighbor of adjacency.get(ref) ?? []) refs.add(neighbor);
+    }
+    return refs;
+  }, [hoverGroup, adjacency]);
   const activeNear = useMemo(() => {
-    if (!activeId) return null;
-    return new Set([activeId, ...(adjacency.get(activeId) ?? [])]);
-  }, [activeId, adjacency]);
+    if (!activeGroup) return null;
+    const refs = new Set<string>(activeGroup);
+    for (const ref of activeGroup) {
+      for (const neighbor of adjacency.get(ref) ?? []) refs.add(neighbor);
+    }
+    return refs;
+  }, [activeGroup, adjacency]);
 
   const counts = useMemo(() => {
     const familyCounts = new Map<EntityFamily, number>();
@@ -1082,7 +1111,7 @@ export function LorebookGraph({
         const fromNode = nodesByRef.get(edge.sourceRef);
         const toNode = nodesByRef.get(edge.targetRef);
         if (!from || !to || !fromNode || !toNode) return null;
-        const lit = activeId !== null && (edge.sourceRef === activeId || edge.targetRef === activeId);
+        const lit = activeGroup !== null && (activeGroup.has(edge.sourceRef) || activeGroup.has(edge.targetRef));
         const dx = to.x - from.x;
         const dy = to.y - from.y;
         const length = Math.hypot(dx, dy) || 1;
@@ -1098,8 +1127,8 @@ export function LorebookGraph({
           (simHighlight.directRefs.has(edge.targetRef) ||
             simHighlight.oneHopRefs.has(edge.targetRef) ||
             simHighlight.seedRefs.has(edge.targetRef));
-        const dimmed = hoverRef
-          ? !(edge.sourceRef === hoverRef || edge.targetRef === hoverRef)
+        const dimmed = hoverGroup
+          ? !(hoverGroup.has(edge.sourceRef) || hoverGroup.has(edge.targetRef))
           : Boolean(simHighlight && !inSim);
 
         if (edge.kind === "book_link") {
@@ -1219,7 +1248,17 @@ export function LorebookGraph({
           </line>
         );
       }),
-    [relationFilter.edges, effectivePositions, nodesByRef, activeId, hoverRef, edgeScale, simHighlight, seats],
+    [
+      relationFilter.edges,
+      effectivePositions,
+      nodesByRef,
+      activeGroup,
+      hoverGroup,
+      hoverRef,
+      edgeScale,
+      simHighlight,
+      seats,
+    ],
   );
 
   const nodeLayer = useMemo(

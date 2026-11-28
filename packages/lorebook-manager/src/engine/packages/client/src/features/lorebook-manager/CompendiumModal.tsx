@@ -185,6 +185,8 @@ export function CompendiumModal({
     }
     setDiscoveringCast(true);
     try {
+      const loadedBookIds = new Set(loadedEntries.map((entry) => entry.lorebookId));
+      const missingBookIds = lorebookIds.filter((id) => !loadedBookIds.has(id));
       const fetched = await fetchLorebookManagerGraph({
         lorebookIds: missingBookIds,
       });

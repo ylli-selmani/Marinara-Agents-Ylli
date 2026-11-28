@@ -26,6 +26,7 @@ import {
   isImpliedMutualLink,
   parseEntityRef,
   representedCardIds,
+  representedPersonaIds,
   SYMMETRIC_RELATIONS,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
@@ -188,21 +189,23 @@ export function GraphInspector({
 }: GraphInspectorProps) {
   const [stubCard, setStubCard] = useState<LmEntityNode | null>(null);
   const cardStub = useMemo<LmEntryNode | null>(() => {
-    if (activeNode.nodeType !== "character") return null;
+    if (activeNode.nodeType !== "character" && activeNode.nodeType !== "persona") return null;
     const scopeBookIds = compendium ? new Set(compendium.lorebookIds) : null;
     return (
       payload.nodes.find(
         (node): node is LmEntryNode =>
           node.nodeType === "lore" &&
           (!scopeBookIds || scopeBookIds.has(node.lorebookId)) &&
-          representedCardIds(node.relationships).includes(activeNode.id),
+          (activeNode.nodeType === "persona"
+            ? representedPersonaIds(node.relationships).includes(activeNode.id)
+            : representedCardIds(node.relationships).includes(activeNode.id)),
       ) ?? null
     );
   }, [activeNode, compendium, payload.nodes]);
   const canCreateStub =
     Boolean(compendium) &&
     payload.lorebooks.some((book) => compendium!.lorebookIds.includes(book.id)) &&
-    activeNode.nodeType === "character" &&
+    (activeNode.nodeType === "character" || activeNode.nodeType === "persona") &&
     !cardStub;
   const cardRef = useRef<HTMLElement>(null);
   const dragCard = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
@@ -360,7 +363,7 @@ export function GraphInspector({
 
   const linkableTargets = useMemo(() => {
     if (activeNode.nodeType === "lorebook") return [];
-    if (activeNode.nodeType === "character" && cardStub) {
+    if ((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && cardStub) {
       const existingRefs = new Set([
         activeNode.ref,
         cardStub.ref,
@@ -406,7 +409,7 @@ export function GraphInspector({
 
   const addTargetNode = addTargetRef ? allNodesByRef.get(addTargetRef) : undefined;
   const routeViaStub = Boolean(
-    activeNode.nodeType === "character" &&
+    (activeNode.nodeType === "character" || activeNode.nodeType === "persona") &&
     cardStub &&
     (addRelation.trim() || "related_to") !== "represents" &&
     addTargetNode?.ref !== cardStub.ref,
@@ -1028,7 +1031,7 @@ export function GraphInspector({
             {activeNode.nodeType === "lore" ? "Open in editor" : "Open lorebook"}
           </button>
         ) : null}
-        {canCreateStub && activeNode.nodeType === "character" ? (
+        {canCreateStub && (activeNode.nodeType === "character" || activeNode.nodeType === "persona") ? (
           <button
             type="button"
             className="mari-chrome-control mari-chrome-control--small"

@@ -61,7 +61,11 @@ export function StubEntryModal({
     setSaving(true);
     let id: string;
     try {
-      id = await createStubApi({ compendiumId: compendium.id, characterId: card.id, lorebookId });
+      id = await createStubApi(
+        card.nodeType === "persona"
+          ? { compendiumId: compendium.id, personaId: card.id, lorebookId }
+          : { compendiumId: compendium.id, characterId: card.id, lorebookId },
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not create stub entry");
       inFlight.current = false;

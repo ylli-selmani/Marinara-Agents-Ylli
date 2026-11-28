@@ -2,9 +2,41 @@ import { LmSelect } from "./LmSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ExternalLink, Pencil, Save, X } from "lucide-react";
-import type { LmEntryNode, LmGraphNode } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import type { LmEntryPatch } from "./api";
+import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
+import type {
+  LmEntryNode,
+  LmGraphNode,
+  LmLorebookSummary,
+} from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { sheetFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
+import { createEntryApi, type LmEntryPatch } from "./api";
 import { getHostComponents } from "./host-components";
+
+const SELECTIVE_LOGIC_OPTIONS = [
+  { value: "and", label: "AND ANY — primary + at least one secondary" },
+  { value: "and_all", label: "AND ALL — primary + all secondary keys" },
+  { value: "or", label: "OR — primary OR any secondary key" },
+  { value: "not", label: "NOT — primary + none of the secondary keys" },
+  { value: "not_all", label: "NOT ALL — primary + not all secondary keys" },
+] as const;
+
+type EngineSelectiveLogic = (typeof SELECTIVE_LOGIC_OPTIONS)[number]["value"];
+
+function toEngineSelectiveLogic(value: LmEntryNode["selectiveLogic"]): EngineSelectiveLogic {
+  if (value === "andAll") return "and_all";
+  if (value === "orAny") return "or";
+  if (value === "notAny") return "not";
+  if (value === "notAll") return "not_all";
+  return "and";
+}
+
+function fromEngineSelectiveLogic(value: EngineSelectiveLogic): NonNullable<LmEntryNode["selectiveLogic"]> {
+  if (value === "and_all") return "andAll";
+  if (value === "or") return "orAny";
+  if (value === "not") return "notAny";
+  if (value === "not_all") return "notAll";
+  return "andAny";
+}
 
 const TAG_PRESETS = [
   { value: "", label: "Untagged (auto)" },
@@ -56,6 +88,8 @@ export function EntryReaderModal({
   const [content, setContent] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [constant, setConstant] = useState(false);
+  const [selective, setSelective] = useState(false);
+  const [selectiveLogic, setSelectiveLogic] = useState<EngineSelectiveLogic>("and");
   const lastNodeRef = useRef<string | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -65,6 +99,7 @@ export function EntryReaderModal({
   const baselineRef = useRef<Record<string, string | boolean>>({});
 
   const resetDraftFromNode = useCallback((target: LmGraphNode) => {
+    const logic = target.nodeType === "lore" ? toEngineSelectiveLogic(target.selectiveLogic) : "and";
     baselineRef.current =
       target.nodeType === "lore"
         ? {
@@ -76,6 +111,8 @@ export function EntryReaderModal({
             content: target.content,
             enabled: target.enabled,
             constant: target.constant,
+            selective: target.selective === true,
+            selectiveLogic: logic,
           }
         : { name: target.name, description: target.description };
     setName(target.name);
@@ -87,6 +124,8 @@ export function EntryReaderModal({
       setContent(target.content);
       setEnabled(target.enabled);
       setConstant(target.constant);
+      setSelective(target.selective === true);
+      setSelectiveLogic(logic);
     }
   }, []);
 
@@ -121,6 +160,8 @@ export function EntryReaderModal({
     if (content !== base.content) patch.content = content;
     if (enabled !== base.enabled) patch.enabled = enabled;
     if (constant !== base.constant) patch.constant = constant;
+    if (selective !== base.selective) patch.selective = selective;
+    if (selectiveLogic !== base.selectiveLogic) patch.selectiveLogic = selectiveLogic;
     if (Object.keys(patch).length === 0) {
       setMode("read");
       return;
@@ -275,6 +316,29 @@ export function EntryReaderModal({
           </label>
         </div>
 
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="flex items-center gap-1.5 pt-4">
+            <input
+              type="checkbox"
+              disabled={saving}
+              checked={selective}
+              onChange={(event) => setSelective(event.target.checked)}
+            />
+            <span>Selective (use secondary keys condition)</span>
+          </label>
+          <label className="space-y-1">
+            <span className="block font-medium text-[var(--muted-foreground)]">Selective logic</span>
+            <LmSelect
+              label="Selective logic"
+              disabled={saving || !selective}
+              value={selectiveLogic}
+              onChange={(nextValue) => setSelectiveLogic(nextValue as EngineSelectiveLogic)}
+              className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
+              options={SELECTIVE_LOGIC_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+            />
+          </label>
+        </div>
+
         <label className="block space-y-1">
           <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
           <textarea
@@ -344,6 +408,25 @@ export function EntryReaderModal({
       </div>
     ) : (
       <div className="flex-1 space-y-3 overflow-y-auto pr-1 text-sm">
+        {isLore && (node.constant || !node.enabled || (node.selective && node.secondaryKeys.length > 0)) ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {node.constant ? (
+              <span className="rounded border border-amber-500/45 bg-amber-500/10 px-1.5 py-0.5 text-[0.6875rem] text-amber-300">
+                Constant (always on)
+              </span>
+            ) : null}
+            {!node.enabled ? (
+              <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--muted-foreground)]">
+                Disabled
+              </span>
+            ) : null}
+            {node.selective && node.secondaryKeys.length > 0 ? (
+              <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--muted-foreground)]">
+                Selective · {toEngineSelectiveLogic(node.selectiveLogic)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {isLore && (node.keys.length > 0 || node.secondaryKeys.length > 0) ? (
           <div className="space-y-1.5 rounded-lg border border-[var(--border)] p-3 text-xs">
             {node.keys.length > 0 ? (
@@ -451,6 +534,329 @@ export function EntryReaderModal({
           </div>
         </div>
         {modalBody}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function CreateEntryModal({
+  open,
+  lorebooks,
+  defaultLorebookId,
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  lorebooks: readonly LmLorebookSummary[];
+  defaultLorebookId?: string | null;
+  onClose: () => void;
+  onCreated: (entryId: string) => void;
+}) {
+  const [lorebookId, setLorebookId] = useState("");
+  const [name, setName] = useState("");
+  const [tag, setTag] = useState("");
+  const [keysText, setKeysText] = useState("");
+  const [secondaryKeysText, setSecondaryKeysText] = useState("");
+  const [selective, setSelective] = useState(false);
+  const [selectiveLogic, setSelectiveLogic] = useState<EngineSelectiveLogic>("and");
+  const [description, setDescription] = useState("");
+  const [content, setContent] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [constant, setConstant] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setLorebookId((prev) =>
+      prev && lorebooks.some((b) => b.id === prev)
+        ? prev
+        : defaultLorebookId && lorebooks.some((b) => b.id === defaultLorebookId)
+          ? defaultLorebookId
+          : (lorebooks[0]?.id ?? ""),
+    );
+    setName("");
+    setTag("");
+    setKeysText("");
+    setSecondaryKeysText("");
+    setSelective(false);
+    setSelectiveLogic("and");
+    setDescription("");
+    setContent("");
+    setEnabled(true);
+    setConstant(false);
+    setErrorMsg(null);
+  }, [open, defaultLorebookId, lorebooks]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const selectedBook = lorebooks.find((b) => b.id === lorebookId);
+  const resolvedFamily = classifyEntryWithFallback(tag, selectedBook?.category ?? "").family;
+  const templateFields = sheetFields(resolvedFamily);
+
+  const handleApplyTemplate = () => {
+    if (templateFields.length === 0) return;
+    const lines = templateFields.map((field) => `${field}: `);
+    setContent((prev) => {
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed}\n${lines.join("\n")}` : lines.join("\n");
+    });
+  };
+
+  const handleCreate = async () => {
+    if (!lorebookId || !name.trim() || saving) return;
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const id = await createEntryApi({
+        lorebookId,
+        name: name.trim(),
+        tag: tag.trim(),
+        keys: parseKeywords(keysText),
+        secondaryKeys: parseKeywords(secondaryKeysText),
+        selective,
+        selectiveLogic,
+        description,
+        content,
+        enabled,
+        constant,
+      });
+      onCreated(id);
+      onClose();
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "Could not create lorebook entry");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const HostModal = getHostComponents().Modal;
+  const body = (
+    <div className="space-y-3 text-xs">
+      {errorMsg ? (
+        <div role="alert" className="rounded border border-[var(--destructive)]/40 p-2 text-[var(--destructive)]">
+          {errorMsg}
+        </div>
+      ) : null}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">Lorebook</span>
+          <LmSelect
+            label="Target lorebook"
+            disabled={saving}
+            value={lorebookId}
+            onChange={setLorebookId}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+            options={lorebooks.map((book) => ({ value: book.id, label: book.name }))}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">Name</span>
+          <input
+            type="text"
+            disabled={saving}
+            value={name}
+            placeholder="e.g. X-Mansion"
+            onChange={(event) => setName(event.target.value)}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+          />
+        </label>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
+          <div className="flex gap-1.5">
+            <LmSelect
+              label="Tag preset"
+              disabled={saving}
+              value={TAG_PRESETS.some((p) => p.value === tag) ? tag : "__custom__"}
+              onChange={(nextValue) => {
+                if (nextValue !== "__custom__") setTag(nextValue);
+              }}
+              className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs"
+              options={[
+                ...TAG_PRESETS,
+                ...(!TAG_PRESETS.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
+              ]}
+            />
+            <input
+              type="text"
+              aria-label="Custom tag"
+              disabled={saving}
+              value={tag}
+              placeholder="custom tag…"
+              onChange={(event) => setTag(event.target.value)}
+              className="mari-chrome-field h-8 min-w-0 flex-1 rounded px-2 text-xs"
+            />
+          </div>
+        </div>
+        <div className="flex items-end">
+          {templateFields.length > 0 ? (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleApplyTemplate}
+              className="mari-chrome-control mari-chrome-control--small"
+            >
+              Fill {resolvedFamily} sheet
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">Primary keywords (comma-separated)</span>
+          <input
+            type="text"
+            disabled={saving}
+            value={keysText}
+            onChange={(event) => setKeysText(event.target.value)}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">Secondary keywords (comma-separated)</span>
+          <input
+            type="text"
+            disabled={saving}
+            value={secondaryKeysText}
+            onChange={(event) => setSecondaryKeysText(event.target.value)}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+          />
+        </label>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="flex items-center gap-1.5 pt-4">
+          <input
+            type="checkbox"
+            disabled={saving}
+            checked={selective}
+            onChange={(event) => setSelective(event.target.checked)}
+          />
+          <span>Selective (use secondary keys condition)</span>
+        </label>
+        <label className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">Selective logic</span>
+          <LmSelect
+            label="Selective logic"
+            disabled={saving || !selective}
+            value={selectiveLogic}
+            onChange={(nextValue) => setSelectiveLogic(nextValue as EngineSelectiveLogic)}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+            options={SELECTIVE_LOGIC_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+          />
+        </label>
+      </div>
+
+      <label className="block space-y-1">
+        <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
+        <textarea
+          rows={2}
+          disabled={saving}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          className="mari-chrome-field w-full rounded p-2 text-xs"
+        />
+      </label>
+
+      <label className="block space-y-1">
+        <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
+        <textarea
+          rows={6}
+          disabled={saving}
+          value={content}
+          onChange={(event) => setContent(event.target.value)}
+          className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed"
+        />
+      </label>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-4">
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              disabled={saving}
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
+            />
+            <span>Enabled</span>
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              disabled={saving}
+              checked={constant}
+              onChange={(event) => setConstant(event.target.checked)}
+            />
+            <span>Constant</span>
+          </label>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={saving}
+            className="mari-chrome-control mari-chrome-control--small"
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving || !lorebookId || !name.trim()}
+            className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
+            onClick={() => void handleCreate()}
+          >
+            {saving ? "Creating…" : "Create entry"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (HostModal) {
+    return (
+      <HostModal
+        open
+        onClose={() => !saving && onClose()}
+        title="New Lorebook Entry"
+        width="max-w-2xl"
+        mobileFullscreen
+      >
+        {body}
+      </HostModal>
+    );
+  }
+  return createPortal(
+    <div
+      style={{ zIndex: 1100 }}
+      className="fixed inset-0 flex items-center justify-center bg-black/60 p-4"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !saving) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="New Lorebook Entry"
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col gap-3 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">New Lorebook Entry</h2>
+          <button
+            type="button"
+            aria-label="Close"
+            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+            onClick={() => !saving && onClose()}
+          >
+            <X size="0.875rem" />
+          </button>
+        </div>
+        {body}
       </div>
     </div>,
     document.body,

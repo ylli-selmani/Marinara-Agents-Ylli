@@ -25,6 +25,7 @@ import {
   createProposal,
   dismissProposal,
   listProposals,
+  narrowPatch,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import {
   configureLorebookManagerRuntime,
@@ -675,6 +676,65 @@ ${content}`)
       !(await untidiedEntryIds(["sheets"])).includes("stub"),
       "a Crawler fill on a stub stays tidied after Apply",
     );
+
+    // D3 Review links: narrowPatch keeps dropping unknown keys, while permitting direction cycling on known links.
+    const narrowed = narrowPatch(
+      {
+        addLinks: [
+          { key: "complete", relation: "ally_of", name: "Teacher" },
+          { key: "half", relation: "uses", name: "Veteran" },
+        ],
+      },
+      {
+        addLinks: [
+          { key: "complete", relation: "ally_of", name: "Teacher", direction: "in" },
+          { key: "half", relation: "uses", name: "Veteran", direction: "both" },
+          { key: "unknown", relation: "member_of", name: "Unknown" },
+        ],
+      },
+    );
+    assert.deepEqual(narrowed.addLinks, [
+      { key: "complete", relation: "ally_of", name: "Teacher", direction: "in" },
+      { key: "half", relation: "uses", name: "Veteran", direction: "both" },
+    ]);
+    const reviewLinkProposal = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "sheets",
+      targetEntryId: "stub",
+      entryName: "Stub",
+      patch: {
+        addLinks: [
+          { key: "complete", relation: "ally_of", name: "Teacher" },
+          { key: "half", relation: "uses", name: "Veteran" },
+        ],
+      },
+      source: "crawler",
+    });
+    await applyProposal(runtime, reviewLinkProposal.id, narrowed, reviewLinkProposal.revision);
+    const stubRels = sheetEntry("stub").relationships as Record<string, string>;
+    const completeRels = sheetEntry("complete").relationships as Record<string, string>;
+    const halfRels = sheetEntry("half").relationships as Record<string, string>;
+    assert.equal(stubRels.half, "uses", "both-way link writes to target entry");
+    assert.equal(stubRels.complete, undefined, "flipped incoming-only link does not write on source entry");
+    assert.equal(completeRels.stub, "ally_of", "flipped incoming link writes onto target lore entry");
+    assert.equal(halfRels.stub, "uses", "both-way link also writes reverse edge on target lore entry");
+
+    // In-only Review proposal (flipped from outgoing to incoming with no other fields) applies cleanly without 400.
+    const inOnlyProposal = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "sheets",
+      targetEntryId: "half",
+      entryName: "Veteran",
+      patch: { addLinks: [{ key: "complete", relation: "leads", name: "Teacher" }] },
+      source: "crawler",
+    });
+    await applyProposal(
+      runtime,
+      inOnlyProposal.id,
+      { addLinks: [{ key: "complete", relation: "leads", name: "Teacher", direction: "in" }] },
+      inOnlyProposal.revision,
+    );
+    assert.equal((sheetEntry("complete").relationships as Record<string, string>).half, "leads");
   } finally {
     resetLiveClaims();
     release();

@@ -1,4 +1,8 @@
-import { representedCardIds } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
+import {
+  isStubRelationships,
+  representedCardIds,
+  representedPersonaIds,
+} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { ENTITY_FAMILIES } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
   cardStateFields,
@@ -664,10 +668,18 @@ export async function runArchivist(
   const activeCards = payload.nodes.filter(
     (node) => node.nodeType === "character" && chat?.characterIds.includes(node.id),
   );
+  const activePersona = personaId
+    ? payload.nodes.find((node) => node.nodeType === "persona" && node.id === personaId)
+    : undefined;
+  const activeEntities = activePersona ? [...activeCards, activePersona] : activeCards;
   const stubCardNames = new Map<string, string>();
   for (const entry of loreEntries) {
     const ids = representedCardIds(entry.relationships);
-    const names = activeCards.filter((card) => ids.includes(card.id)).map((card) => card.name);
+    const personaIds = representedPersonaIds(entry.relationships);
+    const names = [
+      ...activeCards.filter((card) => ids.includes(card.id)).map((card) => card.name),
+      ...(activePersona && personaIds.includes(activePersona.id) ? [activePersona.name] : []),
+    ];
     if (names.length) stubCardNames.set(entry.ref, names.join(", "));
   }
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
@@ -784,7 +796,7 @@ export async function runArchivist(
     );
     const fresh = sheetFieldEdits(
       entry.content,
-      representedCardIds(entry.relationships).length
+      isStubRelationships(entry.relationships)
         ? stubSheetFields(settings.sheets)
         : sheetFields(entry.inferredFamily ?? entry.family, settings.sheets),
       item.fields,
@@ -834,19 +846,22 @@ export async function runArchivist(
     const category: Category = (ARCHIVIST_CATEGORIES as readonly string[]).includes(rawCategory)
       ? (rawCategory as Category)
       : "concept";
-    const card =
+    const entity =
       category === "character" &&
-      activeCards.find((card) =>
-        [card.name, ...(card.nodeType === "character" ? card.aliases : [])].some(
-          (cardName) => comparableFact(name) === comparableFact(cardName),
+      activeEntities.find((item) =>
+        [item.name, ...(item.nodeType === "character" || item.nodeType === "persona" ? item.aliases : [])].some(
+          (entityName) => comparableFact(name) === comparableFact(entityName),
         ),
       );
-    if (card) {
+    if (entity) {
+      const hasStub = loreEntries.some((entry) =>
+        entity.nodeType === "persona"
+          ? representedPersonaIds(entry.relationships).includes(entity.id)
+          : representedCardIds(entry.relationships).includes(entity.id),
+      );
       skipped.push({
         name,
-        why: loreEntries.some((entry) => representedCardIds(entry.relationships).includes(card.id))
-          ? "card has a stub"
-          : "card has no stub yet",
+        why: hasStub ? "card has a stub" : "card has no stub yet",
       });
       continue;
     }

@@ -1,6 +1,6 @@
 import {
+  isStubRelationships,
   parseEntityRef,
-  representedCardIds,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
@@ -112,7 +112,7 @@ type CrawlEntry = Pick<LmEntryNode, "name" | "content"> &
   Partial<Pick<LmEntryNode, "family" | "inferredFamily" | "relationships">>;
 
 function crawlerSheetFields(entry: CrawlEntry, sheets?: LmSheetOverrides): readonly string[] {
-  return representedCardIds(entry.relationships ?? {}).length
+  return isStubRelationships(entry.relationships ?? {})
     ? stubSheetFields(sheets)
     : sheetFields(entry.inferredFamily ?? entry.family, sheets);
 }
@@ -125,7 +125,7 @@ function crawlerMissingFields(entry: CrawlEntry, sheets?: LmSheetOverrides): str
 /** What the model read of an entry: its name and content, under these rules. A change to either untidies it again. */
 export function crawlHash(entry: CrawlEntry, sheets?: LmSheetOverrides): string {
   const missing = crawlerMissingFields(entry, sheets).length > 0;
-  const stub = representedCardIds(entry.relationships ?? {}).length > 0;
+  const stub = isStubRelationships(entry.relationships ?? {});
   const version = missing ? (stub ? 6 : 5) : CRAWLER_RULES_VERSION;
   const text = `${version}\n${entry.name}\n${entry.content}`;
   let hash = 0x811c9dc5;

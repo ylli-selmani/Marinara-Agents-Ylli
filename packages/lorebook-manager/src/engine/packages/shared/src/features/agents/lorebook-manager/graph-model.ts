@@ -1,4 +1,4 @@
-import { formatEntityRef, representedCardIds } from "./entity-ref.js";
+import { formatEntityRef, representedEntityRefs } from "./entity-ref.js";
 import type {
   EntityFamily,
   LmBookNode,
@@ -514,12 +514,14 @@ export function drawnRadius(node: LmGraphNode & { degree: number }, seated = fal
 }
 
 export function seatedStubCards(graph: LmBuiltGraph): Map<string, string> {
-  const cards = new Set(graph.nodes.filter((node) => node.nodeType === "character").map((node) => node.id));
+  const entities = new Set(
+    graph.nodes.filter((node) => node.nodeType === "character" || node.nodeType === "persona").map((node) => node.ref),
+  );
   const seats = new Map<string, string>();
   for (const node of graph.nodes) {
     if (node.nodeType !== "lore") continue;
-    const shownCards = representedCardIds(node.relationships).filter((id) => cards.has(id));
-    if (shownCards.length === 1) seats.set(node.ref, `char:${shownCards[0]}`);
+    const shownTargets = representedEntityRefs(node.relationships).filter((target) => entities.has(target.ref));
+    if (shownTargets.length === 1) seats.set(node.ref, shownTargets[0]!.ref);
   }
   return seats;
 }

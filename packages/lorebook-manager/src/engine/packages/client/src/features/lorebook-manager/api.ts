@@ -57,9 +57,25 @@ export interface LmEntryPatch {
   tag?: string;
   enabled?: boolean;
   constant?: boolean;
+  selective?: boolean;
+  selectiveLogic?: "and" | "and_all" | "or" | "not" | "not_all";
   characterFilterMode?: LorebookFilterMode;
   characterFilterIds?: string[];
   relationships?: Record<string, string>;
+}
+
+export interface LmEntryCreateInput {
+  lorebookId: string;
+  name: string;
+  description?: string;
+  content?: string;
+  keys?: string[];
+  secondaryKeys?: string[];
+  tag?: string;
+  enabled?: boolean;
+  constant?: boolean;
+  selective?: boolean;
+  selectiveLogic?: "and" | "and_all" | "or" | "not" | "not_all";
 }
 
 export interface LmCompendiumSavePayload {
@@ -446,10 +462,23 @@ export async function patchEntryRelationships(
 
 export async function createStubApi(input: {
   compendiumId: string;
-  characterId: string;
+  characterId?: string;
+  personaId?: string;
   lorebookId: string;
 }): Promise<string> {
   const response = await fetch(`${API_ROOT}/stubs`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  const payload = (await response.json()) as { entry: { id: string } };
+  return payload.entry.id;
+}
+
+export async function createEntryApi(input: LmEntryCreateInput): Promise<string> {
+  const response = await fetch(`${API_ROOT}/entries`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),

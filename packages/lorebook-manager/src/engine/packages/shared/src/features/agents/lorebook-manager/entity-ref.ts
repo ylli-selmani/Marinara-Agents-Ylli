@@ -69,7 +69,7 @@ export function isImpliedMutualLink(targetRef: string, relation: string): boolea
   return isCardOrPersonaRef(targetRef) && SYMMETRIC_RELATIONS.has(relation.trim());
 }
 
-/** Character Cards represented by an entry; Personas are not card stubs. */
+/** Character Cards represented by an entry; Personas use `representedPersonaIds`. */
 export function representedCardIds(relationships: Readonly<Record<string, string>>): string[] {
   return [
     ...new Set(
@@ -79,4 +79,38 @@ export function representedCardIds(relationships: Readonly<Record<string, string
       }),
     ),
   ];
+}
+
+/** Personas represented by an entry. */
+export function representedPersonaIds(relationships: Readonly<Record<string, string>>): string[] {
+  return [
+    ...new Set(
+      Object.entries(relationships).flatMap(([ref, relation]) => {
+        const parsed = parseEntityRef(ref);
+        return relation.trim().toLowerCase() === "represents" && parsed?.kind === "persona" ? [parsed.id] : [];
+      }),
+    ),
+  ];
+}
+
+/** All Character Card or Persona refs represented by an entry (`char:<id>` or `persona:<id>`). */
+export function representedEntityRefs(
+  relationships: Readonly<Record<string, string>>,
+): Array<{ kind: "char" | "persona"; id: string; ref: string }> {
+  const seen = new Set<string>();
+  const result: Array<{ kind: "char" | "persona"; id: string; ref: string }> = [];
+  for (const [rawRef, relation] of Object.entries(relationships)) {
+    if (relation.trim().toLowerCase() !== "represents") continue;
+    const parsed = parseEntityRef(rawRef);
+    if (!parsed || (parsed.kind !== "char" && parsed.kind !== "persona")) continue;
+    if (seen.has(parsed.ref)) continue;
+    seen.add(parsed.ref);
+    result.push({ kind: parsed.kind, id: parsed.id, ref: parsed.ref });
+  }
+  return result;
+}
+
+/** True when an entry represents at least one Character Card or Persona. */
+export function isStubRelationships(relationships: Readonly<Record<string, string>>): boolean {
+  return representedEntityRefs(relationships).length > 0;
 }

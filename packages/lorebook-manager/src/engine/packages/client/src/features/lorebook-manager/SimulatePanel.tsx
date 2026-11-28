@@ -11,6 +11,7 @@ import type {
   LmRetrievalInput,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { fetchSettings, fetchSemanticScores, lmQueryKeys, type LmEntryPatch } from "./api";
+import { LmSelect } from "./LmSelect";
 import { useFillHeight } from "./useFillHeight";
 import { EntryReaderModal } from "./EntryReaderModal";
 
@@ -148,6 +149,13 @@ export function SimulatePanel({
     () =>
       payload.nodes
         .filter((node): node is LmEntityNode => node.nodeType === "character")
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [payload.nodes],
+  );
+  const personas = useMemo(
+    () =>
+      payload.nodes
+        .filter((node): node is LmEntityNode => node.nodeType === "persona")
         .sort((a, b) => a.name.localeCompare(b.name)),
     [payload.nodes],
   );
@@ -302,6 +310,22 @@ export function SimulatePanel({
               stubs and inherit their 1-hop links. Other excluded entries stay suppressed.
             </p>
           </div>
+        ) : null}
+
+        {personas.length > 0 ? (
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-[var(--muted-foreground)]">Active Persona (optional)</span>
+            <LmSelect
+              label="Active Persona"
+              value={config.activePersonaId ?? ""}
+              onChange={(nextValue) => onChangeConfig({ ...config, activePersonaId: nextValue || null })}
+              className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+              options={[
+                { value: "", label: "None" },
+                ...personas.map((persona) => ({ value: persona.id, label: persona.name })),
+              ]}
+            />
+          </label>
         ) : null}
 
         <label className="block space-y-1 text-xs">

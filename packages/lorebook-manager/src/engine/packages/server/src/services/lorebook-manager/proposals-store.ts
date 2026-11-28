@@ -6,6 +6,7 @@ import {
   type LmFieldEdit,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { isDeepStrictEqual } from "node:util";
+import { parseEntityRef } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
@@ -142,6 +143,7 @@ function resolveCrawlerAdditions(
     for (const raw of addLinks) {
       const link = asRecord(raw);
       if (typeof link.key !== "string" || typeof link.relation !== "string" || !link.key) continue;
+      if (link.direction === "in") continue;
       if (!(link.key in relationships)) relationships[link.key] = link.relation;
     }
     resolved.relationships = relationships;
@@ -152,11 +154,45 @@ function resolveCrawlerAdditions(
 const EDITABLE_TEXT = new Set(["description", "tag"]);
 const EDITABLE_LISTS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
 const EDITABLE_RELATIONS = new Set(LM_RELATION_VALUES.filter((value) => value !== "represents"));
+const LINK_DIRECTIONS = new Set(["out", "in", "both"]);
+
+function sanitizeReviewLinks(
+  rawList: unknown,
+  existingByKey: ReadonlyMap<string, Record<string, unknown>>,
+): Record<string, unknown>[] {
+  const kept: Record<string, unknown>[] = [];
+  for (const raw of Array.isArray(rawList) ? rawList : []) {
+    const link = asRecord(raw);
+    const key = typeof link.key === "string" ? link.key.trim() : "";
+    if (!key || kept.some((item) => item.key === key)) continue;
+    const known = existingByKey.get(key);
+    if (!known) continue;
+    const relation =
+      typeof link.relation === "string" && EDITABLE_RELATIONS.has(link.relation)
+        ? link.relation
+        : typeof known.relation === "string"
+          ? (known.relation as string)
+          : null;
+    if (!relation) continue;
+    const direction =
+      typeof link.direction === "string" && LINK_DIRECTIONS.has(link.direction)
+        ? link.direction
+        : typeof known.direction === "string" && LINK_DIRECTIONS.has(known.direction as string)
+          ? (known.direction as string)
+          : undefined;
+    kept.push({
+      ...known,
+      relation,
+      ...(direction && direction !== "out" ? { direction } : {}),
+    });
+  }
+  return kept;
+}
 
 /**
  * A suggestion as the person trimmed it in Review. It may only shrink: a field left out is dropped, a list keeps
- * only items it had, a link keeps its target but may change its relation, a summary or tag may be reworded. Anything
- * else is applied as suggested or not at all.
+ * only items it had, a link keeps its target but may change its relation or direction, and a summary or tag may be
+ * reworded.
  */
 export function narrowPatch(original: Record<string, unknown>, edited: unknown): Record<string, unknown> {
   const next = asRecord(edited);
@@ -209,15 +245,7 @@ export function narrowPatch(original: Record<string, unknown>, edited: unknown):
           .filter((link) => typeof link.key === "string")
           .map((link) => [link.key as string, link] as const),
       );
-      const kept: Record<string, unknown>[] = [];
-      for (const raw of Array.isArray(proposed) ? proposed : []) {
-        const link = asRecord(raw);
-        const known = typeof link.key === "string" ? byKey.get(link.key) : undefined;
-        if (!known || kept.some((item) => item.key === link.key)) continue;
-        const relation =
-          typeof link.relation === "string" && EDITABLE_RELATIONS.has(link.relation) ? link.relation : known.relation;
-        kept.push({ ...known, relation });
-      }
+      const kept = sanitizeReviewLinks(proposed, byKey);
       if (kept.length > 0) result[field] = kept;
       continue;
     }
@@ -479,7 +507,28 @@ export async function applyProposal(
     facts.length > 0 || fieldEdits.length > 0
       ? { ...fields, content: applyFieldEdits(mergeNewFacts(content, facts), fieldEdits) }
       : fields;
-  if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0)
+  const reverseLinks = Array.isArray(proposal.patch.addLinks)
+    ? proposal.patch.addLinks
+        .map((raw) => asRecord(raw))
+        .filter((link) => (link.direction === "in" || link.direction === "both") && typeof link.relation === "string")
+        .flatMap((link) => {
+          const parsed = typeof link.key === "string" ? parseEntityRef(link.key) : null;
+          return parsed?.kind === "lore" && parsed.id !== proposal.targetEntryId
+            ? [{ targetId: parsed.id, relation: link.relation as string }]
+            : [];
+        })
+    : [];
+  if (reverseLinks.length > 0 && "relationships" in patch) {
+    const cleanTargetRel = asRecord(patch.relationships);
+    const hadAnyBefore = Object.keys(asRecord(current.relationships)).length > 0;
+    const keysMatchCurrent =
+      Object.keys(cleanTargetRel).length === Object.keys(asRecord(current.relationships)).length &&
+      Object.entries(cleanTargetRel).every(([k, v]) => asRecord(current.relationships)[k] === v);
+    if (keysMatchCurrent && (hadAnyBefore || Object.keys(cleanTargetRel).length === 0)) {
+      delete patch.relationships;
+    }
+  }
+  if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
     throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
   const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
   const crawlerFill = proposal.source === "crawler" && fieldEdits.length > 0;
@@ -499,12 +548,36 @@ export async function applyProposal(
     );
   const preApplyHash = crawlerFill ? hashOf(current) : "";
   let postApplyHash = "";
-  let after: Record<string, unknown>;
+  let after: Record<string, unknown> = {};
   try {
-    const updated = await updateLorebookEntry(proposal.targetEntryId!, patch);
-    if (!updated) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
-    after = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, updated.data[key] ?? null])));
-    if (crawlerFill) postApplyHash = hashOf(updated.data);
+    if (Object.keys(patch).length > 0 || reverseLinks.length === 0) {
+      const updated = await updateLorebookEntry(proposal.targetEntryId!, patch);
+      if (!updated) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
+      after = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, updated.data[key] ?? null])));
+      if (crawlerFill) postApplyHash = hashOf(updated.data);
+    }
+    if (reverseLinks.length > 0) {
+      const allBooks = await listLorebooks();
+      const entriesById = new Map<string, Record<string, unknown>>();
+      for (const b of allBooks) {
+        for (const e of b.entries) {
+          const rec = asRecord(e);
+          if (typeof rec.id === "string") entriesById.set(rec.id, rec);
+        }
+      }
+      for (const rev of reverseLinks) {
+        const targetEntry = entriesById.get(rev.targetId);
+        if (!targetEntry) continue;
+        const nextRels: Record<string, string> = {};
+        for (const [k, v] of Object.entries(asRecord(targetEntry.relationships))) {
+          if (typeof v === "string") nextRels[k] = v;
+        }
+        if (!(proposal.targetEntryId! in nextRels)) {
+          nextRels[proposal.targetEntryId!] = rev.relation;
+          await updateLorebookEntry(rev.targetId, { relationships: nextRels });
+        }
+      }
+    }
   } catch (error) {
     if (error instanceof CompendiumStoreError) throw error;
     const message = error instanceof Error ? error.message : String(error);

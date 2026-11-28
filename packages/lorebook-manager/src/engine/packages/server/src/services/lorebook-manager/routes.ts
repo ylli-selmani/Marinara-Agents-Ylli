@@ -4,6 +4,7 @@ import {
   isImpliedMutualLink,
   parseEntityRef,
   representedCardIds,
+  representedPersonaIds,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
   classifyEntryWithFallback,
@@ -418,16 +419,51 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     });
   });
 
+  app.post("/entries", async (request, reply) => {
+    try {
+      const body = asRecord(request.body);
+      const lorebookId = asString(body.lorebookId).trim();
+      const name = asString(body.name).trim();
+      if (!lorebookId || !name) throw new CompendiumStoreError("lorebookId and name are required", 400);
+      const runtime = getLorebookManagerRuntime();
+      if (!runtime.resources.createLorebookEntry) {
+        throw new CompendiumStoreError("Creating entries needs a newer Marinara Engine (Capability API 1.839)", 501);
+      }
+      const patch: Record<string, unknown> = {
+        name,
+        keys: asStringArray(body.keys),
+        secondaryKeys: asStringArray(body.secondaryKeys),
+        description: asString(body.description),
+        content: asString(body.content),
+        tag: asString(body.tag).trim(),
+        enabled: body.enabled !== false,
+        constant: body.constant === true,
+        matchWholeWords: true,
+        selective: body.selective === true,
+      };
+      if (typeof body.selectiveLogic === "string" && body.selectiveLogic.trim()) {
+        patch.selectiveLogic = body.selectiveLogic.trim();
+      }
+      const entry = await runtime.resources.createLorebookEntry(lorebookId, patch);
+      return { entry };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
   app.post("/stubs", async (request, reply) => {
     try {
       const body = asRecord(request.body);
       const compendiumId = asString(body.compendiumId).trim();
       const characterId = asString(body.characterId).trim();
+      const personaId = asString(body.personaId).trim();
       const lorebookId = asString(body.lorebookId).trim();
-      if (!compendiumId || !characterId || !lorebookId)
-        throw new CompendiumStoreError("compendiumId, characterId and lorebookId are required", 400);
-      const key = JSON.stringify([compendiumId, characterId]);
-      if (creatingStubs.has(key)) throw new CompendiumStoreError("A stub for this card is being created", 409);
+      if (!compendiumId || (!characterId && !personaId) || !lorebookId)
+        throw new CompendiumStoreError("compendiumId, characterId or personaId, and lorebookId are required", 400);
+      const entityKind = personaId ? "persona" : "character";
+      const entityId = personaId || characterId;
+      const key = JSON.stringify([compendiumId, entityKind, entityId]);
+      if (creatingStubs.has(key)) throw new CompendiumStoreError("A stub for this entity is being created", 409);
       creatingStubs.add(key);
       try {
         const runtime = getLorebookManagerRuntime();
@@ -438,35 +474,44 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         const payload = await buildLorebookManagerGraphPayload(
           {
             lorebookIds: new Set(compendium.lorebookIds),
-            characterIds: new Set([characterId]),
+            ...(entityKind === "character"
+              ? { characterIds: new Set([entityId]) }
+              : { personaIds: new Set([entityId]) }),
             onlyRequested: true,
             skipMentions: true,
           },
           runtime,
         );
-        const card = payload.nodes.find((node) => node.nodeType === "character" && node.id === characterId);
+        const target = payload.nodes.find((node) => node.nodeType === entityKind && node.id === entityId);
         if (!payload.lorebooks.some((book) => book.id === lorebookId))
           throw new CompendiumStoreError("Lorebook not found", 404);
-        if (!card || card.nodeType !== "character") throw new CompendiumStoreError("Character Card not found", 404);
+        if (!target || target.nodeType !== entityKind)
+          throw new CompendiumStoreError(
+            entityKind === "persona" ? "Persona not found" : "Character Card not found",
+            404,
+          );
         if (
           payload.nodes.some(
-            (node) => node.nodeType === "lore" && representedCardIds(node.relationships).includes(characterId),
+            (node) =>
+              node.nodeType === "lore" &&
+              (entityKind === "persona"
+                ? representedPersonaIds(node.relationships).includes(entityId)
+                : representedCardIds(node.relationships).includes(entityId)),
           )
         )
-          throw new CompendiumStoreError("This card already has a stub in the Compendium", 409);
+          throw new CompendiumStoreError(`This ${entityKind} already has a stub in the Compendium`, 409);
         if (!runtime.resources.createLorebookEntry)
           throw new CompendiumStoreError("Creating stubs needs a newer Marinara Engine (Capability API 1.839)", 501);
         try {
           const entry = await runtime.resources.createLorebookEntry(lorebookId, {
-            name: card.name,
-            keys: [...new Set([card.name, ...card.aliases])].slice(0, 4),
+            name: target.name,
+            keys: [...new Set([target.name, ...target.aliases])].slice(0, 4),
             tag: "character",
-            description: `Stub for the ${card.name} card`,
+            description: `Stub for the ${target.name} ${entityKind === "persona" ? "persona" : "card"}`,
             content: "",
             matchWholeWords: true,
-            relationships: { [card.ref]: "represents" },
-            characterFilterMode: "exclude",
-            characterFilterIds: [characterId],
+            relationships: { [target.ref]: "represents" },
+            ...(entityKind === "character" ? { characterFilterMode: "exclude", characterFilterIds: [entityId] } : {}),
           });
           return { entry };
         } catch (error) {

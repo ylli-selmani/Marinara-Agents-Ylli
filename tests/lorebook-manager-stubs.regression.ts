@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { representedCardIds } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/entity-ref.js";
+import {
+  representedCardIds,
+  representedPersonaIds,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
   LM_CARD_STATE_FIELDS,
   LM_SHEET_TEMPLATES,
@@ -484,8 +487,9 @@ async function main() {
       async listCharacters(ids) {
         return cards.filter((card) => !ids || ids.includes(card.id));
       },
-      async listPersonas() {
-        return [];
+      async listPersonas(ids) {
+        const list = [{ id: "fel", data: { name: "Fel", description: "Mage persona" }, comment: "" }];
+        return ids ? list.filter((p) => ids.includes(p.id)) : list;
       },
       async listLorebooks(ids) {
         return books.filter((book) => !ids || ids.includes(book.id));
@@ -752,6 +756,64 @@ async function main() {
     const exact = await runArchivist("exact-card-names", { force: true });
     assert.equal(exact.run?.creates, 0);
     assert.equal(exact.run?.skipped.filter((skip) => skip.why === "card has a stub").length, 2);
+
+    // D3 Persona stubs: POST /stubs supports personaId, seats onto Persona node, injects card sheet & inherits links.
+    const personaStubRes = await post({ compendiumId: compendium.id, personaId: "fel", lorebookId: "cast" });
+    assert.equal(personaStubRes.status, 200);
+    const felEntry = books[0]!.entries.find((e) =>
+      representedPersonaIds((e.relationships ?? {}) as Record<string, string>).includes("fel"),
+    );
+    assert.ok(felEntry, "POST /stubs creates a stub entry representing persona:fel");
+    assert.deepEqual(representedCardIds((felEntry!.relationships ?? {}) as Record<string, string>), []);
+    assert.deepEqual(representedPersonaIds((felEntry!.relationships ?? {}) as Record<string, string>), ["fel"]);
+    const felPayload = await buildLorebookManagerGraphPayload({
+      lorebookIds: new Set(["cast"]),
+      personaIds: new Set(["fel"]),
+      onlyRequested: true,
+    });
+    const felGraph = buildLorebookGraph(felPayload);
+    assert.equal(seatedStubCards(felGraph).get(`lore:${felEntry!.id}`), "persona:fel");
+    const felNode: LmEntryNode = {
+      ...(felPayload.nodes.find((n) => n.ref === `lore:${felEntry!.id}`) as LmEntryNode),
+      content: "Role: Mage\nCurrently: Concentrating",
+      relationships: {
+        ...(felPayload.nodes.find((n) => n.ref === `lore:${felEntry!.id}`) as LmEntryNode).relationships,
+        house: "owns",
+      },
+    };
+    const felHouse: LmEntryNode = {
+      ...stub,
+      ref: "lore:house",
+      id: "house",
+      lorebookId: "cast",
+      name: "Fel's House",
+      keys: ["Fel's House"],
+      secondaryKeys: ["hearth"],
+      selective: true,
+      selectiveLogic: "andAny",
+      content: "Quiet cottage.",
+      characterFilterMode: "any",
+      characterFilterIds: [],
+      relationships: {},
+    };
+    const personaSim = simulateLorebookRetrieval(
+      { ...felPayload, nodes: [...felPayload.nodes.filter((n) => n.ref !== felNode.ref), felNode, felHouse] },
+      {
+        queryText: "Warming hands by the hearth.",
+        activeCharacterIds: [],
+        activePersonaId: "fel",
+        tokenBudget: 2000,
+        maxOneHop: 6,
+        maxTextHits: 0,
+      },
+    );
+    const felState = personaSim.activated.find((a) => a.entry.ref === felNode.ref);
+    assert.equal(felState?.tier, "card");
+    assert.equal(felState?.injectedContent, "Fel, current state:\nRole: Mage\nCurrently: Concentrating");
+    assert.ok(
+      personaSim.activated.some((a) => a.entry.ref === felHouse.ref && a.reasons.some((r) => r.kind === "primed")),
+      "active Persona stub primes linked secondary keys cleanly",
+    );
   } finally {
     resetLiveClaims();
     release();

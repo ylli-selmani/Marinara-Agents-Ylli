@@ -3,7 +3,13 @@ import { LmSelect } from "./LmSelect";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Check, Loader2, Network, Redo2, RotateCcw, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCheck, Loader2, Network, Plus, Redo2, RotateCcw, Sparkles, X } from "lucide-react";
+import {
+  isCardOrPersonaRef,
+  isImpliedMutualLink,
+  parseEntityRef,
+  toRelationshipKey,
+} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
   LmCompendium,
@@ -19,9 +25,12 @@ import {
   fetchCrawlerRuns,
   fetchProposals,
   lmQueryKeys,
+  patchEntryRelationships,
   redoCrawlerApi,
   runCrawlerApi,
 } from "./api";
+import { confirmWithHostOrBrowser } from "./host-components";
+import { LinkTargetPicker, type LinkTargetOption } from "./pickers";
 import { useFillHeight } from "./useFillHeight";
 
 export interface ReviewPanelProps {
@@ -68,6 +77,21 @@ interface ReviewLink {
   key: string;
   relation: string;
   name: string;
+  direction?: "out" | "in" | "both";
+}
+
+function linkArrow(link: ReviewLink): string {
+  if (link.direction === "both" || (isImpliedMutualLink(link.key, link.relation) && link.direction !== "in")) {
+    return "↔";
+  }
+  return link.direction === "in" ? "←" : "→";
+}
+
+function nextLinkDirection(link: ReviewLink): "out" | "in" | "both" {
+  if (isCardOrPersonaRef(link.key)) return "out";
+  if (link.direction === "in") return "both";
+  if (link.direction === "both") return "out";
+  return "in";
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -76,7 +100,7 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
  * Your trims per suggestion version, kept while Lorebook Manager stays open: leaving Review and coming back (or a
  * refetch that redraws the list) shows the card as you left it.
  */
-const draftCache = new Map<string, { draft: Record<string, unknown>; dropped: string[] }>();
+const draftCache = new Map<string, { draft: Record<string, unknown>; dropped: string[]; extraLinks: ReviewLink[] }>();
 const draftKey = (proposal: LmProposal) => `${proposal.id}:${proposal.revision}`;
 
 function formatValue(value: unknown, field?: string): string {
@@ -84,8 +108,8 @@ function formatValue(value: unknown, field?: string): string {
   if (field === "addLinks" && Array.isArray(value)) {
     return value
       .map((link) => {
-        const item = (link ?? {}) as { relation?: unknown; name?: unknown };
-        return `${String(item.relation ?? "?")} → ${String(item.name ?? "?")}`;
+        const item = (link ?? {}) as ReviewLink;
+        return `${String(item.relation ?? "?")} ${linkArrow(item)} ${String(item.name ?? "?")}`;
       })
       .join(", ");
   }
@@ -122,6 +146,64 @@ function Chip({ children, onRemove, label }: { children: React.ReactNode; onRemo
         </button>
       ) : null}
     </span>
+  );
+}
+
+function EditableLinkChips({
+  links,
+  onChange,
+}: {
+  links: readonly ReviewLink[];
+  onChange: (next: ReviewLink[]) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {links.map((link) => {
+        const arrow = linkArrow(link);
+        const cardTarget = isCardOrPersonaRef(link.key);
+        return (
+          <Chip
+            key={link.key}
+            label={`${link.relation} ${arrow} ${link.name}`}
+            onRemove={() => onChange(links.filter((other) => other.key !== link.key))}
+          >
+            <LmSelect
+              label={`Relation to ${link.name}`}
+              value={link.relation}
+              onChange={(nextValue) =>
+                onChange(links.map((other) => (other.key === link.key ? { ...other, relation: nextValue } : other)))
+              }
+              className="mari-chrome-field h-6 rounded px-1 text-[0.6875rem]"
+              options={EDIT_RELATIONS.map((relation) => ({
+                value: relation.value,
+                label: relation.value,
+                description: relation.hint,
+              }))}
+            />
+            {cardTarget ? (
+              <span className="px-0.5 text-[var(--muted-foreground)]">{arrow}</span>
+            ) : (
+              <button
+                type="button"
+                title="Cycle direction (→ outgoing, ← incoming, ↔ both ways)"
+                aria-label={`Toggle direction for ${link.name}`}
+                onClick={() =>
+                  onChange(
+                    links.map((other) =>
+                      other.key === link.key ? { ...other, direction: nextLinkDirection(other) } : other,
+                    ),
+                  )
+                }
+                className="rounded px-1 text-[0.6875rem] font-medium hover:bg-[var(--accent)]/40"
+              >
+                {arrow}
+              </button>
+            )}
+            <span>{link.name}</span>
+          </Chip>
+        );
+      })}
+    </div>
   );
 }
 
@@ -196,33 +278,7 @@ function FieldValue({
     );
   }
   if (editable && field === "addLinks" && Array.isArray(value)) {
-    const links = value as ReviewLink[];
-    return (
-      <div className="flex flex-wrap gap-1">
-        {links.map((link) => (
-          <Chip
-            key={link.key}
-            label={`${link.relation} → ${link.name}`}
-            onRemove={() => onChange(links.filter((other) => other.key !== link.key))}
-          >
-            <LmSelect
-              label={`Relation to ${link.name}`}
-              value={link.relation}
-              onChange={(nextValue) =>
-                onChange(links.map((other) => (other.key === link.key ? { ...other, relation: nextValue } : other)))
-              }
-              className="mari-chrome-field h-6 rounded px-1 text-[0.6875rem]"
-              options={EDIT_RELATIONS.map((relation) => ({
-                value: relation.value,
-                label: relation.value,
-                description: relation.hint,
-              }))}
-            />{" "}
-            → {link.name}
-          </Chip>
-        ))}
-      </div>
-    );
+    return <EditableLinkChips links={value as ReviewLink[]} onChange={(next) => onChange(next)} />;
   }
   return <div>{formatValue(value, field)}</div>;
 }
@@ -231,6 +287,7 @@ function ProposalCard({
   proposal,
   current,
   lorebookName,
+  linkTargets,
   busy,
   onDecide,
   onInspectNode,
@@ -238,8 +295,9 @@ function ProposalCard({
   proposal: LmProposal;
   current: LmEntryNode | null;
   lorebookName: string;
+  linkTargets: readonly LinkTargetOption[];
   busy: boolean;
-  onDecide: (decision: "apply" | "dismiss", patch?: Record<string, unknown>) => void;
+  onDecide: (decision: "apply" | "dismiss", patch?: Record<string, unknown>, extraLinks?: ReviewLink[]) => void;
   onInspectNode: (ref: string) => void;
 }) {
   const isCreate = proposal.kind === "create_entry";
@@ -250,11 +308,16 @@ function ProposalCard({
   const cached = draftCache.get(draftKey(proposal));
   const [draft, setDraft] = useState<Record<string, unknown>>(() => cached?.draft ?? { ...proposal.patch });
   const [dropped, setDropped] = useState<ReadonlySet<string>>(() => new Set(cached?.dropped ?? []));
+  const [extraLinks, setExtraLinks] = useState<ReviewLink[]>(() => cached?.extraLinks ?? []);
+  const [newLinkTarget, setNewLinkTarget] = useState("");
+  const [newLinkRelation, setNewLinkRelation] = useState("ally_of");
+  const [newLinkDirection, setNewLinkDirection] = useState<"out" | "in" | "both">("out");
   const edited = pending && (dropped.size > 0 || !sameJson(draft, proposal.patch));
+  const hasExtras = pending && extraLinks.length > 0;
   useEffect(() => {
-    if (edited) draftCache.set(draftKey(proposal), { draft, dropped: [...dropped] });
+    if (edited || hasExtras) draftCache.set(draftKey(proposal), { draft, dropped: [...dropped], extraLinks });
     else draftCache.delete(draftKey(proposal));
-  }, [draft, dropped, edited, proposal]);
+  }, [draft, dropped, extraLinks, edited, hasExtras, proposal]);
   const kept = Object.fromEntries(
     Object.entries(draft).filter(([field, value]) => !dropped.has(field) && !isBlank(value)),
   );
@@ -263,6 +326,28 @@ function ProposalCard({
     return current ? (current as unknown as Record<string, unknown>)[field] : undefined;
   };
   const shown = pending ? draft : proposal.patch;
+  const draftLinks = Array.isArray(draft.addLinks) ? (draft.addLinks as ReviewLink[]) : [];
+  const usedKeys = new Set([
+    ...draftLinks.map((link) => link.key),
+    ...extraLinks.map((link) => link.key),
+    ...Object.keys(current?.relationships ?? {}),
+  ]);
+  const availableTargets = linkTargets.filter(
+    (target) =>
+      target.ref !== `lore:${proposal.targetEntryId}` &&
+      !usedKeys.has(target.nodeType === "lore" ? target.ref.slice(5) : target.ref),
+  );
+  const handleAddReviewLink = () => {
+    const picked = availableTargets.find((target) => target.ref === newLinkTarget);
+    if (!picked) return;
+    const key = picked.nodeType === "lore" ? picked.ref.slice(5) : picked.ref;
+    const direction = picked.nodeType !== "lore" ? "out" : newLinkDirection;
+    setExtraLinks((prev) => [
+      ...prev,
+      { key, relation: newLinkRelation, name: picked.name, ...(direction !== "out" ? { direction } : {}) },
+    ]);
+    setNewLinkTarget("");
+  };
 
   return (
     <div className="space-y-1.5 rounded border border-[var(--border)] bg-[var(--background)]/40 px-2.5 py-2 text-xs">
@@ -275,7 +360,9 @@ function ProposalCard({
           <span className="text-[0.625rem] text-[var(--muted-foreground)]">
             {proposal.source === "crawler" ? "Crawler" : "Archivist"}
           </span>
-          {edited ? <span className="text-[0.625rem] text-[var(--muted-foreground)]">· Edited</span> : null}
+          {edited || hasExtras ? (
+            <span className="text-[0.625rem] text-[var(--muted-foreground)]">· Edited</span>
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {!isCreate && proposal.targetEntryId ? (
@@ -289,7 +376,7 @@ function ProposalCard({
               <Network size="0.8rem" />
             </button>
           ) : null}
-          {edited ? (
+          {edited || hasExtras ? (
             <button
               type="button"
               title="Undo your edits to this suggestion"
@@ -297,6 +384,7 @@ function ProposalCard({
               onClick={() => {
                 setDraft({ ...proposal.patch });
                 setDropped(new Set());
+                setExtraLinks([]);
               }}
               className="p-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             >
@@ -316,10 +404,14 @@ function ProposalCard({
               </button>
               <button
                 type="button"
-                disabled={busy || Object.keys(kept).length === 0}
-                title={Object.keys(kept).length === 0 ? "Nothing left to apply; dismiss it instead" : undefined}
+                disabled={busy || (Object.keys(kept).length === 0 && extraLinks.length === 0)}
+                title={
+                  Object.keys(kept).length === 0 && extraLinks.length === 0
+                    ? "Nothing left to apply; dismiss it instead"
+                    : undefined
+                }
                 className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
-                onClick={() => onDecide("apply", edited ? kept : undefined)}
+                onClick={() => onDecide("apply", edited ? kept : undefined, extraLinks)}
               >
                 <Check aria-hidden="true" size="0.8rem" />
                 Apply
@@ -388,6 +480,60 @@ function ProposalCard({
           );
         })}
       </dl>
+
+      {pending && !isCreate && !isBook && extraLinks.length > 0 ? (
+        <div className="space-y-1 border-t border-[var(--border)] pt-1">
+          <div className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">Added ID links</div>
+          <EditableLinkChips links={extraLinks} onChange={setExtraLinks} />
+        </div>
+      ) : null}
+
+      {pending && !isCreate && !isBook && availableTargets.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] pt-1.5">
+          <div className="min-w-[11rem] flex-1">
+            <LinkTargetPicker
+              value={newLinkTarget}
+              targets={availableTargets}
+              onChange={(nextRef) => {
+                setNewLinkTarget(nextRef);
+                if (isCardOrPersonaRef(nextRef)) setNewLinkDirection("out");
+              }}
+              placeholder="Add ID link…"
+              fallbackClassName="mari-chrome-field h-7 w-full rounded px-1.5 text-xs"
+            />
+          </div>
+          <LmSelect
+            label="New link relation"
+            value={newLinkRelation}
+            onChange={setNewLinkRelation}
+            className="mari-chrome-field h-7 rounded px-1.5 text-xs"
+            options={EDIT_RELATIONS.map((relation) => ({
+              value: relation.value,
+              label: relation.value,
+              description: relation.hint,
+            }))}
+          />
+          {newLinkTarget && !isCardOrPersonaRef(newLinkTarget) ? (
+            <button
+              type="button"
+              title="Cycle direction (→ outgoing, ← incoming, ↔ both ways)"
+              onClick={() => setNewLinkDirection((d) => (d === "out" ? "in" : d === "in" ? "both" : "out"))}
+              className="mari-chrome-control mari-chrome-control--small"
+            >
+              {newLinkDirection === "both" ? "↔" : newLinkDirection === "in" ? "←" : "→"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={!newLinkTarget}
+            onClick={handleAddReviewLink}
+            className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
+          >
+            <Plus size="0.75rem" />
+            Add link
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -475,6 +621,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<LmProposalStatus>("pending");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [applyingAll, setApplyingAll] = useState(false);
   // Polls like Activity: a Crawler run after an Archivist Apply lands here without leaving and coming back (round 6).
   const proposalsQuery = useQuery({
     queryKey: lmQueryKeys.proposals(status),
@@ -488,11 +635,98 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
     return map;
   }, [payload]);
   const bookNames = useMemo(() => new Map((payload?.lorebooks ?? []).map((book) => [book.id, book.name])), [payload]);
+  const linkTargets = useMemo<LinkTargetOption[]>(() => {
+    const options: LinkTargetOption[] = [];
+    for (const node of payload?.nodes ?? []) {
+      if (node.nodeType === "lore") {
+        options.push({ ref: node.ref, name: node.name, nodeType: "lore", lorebookName: node.lorebookName });
+      } else if (node.nodeType === "character" || node.nodeType === "persona") {
+        options.push({ ref: node.ref, name: node.name, nodeType: node.nodeType });
+      }
+    }
+    return options.sort((a, b) => a.name.localeCompare(b.name));
+  }, [payload]);
 
-  const decide = async (proposal: LmProposal, decision: "apply" | "dismiss", patch?: Record<string, unknown>) => {
+  const snapshotRels = (cache: Map<string, Record<string, string>>, entryId: string): Record<string, string> | null => {
+    const known = cache.get(entryId);
+    if (known) return known;
+    const entry = entriesById.get(entryId);
+    if (!entry) return null;
+    const copy = { ...entry.relationships };
+    cache.set(entryId, copy);
+    return copy;
+  };
+
+  const applyOneProposal = async (
+    proposal: LmProposal,
+    patch: Record<string, unknown> | undefined,
+    extraLinks: readonly ReviewLink[] | undefined,
+    relsCache: Map<string, Record<string, string>>,
+  ) => {
+    const onlyExtras = patch !== undefined && Object.keys(patch).length === 0 && (extraLinks?.length ?? 0) > 0;
+    if (!onlyExtras) {
+      await decideProposalApi(proposal.id, "apply", patch, patch ? proposal.revision : undefined);
+    }
+    const targetId = proposal.targetEntryId;
+    const appliedPatch = patch ?? proposal.patch;
+    const serverLinks = Array.isArray(appliedPatch.addLinks) ? (appliedPatch.addLinks as ReviewLink[]) : [];
+    // Keep our in-memory relationship snapshot aligned with what the server just wrote so extraLinks don't overwrite it.
+    if (targetId && !onlyExtras) {
+      for (const link of serverLinks) {
+        const parsed = parseEntityRef(link.key);
+        const relKey = parsed?.kind === "lore" ? toRelationshipKey(link.key) : link.key;
+        if (link.direction !== "in") {
+          const src = snapshotRels(relsCache, targetId);
+          if (src && !(relKey in src)) src[relKey] = link.relation;
+        }
+        if ((link.direction === "in" || link.direction === "both") && parsed?.kind === "lore") {
+          const dst = snapshotRels(relsCache, parsed.id);
+          if (dst && !(targetId in dst)) dst[targetId] = link.relation;
+        }
+      }
+    }
+    if (targetId && extraLinks && extraLinks.length > 0) {
+      const updates = new Map<string, { lorebookId: string; relationships: Record<string, string> }>();
+      const targetEntry = entriesById.get(targetId);
+      const src = snapshotRels(relsCache, targetId);
+      for (const link of extraLinks) {
+        const parsed = parseEntityRef(link.key);
+        const relKey = parsed?.kind === "lore" ? toRelationshipKey(link.key) : link.key;
+        if (link.direction !== "in" && targetEntry && src && !(relKey in src)) {
+          src[relKey] = link.relation;
+          updates.set(targetId, { lorebookId: targetEntry.lorebookId, relationships: { ...src } });
+        }
+        if ((link.direction === "in" || link.direction === "both") && parsed?.kind === "lore") {
+          const dstEntry = entriesById.get(parsed.id);
+          const dst = snapshotRels(relsCache, parsed.id);
+          if (dstEntry && dst && !(targetId in dst)) {
+            dst[targetId] = link.relation;
+            updates.set(parsed.id, { lorebookId: dstEntry.lorebookId, relationships: { ...dst } });
+          }
+        }
+      }
+      for (const [entryId, update] of updates) {
+        await patchEntryRelationships(update.lorebookId, entryId, update.relationships);
+      }
+    }
+    if (onlyExtras) {
+      await decideProposalApi(proposal.id, "dismiss");
+    }
+  };
+
+  const decide = async (
+    proposal: LmProposal,
+    decision: "apply" | "dismiss",
+    patch?: Record<string, unknown>,
+    extraLinks?: readonly ReviewLink[],
+  ) => {
     setBusyId(proposal.id);
     try {
-      await decideProposalApi(proposal.id, decision, patch, patch ? proposal.revision : undefined);
+      if (decision === "apply") {
+        await applyOneProposal(proposal, patch, extraLinks, new Map());
+      } else {
+        await decideProposalApi(proposal.id, decision);
+      }
       draftCache.delete(draftKey(proposal));
       toast.success(decision === "apply" ? "Change applied" : "Suggestion dismissed");
       await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
@@ -512,22 +746,86 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
 
   const proposals = proposalsQuery.data ?? [];
 
+  const handleApplyAll = async () => {
+    if (applyingAll || proposals.length === 0) return;
+    const ok = await confirmWithHostOrBrowser({
+      title: `Apply all ${proposals.length} pending suggestions?`,
+      message: `This will apply all ${proposals.length} pending suggestions using any edits you made in Review.`,
+      confirmLabel: "Apply all",
+    });
+    if (!ok) return;
+    setApplyingAll(true);
+    let applied = 0;
+    let failed = 0;
+    const relsCache = new Map<string, Record<string, string>>();
+    try {
+      for (const proposal of proposals) {
+        const cached = draftCache.get(draftKey(proposal));
+        const edited = cached && (cached.dropped.length > 0 || !sameJson(cached.draft, proposal.patch));
+        const kept = edited
+          ? Object.fromEntries(
+              Object.entries(cached.draft).filter(
+                ([field, value]) => !cached.dropped.includes(field) && !isBlank(value),
+              ),
+            )
+          : undefined;
+        try {
+          await applyOneProposal(proposal, kept, cached?.extraLinks, relsCache);
+          draftCache.delete(draftKey(proposal));
+          applied += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (applied > 0) {
+        toast.success(
+          failed > 0
+            ? `Applied ${applied} of ${proposals.length} suggestions (${failed} failed)`
+            : `Applied all ${applied} suggestions`,
+        );
+      } else {
+        toast.error("Could not apply pending suggestions");
+      }
+    } finally {
+      setApplyingAll(false);
+      await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] }),
+      ]);
+      if (applied > 0) await queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+    }
+  };
+
   return (
     <div className="space-y-3 pr-1" ref={fillRef} style={{ overflowY: "auto" }}>
       {compendium ? <TidyEntries compendium={compendium} /> : null}
 
-      <div className="flex w-fit items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">
-        {(Object.keys(STATUS_LABEL) as LmProposalStatus[]).map((value) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex w-fit items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">
+          {(Object.keys(STATUS_LABEL) as LmProposalStatus[]).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small"
+              aria-pressed={status === value}
+              onClick={() => setStatus(value)}
+            >
+              {STATUS_LABEL[value]}
+            </button>
+          ))}
+        </div>
+        {status === "pending" && proposals.length > 1 ? (
           <button
-            key={value}
             type="button"
-            className="mari-chrome-control mari-chrome-control--small"
-            aria-pressed={status === value}
-            onClick={() => setStatus(value)}
+            disabled={applyingAll || busyId !== null}
+            onClick={() => void handleApplyAll()}
+            className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
           >
-            {STATUS_LABEL[value]}
+            {applyingAll ? <Loader2 size="0.8rem" className="animate-spin" /> : <CheckCheck size="0.8rem" />}
+            Apply all ({proposals.length})
           </button>
-        ))}
+        ) : null}
       </div>
 
       {proposalsQuery.error ? (
@@ -552,8 +850,9 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
               proposal={proposal}
               current={proposal.targetEntryId ? (entriesById.get(proposal.targetEntryId) ?? null) : null}
               lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
-              busy={busyId === proposal.id}
-              onDecide={(decision, patch) => void decide(proposal, decision, patch)}
+              linkTargets={linkTargets}
+              busy={applyingAll || busyId === proposal.id}
+              onDecide={(decision, patch, extraLinks) => void decide(proposal, decision, patch, extraLinks)}
               onInspectNode={onInspectNode}
             />
           ))}

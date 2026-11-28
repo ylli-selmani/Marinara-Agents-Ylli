@@ -58,6 +58,7 @@ import {
 } from "./api";
 import { ActivityPanel } from "./ActivityPanel";
 import { CompendiumModal } from "./CompendiumModal";
+import { CreateEntryModal } from "./EntryReaderModal";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 import { FAMILY_META, LorebookGraph } from "./LorebookGraph";
 import { ReviewPanel } from "./ReviewPanel";
@@ -141,6 +142,19 @@ function applyOptimisticEntryUpdate(
       inferredFamily: classification.inferredFamily,
       enabled: patch.enabled !== undefined ? patch.enabled : node.enabled,
       constant: patch.constant !== undefined ? patch.constant : node.constant,
+      selective: patch.selective !== undefined ? patch.selective : node.selective,
+      selectiveLogic:
+        patch.selectiveLogic !== undefined
+          ? patch.selectiveLogic === "and_all"
+            ? "andAll"
+            : patch.selectiveLogic === "or"
+              ? "orAny"
+              : patch.selectiveLogic === "not"
+                ? "notAny"
+                : patch.selectiveLogic === "not_all"
+                  ? "notAll"
+                  : "andAny"
+          : node.selectiveLogic,
       characterFilterMode:
         patch.characterFilterMode !== undefined ? patch.characterFilterMode : node.characterFilterMode,
       characterFilterIds: patch.characterFilterIds !== undefined ? patch.characterFilterIds : node.characterFilterIds,
@@ -223,6 +237,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     open: false,
     editing: null,
   });
+  const [createEntryOpen, setCreateEntryOpen] = useState(false);
   const [savingCompendium, setSavingCompendium] = useState(false);
   const [bindingBusy, setBindingBusy] = useState(false);
   const autoBoundChatRef = useRef<string | null>(null);
@@ -998,6 +1013,17 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 ) : null}
               </div>
 
+              {payload && payload.lorebooks.length > 0 ? (
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  onClick={() => setCreateEntryOpen(true)}
+                >
+                  <Plus aria-hidden="true" size="0.875rem" />
+                  Entry
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 className="mari-chrome-control mari-chrome-control--small"
@@ -1289,6 +1315,21 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         onClose={() => setCompendiumModal({ open: false, editing: null })}
         onSave={handleSaveCompendium}
         onDelete={handleDeleteCompendium}
+      />
+
+      <CreateEntryModal
+        open={createEntryOpen}
+        lorebooks={visibleLorebooks.length > 0 ? visibleLorebooks : (payload?.lorebooks ?? [])}
+        defaultLorebookId={visibleLorebooks[0]?.id ?? payload?.lorebooks[0]?.id ?? null}
+        onClose={() => setCreateEntryOpen(false)}
+        onCreated={(entryId) => {
+          setSelectedNodeRef(`lore:${entryId}`);
+          setView("graph");
+          void notifyLorebooksChanged();
+          void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+          void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
+          toast.success("Entry created");
+        }}
       />
     </div>
   );

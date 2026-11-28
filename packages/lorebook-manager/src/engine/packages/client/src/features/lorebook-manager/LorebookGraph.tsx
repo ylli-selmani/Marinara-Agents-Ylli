@@ -390,6 +390,7 @@ const GraphNodeView = memo(function GraphNodeView({
   const isCard = node.nodeType === "character";
   const isPersona = node.nodeType === "persona";
   const inferred = node.nodeType === "lore" ? node.inferredFamily : null;
+  const isConstant = node.nodeType === "lore" && node.constant;
   const secondaryColour =
     node.nodeType === "lore" && node.secondaryFamilies.length > 0 ? familyColour(node.secondaryFamilies[0]!) : null;
   const disabled = (node.nodeType === "lore" || node.nodeType === "lorebook") && !node.enabled;
@@ -483,6 +484,10 @@ const GraphNodeView = memo(function GraphNodeView({
         />
       ) : null}
 
+      {isConstant ? (
+        <circle r={radius + 3.2} fill="none" stroke="#f59e0b" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+      ) : null}
+
       {isBook ? (
         <rect
           x={-radius}
@@ -526,6 +531,18 @@ const GraphNodeView = memo(function GraphNodeView({
           vectorEffect="non-scaling-stroke"
         />
       )}
+
+      {isConstant ? (
+        <circle
+          cx={-radius * 0.72}
+          cy={-radius * 0.72}
+          r={2.8}
+          fill="#f59e0b"
+          stroke="var(--lm-graph-canvas)"
+          strokeWidth={1.2}
+          vectorEffect="non-scaling-stroke"
+        />
+      ) : null}
 
       {pinned ? (
         <circle
@@ -1971,6 +1988,9 @@ export function LorebookGraph({
                   <li>
                     <strong className="text-[var(--foreground)]">Hatched fill:</strong> Book-category hint (untagged
                     entry)
+                  </li>
+                  <li>
+                    <strong className="text-[#f59e0b]">Amber ring &amp; dot:</strong> Always-on constant entry
                   </li>
                   <li>Drag nodes to pin · Double-click node to focus or expand</li>
                 </ul>

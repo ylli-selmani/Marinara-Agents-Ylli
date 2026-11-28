@@ -1,5 +1,5 @@
 import { stubSheetLines } from "./sheets.js";
-import { isImpliedMutualLink, parseEntityRef, representedCardIds } from "./entity-ref.js";
+import { isImpliedMutualLink, parseEntityRef, representedCardIds, representedPersonaIds } from "./entity-ref.js";
 import type {
   LmBm25Strictness,
   LmEntryNode,
@@ -483,16 +483,22 @@ export function simulateLorebookRetrieval(
   };
 
   const cardNamesById = new Map<string, string>();
+  const personaNamesById = new Map<string, string>();
   const scopedEntries: LmEntryNode[] = [];
   for (const node of payload.nodes) {
     if (node.nodeType === "character") {
       cardNamesById.set(node.id, node.name);
       continue;
     }
+    if (node.nodeType === "persona") {
+      personaNamesById.set(node.id, node.name);
+      continue;
+    }
     if (node.nodeType !== "lore") continue;
     if (scopedLorebookIds && scopedLorebookIds.size > 0 && !scopedLorebookIds.has(node.lorebookId)) continue;
     scopedEntries.push(node);
   }
+  const activePersonaId = input.activePersonaId?.trim() || null;
 
   const bookBudgetsById = new Map<string, number>();
   if (input.respectBookBudgets !== false) {
@@ -569,24 +575,50 @@ export function simulateLorebookRetrieval(
         continue;
       }
     }
+    if (activePersonaId && representedPersonaIds(entry.relationships).includes(activePersonaId)) {
+      const personaName = personaNamesById.get(activePersonaId) ?? activePersonaId;
+      const lines = stubSheetLines(entry.content, input.cardStateFields);
+      if (lines.length > 0) {
+        const injectedContent = `${personaName}, current state:\n${lines.join("\n")}`;
+        cardSheets.push({
+          entry,
+          injectedContent,
+          tokens: estimateEntryTokens({ name: entry.name, content: injectedContent }),
+          tier: "card",
+          score: 1,
+          reasons: [{ kind: "card_sheet", detail: `Current state of ${personaName}'s stub`, score: 1 }],
+          viaRefs: [],
+        });
+        continue;
+      }
+      suppressed.push({
+        entry,
+        tokens,
+        reason: "excluded_by_card",
+        detail: `Excluded while ${personaName} active`,
+      });
+      continue;
+    }
     eligibleEntries.push(entry);
     eligibleSet.add(entry.ref);
   }
 
-  // Active Character Cards inherit explicit 1-hop links from any lorebook entry that `represents` them.
+  // Active Character Cards and Personas inherit explicit 1-hop links from any lorebook entry that `represents` them.
   const cardInheritedSeeds = new Map<string, string>();
-  if (activeCharSet.size > 0) {
+  if (activeCharSet.size > 0 || activePersonaId) {
     for (const entry of scopedEntries) {
-      const matchedCards: string[] = [];
+      const matchedEntities: string[] = [];
       for (const [rawKey, rel] of Object.entries(entry.relationships)) {
         if (rel.trim().toLowerCase() !== "represents") continue;
         const parsed = parseEntityRef(rawKey);
         if (parsed?.kind === "char" && activeCharSet.has(parsed.id)) {
-          matchedCards.push(cardNamesById.get(parsed.id) ?? parsed.id);
+          matchedEntities.push(cardNamesById.get(parsed.id) ?? parsed.id);
+        } else if (activePersonaId && parsed?.kind === "persona" && parsed.id === activePersonaId) {
+          matchedEntities.push(personaNamesById.get(parsed.id) ?? parsed.id);
         }
       }
-      if (matchedCards.length > 0) {
-        cardInheritedSeeds.set(entry.ref, [...new Set(matchedCards)].join(", "));
+      if (matchedEntities.length > 0) {
+        cardInheritedSeeds.set(entry.ref, [...new Set(matchedEntities)].join(", "));
       }
     }
   }
@@ -724,11 +756,17 @@ export function simulateLorebookRetrieval(
   };
 
   const stubRefsByCardId = new Map<string, string[]>();
+  const stubRefsByPersonaId = new Map<string, string[]>();
   for (const entry of scopedEntries) {
     for (const cardId of representedCardIds(entry.relationships)) {
       const list = stubRefsByCardId.get(cardId);
       if (list) list.push(entry.ref);
       else stubRefsByCardId.set(cardId, [entry.ref]);
+    }
+    for (const personaId of representedPersonaIds(entry.relationships)) {
+      const list = stubRefsByPersonaId.get(personaId);
+      if (list) list.push(entry.ref);
+      else stubRefsByPersonaId.set(personaId, [entry.ref]);
     }
   }
 
@@ -742,9 +780,10 @@ export function simulateLorebookRetrieval(
         if (!target || target.ref === entry.ref) continue;
         upsertAdj(entry.ref, target.ref, rel, "out");
         upsertAdj(target.ref, entry.ref, rel, "in");
-      } else if (parsed.kind === "char") {
+      } else if (parsed.kind === "char" || parsed.kind === "persona") {
         const mutual = isImpliedMutualLink(parsed.ref, rel);
-        for (const stubRef of stubRefsByCardId.get(parsed.id) ?? []) {
+        const stubMap = parsed.kind === "char" ? stubRefsByCardId : stubRefsByPersonaId;
+        for (const stubRef of stubMap.get(parsed.id) ?? []) {
           if (stubRef === entry.ref) continue;
           upsertAdj(entry.ref, stubRef, rel, "out");
           upsertAdj(stubRef, entry.ref, rel, "in");

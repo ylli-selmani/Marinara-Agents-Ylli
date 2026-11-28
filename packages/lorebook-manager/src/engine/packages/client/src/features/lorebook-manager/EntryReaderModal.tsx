@@ -143,6 +143,20 @@ export function EntryReaderModal({
     }
   }, [node, initialMode, resetDraftFromNode]);
 
+  const HostModal = getHostComponents().Modal;
+
+  useEffect(() => {
+    if (!node || HostModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [HostModal, node, onClose, saving]);
+
   if (!node || typeof document === "undefined") return null;
 
   const isLore = node.nodeType === "lore";
@@ -188,9 +202,6 @@ export function EntryReaderModal({
       // LorebookManagerDetail surfaces the error toast; keep the user in edit mode.
     }
   };
-
-  const hostComponents = getHostComponents();
-  const HostModal = hostComponents.Modal;
 
   const subtitle =
     node.nodeType === "lore"
@@ -594,12 +605,10 @@ export function CreateEntryModal({
 
   useEffect(() => {
     if (!open) return;
-    setLorebookId((prev) =>
-      prev && lorebooks.some((b) => b.id === prev)
-        ? prev
-        : defaultLorebookId && lorebooks.some((b) => b.id === defaultLorebookId)
-          ? defaultLorebookId
-          : (lorebooks[0]?.id ?? ""),
+    setLorebookId(
+      defaultLorebookId && lorebooks.some((b) => b.id === defaultLorebookId)
+        ? defaultLorebookId
+        : (lorebooks[0]?.id ?? ""),
     );
     setName("");
     setTag("");
@@ -612,7 +621,32 @@ export function CreateEntryModal({
     setEnabled(true);
     setConstant(false);
     setErrorMsg(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setLorebookId((prev) => {
+      if (prev && lorebooks.some((b) => b.id === prev)) return prev;
+      return defaultLorebookId && lorebooks.some((b) => b.id === defaultLorebookId)
+        ? defaultLorebookId
+        : (lorebooks[0]?.id ?? "");
+    });
   }, [open, defaultLorebookId, lorebooks]);
+
+  const HostModal = getHostComponents().Modal;
+
+  useEffect(() => {
+    if (!open || HostModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [HostModal, onClose, open, saving]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -622,7 +656,11 @@ export function CreateEntryModal({
 
   const handleApplyTemplate = () => {
     if (templateFields.length === 0) return;
-    const lines = templateFields.map((field) => `${field}: `);
+    const existingFields = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
+    const lines = templateFields
+      .filter((field) => !existingFields.has(field.toLowerCase()))
+      .map((field) => `${field}: `);
+    if (lines.length === 0) return;
     setContent((prev) => {
       const trimmed = prev.trimEnd();
       return trimmed ? `${trimmed}\n${lines.join("\n")}` : lines.join("\n");
@@ -656,7 +694,6 @@ export function CreateEntryModal({
     }
   };
 
-  const HostModal = getHostComponents().Modal;
   const body = (
     <div className="space-y-3 text-xs">
       {errorMsg ? (

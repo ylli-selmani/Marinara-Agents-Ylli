@@ -106,8 +106,10 @@ export function CompendiumModal({
   const [indexing, setIndexing] = useState(false);
   const [indexStatus, setIndexStatus] = useState<LmSemanticIndexStatus | null>(null);
   const [discoveringCast, setDiscoveringCast] = useState(false);
+  const discoverSessionRef = useRef(0);
 
   useEffect(() => {
+    discoverSessionRef.current += 1;
     if (!open) return;
     if (compendium) {
       setName(compendium.name);
@@ -183,6 +185,7 @@ export function CompendiumModal({
       toast.info("Choose one or more lorebooks first.");
       return;
     }
+    const runSession = ++discoverSessionRef.current;
     setDiscoveringCast(true);
     try {
       const loadedBookIds = new Set(loadedEntries.map((entry) => entry.lorebookId));
@@ -190,6 +193,7 @@ export function CompendiumModal({
       const fetched = await fetchLorebookManagerGraph({
         lorebookIds: missingBookIds,
       });
+      if (discoverSessionRef.current !== runSession) return;
       const existingCharIds = new Set(
         fetched.nodes.filter((node) => node.nodeType === "character").map((node) => node.id),
       );

@@ -706,25 +706,36 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
     if (targetId && extraLinks && extraLinks.length > 0) {
       const updates = new Map<string, { lorebookId: string; relationships: Record<string, string> }>();
       const targetEntry = entriesById.get(targetId);
-      const src = snapshotRels(relsCache, targetId);
+      const baseSrc = snapshotRels(relsCache, targetId);
+      const nextSrc = baseSrc ? { ...baseSrc } : null;
       for (const link of extraLinks) {
         const parsed = parseEntityRef(link.key);
         const relKey = parsed?.kind === "lore" ? toRelationshipKey(link.key) : link.key;
-        if (link.direction !== "in" && targetEntry && src && !(relKey in src)) {
-          src[relKey] = link.relation;
-          updates.set(targetId, { lorebookId: targetEntry.lorebookId, relationships: { ...src } });
+        if (link.direction !== "in" && targetEntry && nextSrc && !(relKey in nextSrc)) {
+          nextSrc[relKey] = link.relation;
+          updates.set(targetId, { lorebookId: targetEntry.lorebookId, relationships: { ...nextSrc } });
         }
         if ((link.direction === "in" || link.direction === "both") && parsed?.kind === "lore") {
           const dstEntry = entriesById.get(parsed.id);
-          const dst = snapshotRels(relsCache, parsed.id);
-          if (dstEntry && dst && !(targetId in dst)) {
-            dst[targetId] = link.relation;
-            updates.set(parsed.id, { lorebookId: dstEntry.lorebookId, relationships: { ...dst } });
+          const baseDst = snapshotRels(relsCache, parsed.id);
+          const nextDst = updates.get(parsed.id)?.relationships ?? (baseDst ? { ...baseDst } : null);
+          if (dstEntry && nextDst && !(targetId in nextDst)) {
+            nextDst[targetId] = link.relation;
+            updates.set(parsed.id, { lorebookId: dstEntry.lorebookId, relationships: nextDst });
           }
         }
       }
       for (const [entryId, update] of updates) {
-        await patchEntryRelationships(update.lorebookId, entryId, update.relationships);
+        try {
+          await patchEntryRelationships(update.lorebookId, entryId, update.relationships);
+          relsCache.set(entryId, { ...update.relationships });
+        } catch (err) {
+          if (!onlyExtras) {
+            const msg = err instanceof Error ? err.message : "Failed to save extra ID links";
+            throw new Error(`Suggestion applied, but adding extra links failed: ${msg}`);
+          }
+          throw err;
+        }
       }
     }
     if (onlyExtras) {

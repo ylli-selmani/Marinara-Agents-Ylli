@@ -1129,7 +1129,7 @@ export function LorebookGraph({
       explicitPairs.add(canonPair(seatOwner(edge.sourceRef), seatOwner(edge.targetRef)));
     }
     const result: LmGraphEdge[] = [];
-    const seenMentions = new Map<string, number>();
+    const seenDirected = new Map<string, number>();
     const preferMention = (candidate: LmGraphEdge, existing: LmGraphEdge) => {
       const candidateMutual = candidate.bidirectional === true ? 1 : 0;
       const existingMutual = existing.bidirectional === true ? 1 : 0;
@@ -1155,11 +1155,24 @@ export function LorebookGraph({
       const ownerA = seatOwner(edge.sourceRef);
       const ownerB = seatOwner(edge.targetRef);
       if (ownerA === ownerB) continue;
-      const key = canonPair(ownerA, ownerB);
-      if (explicitPairs.has(key)) continue;
-      const existingIndex = seenMentions.get(key);
+      if (explicitPairs.has(canonPair(ownerA, ownerB))) continue;
+      const dirKey = `${ownerA}\u0000${ownerB}`;
+      const revKey = `${ownerB}\u0000${ownerA}`;
+      const revIndex = seenDirected.get(revKey);
+      if (revIndex !== undefined && edge.bidirectional !== true) {
+        const prev = result[revIndex]!;
+        if (prev.kind === "mention" && prev.bidirectional !== true) {
+          result[revIndex] = {
+            ...prev,
+            bidirectional: true,
+            reverseMatchedText: edge.matchedText ?? prev.reverseMatchedText,
+          };
+          continue;
+        }
+      }
+      const existingIndex = seenDirected.get(dirKey);
       if (existingIndex === undefined) {
-        seenMentions.set(key, result.length);
+        seenDirected.set(dirKey, result.length);
         result.push(edge);
       } else if (preferMention(edge, result[existingIndex]!)) {
         result[existingIndex] = edge;

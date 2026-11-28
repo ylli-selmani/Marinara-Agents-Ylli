@@ -178,7 +178,7 @@ const guildEntry: LmEntryNode = {
   keys: ["Silver Guild"],
   tag: "faction",
   family: "faction",
-  characterFilterMode: "none",
+  characterFilterMode: "any",
   characterFilterIds: [],
   relationships: { "char:aster": "member_of" },
 };

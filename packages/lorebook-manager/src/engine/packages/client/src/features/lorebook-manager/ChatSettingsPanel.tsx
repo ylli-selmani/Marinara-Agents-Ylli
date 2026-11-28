@@ -27,15 +27,23 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
   if (!chatId) return null;
 
   const compendiums = compendiumsQuery.data ?? [];
+  const bindingReady = bindingQuery.data !== undefined;
   const currentCompendiumId = bindingQuery.data?.compendiumId ?? NO_COMPENDIUM_VALUE;
-  const options = [
-    { value: NO_COMPENDIUM_VALUE, label: "None (Engine lorebook scan)" },
-    ...compendiums.map((comp) => ({
-      value: comp.id,
-      label: comp.name,
-      description: `${comp.lorebookIds.length} lorebooks · ${comp.characterIds.length} cards`,
-    })),
-  ];
+  const options = !bindingReady
+    ? [
+        {
+          value: NO_COMPENDIUM_VALUE,
+          label: bindingQuery.isError ? "Could not load binding" : "Loading binding…",
+        },
+      ]
+    : [
+        { value: NO_COMPENDIUM_VALUE, label: "None (Engine lorebook scan)" },
+        ...compendiums.map((comp) => ({
+          value: comp.id,
+          label: comp.name,
+          description: `${comp.lorebookIds.length} lorebooks · ${comp.characterIds.length} cards`,
+        })),
+      ];
 
   const handleBindingChange = async (nextValue: string) => {
     setSavingBinding(true);
@@ -60,7 +68,7 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
           label="Compendium for this chat"
           value={currentCompendiumId}
           options={options}
-          disabled={savingBinding || compendiumsQuery.isLoading}
+          disabled={savingBinding || compendiumsQuery.isLoading || !bindingReady}
           onChange={(next) => void handleBindingChange(next)}
           className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
         />

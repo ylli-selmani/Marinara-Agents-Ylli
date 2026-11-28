@@ -26,6 +26,7 @@ import {
   dismissProposal,
   listProposals,
   narrowPatch,
+  undoProposal,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import {
   configureLorebookManagerRuntime,
@@ -774,6 +775,30 @@ ${content}`)
     assert.ok(targetLines.includes("Stub"), "links prompt redirects Scout Card mention to its stub");
     assert.ok(!targetLines.includes("Scout Card"), "links prompt does not offer raw Scout Card");
     assert.ok(!targetLines.includes("Ghost Card"), "links prompt omits unstubbed raw card");
+
+    // CR fixes [25, 22, 32]: flipping direction:"both" back to "out" clears stored direction; Undo restores reverse links.
+    const clearedOut = narrowPatch(
+      { addLinks: [{ key: "complete", relation: "ally_of", name: "Teacher", direction: "both" }] },
+      { addLinks: [{ key: "complete", relation: "ally_of", name: "Teacher", direction: "out" }] },
+    );
+    assert.deepEqual(clearedOut.addLinks, [{ key: "complete", relation: "ally_of", name: "Teacher" }]);
+
+    delete (sheetEntry("stub").relationships as Record<string, string>).complete;
+    delete (sheetEntry("complete").relationships as Record<string, string>).stub;
+    const bothUndoProposal = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "sheets",
+      targetEntryId: "stub",
+      entryName: "Stub",
+      patch: { addLinks: [{ key: "complete", relation: "ally_of", name: "Teacher", direction: "both" }] },
+      source: "crawler",
+    });
+    const appliedBothUndo = await applyProposal(runtime, bothUndoProposal.id);
+    assert.equal((sheetEntry("stub").relationships as Record<string, string>).complete, "ally_of");
+    assert.equal((sheetEntry("complete").relationships as Record<string, string>).stub, "ally_of");
+    await undoProposal(runtime, appliedBothUndo.id);
+    assert.equal((sheetEntry("stub").relationships as Record<string, string>).complete, undefined);
+    assert.equal((sheetEntry("complete").relationships as Record<string, string>).stub, undefined);
   } finally {
     resetLiveClaims();
     release();

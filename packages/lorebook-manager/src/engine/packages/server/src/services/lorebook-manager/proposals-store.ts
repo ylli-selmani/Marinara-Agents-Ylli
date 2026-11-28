@@ -58,6 +58,16 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
     after: data.after && typeof data.after === "object" ? asRecord(data.after) : null,
     appliedBy: data.appliedBy === "automatic" ? "automatic" : data.appliedBy === "manual" ? "manual" : null,
     appliedEntryId: typeof data.appliedEntryId === "string" ? data.appliedEntryId : null,
+    ...(Array.isArray(data.reverseLinks)
+      ? {
+          reverseLinks: data.reverseLinks
+            .map((item) => asRecord(item))
+            .filter(
+              (item): item is { entryId: string; key: string; relation: string } =>
+                typeof item.entryId === "string" && typeof item.key === "string" && typeof item.relation === "string",
+            ),
+        }
+      : {}),
     createdAt: typeof data.createdAt === "string" ? data.createdAt : "",
     decidedAt: typeof data.decidedAt === "string" ? data.decidedAt : null,
   };
@@ -180,8 +190,9 @@ function sanitizeReviewLinks(
         : typeof known.direction === "string" && LINK_DIRECTIONS.has(known.direction as string)
           ? (known.direction as string)
           : undefined;
+    const { direction: _oldDir, ...restKnown } = known;
     kept.push({
-      ...known,
+      ...restKnown,
       relation,
       ...(direction && direction !== "out" ? { direction } : {}),
     });
@@ -549,10 +560,14 @@ export async function applyProposal(
   const preApplyHash = crawlerFill ? hashOf(current) : "";
   let postApplyHash = "";
   let after: Record<string, unknown> = {};
+  const reverseApplied: Array<{ entryId: string; key: string; relation: string; prevRels: Record<string, string> }> =
+    [];
+  let sourceApplied = false;
   try {
     if (Object.keys(patch).length > 0 || reverseLinks.length === 0) {
       const updated = await updateLorebookEntry(proposal.targetEntryId!, patch);
       if (!updated) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
+      sourceApplied = true;
       after = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, updated.data[key] ?? null])));
       if (crawlerFill) postApplyHash = hashOf(updated.data);
     }
@@ -565,24 +580,39 @@ export async function applyProposal(
           if (typeof rec.id === "string") entriesById.set(rec.id, rec);
         }
       }
+      const sourceRef = `lore:${proposal.targetEntryId!}`;
       for (const rev of reverseLinks) {
         const targetEntry = entriesById.get(rev.targetId);
-        if (!targetEntry) continue;
-        const nextRels: Record<string, string> = {};
+        if (!targetEntry) throw new CompendiumStoreError("A linked target entry no longer exists", 404);
+        const prevRels: Record<string, string> = {};
         for (const [k, v] of Object.entries(asRecord(targetEntry.relationships))) {
-          if (typeof v === "string") nextRels[k] = v;
+          if (typeof v === "string") prevRels[k] = v;
         }
-        if (!(proposal.targetEntryId! in nextRels)) {
-          nextRels[proposal.targetEntryId!] = rev.relation;
-          await updateLorebookEntry(rev.targetId, { relationships: nextRels });
+        const alreadyLinked = Object.keys(prevRels).some((k) => parseEntityRef(k)?.ref === sourceRef);
+        if (!alreadyLinked) {
+          const writeKey = proposal.targetEntryId!;
+          const nextRels = { ...prevRels, [writeKey]: rev.relation };
+          const updatedTarget = await updateLorebookEntry(rev.targetId, { relationships: nextRels });
+          if (!updatedTarget) throw new CompendiumStoreError("The linked target entry no longer exists", 404);
+          reverseApplied.push({ entryId: rev.targetId, key: writeKey, relation: rev.relation, prevRels });
+          // Update cached snapshot in case the same proposal references the same target twice.
+          entriesById.set(rev.targetId, { ...targetEntry, relationships: nextRels });
         }
       }
     }
   } catch (error) {
+    // Roll back partial writes so a failed apply leaves neither dangling source nor reverse links.
+    for (const written of [...reverseApplied].reverse()) {
+      await updateLorebookEntry(written.entryId, { relationships: written.prevRels }).catch(() => undefined);
+    }
+    if (sourceApplied && Object.keys(before).length > 0) {
+      await updateLorebookEntry(proposal.targetEntryId!, before).catch(() => undefined);
+    }
     if (error instanceof CompendiumStoreError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     throw new CompendiumStoreError(message || "The Engine refused this change", 409);
   }
+  const recordedReverse = reverseApplied.map(({ entryId, key, relation }) => ({ entryId, key, relation }));
   const applied = await appliedDecision({
     ...proposal,
     ...(proposal.source === "crawler" && "fieldEdits" in proposal.patch
@@ -592,6 +622,7 @@ export async function applyProposal(
     before,
     after,
     appliedEntryId: proposal.targetEntryId,
+    ...(recordedReverse.length > 0 ? { reverseLinks: recordedReverse } : {}),
     decidedAt,
   });
   if (crawlerFill && content !== after.content) await advanceCrawlerFill(applied, preApplyHash, postApplyHash);
@@ -622,6 +653,37 @@ export async function undoProposal(runtime: LorebookManagerRuntimeHost, id: stri
       throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
     }
     if (current.locked === true) throw new CompendiumStoreError("This entry is locked", 409);
+    const reverseEntries = proposal.reverseLinks ?? [];
+    const reverseRollbacks: Array<{
+      entryId: string;
+      prevRels: Record<string, string>;
+      restoredRels: Record<string, string>;
+    }> = [];
+    if (reverseEntries.length > 0) {
+      const allBooks = await runtime.resources.listLorebooks();
+      const entriesById = new Map<string, Record<string, unknown>>();
+      for (const b of allBooks) {
+        for (const e of b.entries) {
+          const rec = asRecord(e);
+          if (typeof rec.id === "string") entriesById.set(rec.id, rec);
+        }
+      }
+      for (const rev of reverseEntries) {
+        const targetEntry = entriesById.get(rev.entryId);
+        if (!targetEntry) throw new CompendiumStoreError("Changed since: linked entry no longer exists", 409);
+        if (targetEntry.locked === true) throw new CompendiumStoreError("A linked entry is locked", 409);
+        const currentRels: Record<string, string> = {};
+        for (const [k, v] of Object.entries(asRecord(targetEntry.relationships))) {
+          if (typeof v === "string") currentRels[k] = v;
+        }
+        if (currentRels[rev.key] !== rev.relation) {
+          throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
+        }
+        const restoredRels = { ...currentRels };
+        delete restoredRels[rev.key];
+        reverseRollbacks.push({ entryId: rev.entryId, prevRels: currentRels, restoredRels });
+      }
+    }
     try {
       if (proposal.kind === "create_entry") {
         if (!runtime.resources.removeLorebookEntry) {
@@ -632,8 +694,15 @@ export async function undoProposal(runtime: LorebookManagerRuntimeHost, id: stri
         if (!proposal.before || !runtime.resources.updateLorebookEntry) {
           throw new CompendiumStoreError("Undo is unavailable for this suggestion", 409);
         }
-        if (!(await runtime.resources.updateLorebookEntry(proposal.appliedEntryId!, proposal.before))) {
-          throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
+        if (Object.keys(proposal.before).length > 0 || reverseRollbacks.length === 0) {
+          if (!(await runtime.resources.updateLorebookEntry(proposal.appliedEntryId!, proposal.before))) {
+            throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
+          }
+        }
+        for (const rev of reverseRollbacks) {
+          if (!(await runtime.resources.updateLorebookEntry(rev.entryId, { relationships: rev.restoredRels }))) {
+            throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
+          }
         }
       }
     } catch (error) {

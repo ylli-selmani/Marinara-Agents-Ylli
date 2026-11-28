@@ -490,6 +490,8 @@ export interface LmProposal extends Required<Omit<LmProposalInput, "reason">> {
   after: Record<string, unknown> | null;
   appliedBy: "manual" | "automatic" | null;
   appliedEntryId: string | null;
+  /** Target entries whose incoming/mutual relationships were written by Apply, for Undo. */
+  reverseLinks?: Array<{ entryId: string; key: string; relation: string }>;
   createdAt: string;
   decidedAt: string | null;
 }

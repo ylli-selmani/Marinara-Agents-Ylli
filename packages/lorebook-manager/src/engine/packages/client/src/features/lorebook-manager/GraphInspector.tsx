@@ -445,8 +445,13 @@ export function GraphInspector({
     return payload.nodes
       .filter((candidate) => {
         if (candidate.nodeType === "lorebook" || existingRefs.has(candidate.ref)) return false;
-        if (candidate.nodeType === "lore") return true;
-        return allowRepresentsTargets && !stubByEntityRef.has(candidate.ref);
+        if (allowRepresentsTargets) {
+          return (
+            (candidate.nodeType === "character" || candidate.nodeType === "persona") &&
+            !stubByEntityRef.has(candidate.ref)
+          );
+        }
+        return candidate.nodeType === "lore";
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [
@@ -516,9 +521,17 @@ export function GraphInspector({
 
     if (rel === "represents") {
       if (promoteDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
+        if (findRawRelationshipKey(activeNode, otherRef)) {
+          toast.error("Link already exists; edit it under ID links.");
+          return;
+        }
         await onSaveRelationships(activeNode, { ...activeNode.relationships, [toRelationshipKey(otherRef)]: rel });
         await maybeAutoExcludeCardForRepresents(activeNode, otherRef, rel);
       } else if (promoteDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
+        if (findRawRelationshipKey(otherNode, activeNode.ref)) {
+          toast.error("Link already exists; edit it under ID links.");
+          return;
+        }
         await onSaveRelationships(otherNode, { ...otherNode.relationships, [toRelationshipKey(activeNode.ref)]: rel });
         await maybeAutoExcludeCardForRepresents(otherNode, activeNode.ref, rel);
       }
@@ -527,6 +540,10 @@ export function GraphInspector({
 
     if (!srcEntry || !dstEntry) return;
     if (promoteDirection === "both") {
+      if (findRawRelationshipKey(srcEntry, dstEntry.ref) || findRawRelationshipKey(dstEntry, srcEntry.ref)) {
+        toast.error("Link already exists; edit it under ID links.");
+        return;
+      }
       await onBatchSaveRelationships([
         { entry: srcEntry, relationships: { ...srcEntry.relationships, [toRelationshipKey(dstEntry.ref)]: rel } },
         { entry: dstEntry, relationships: { ...dstEntry.relationships, [toRelationshipKey(srcEntry.ref)]: rel } },
@@ -534,7 +551,15 @@ export function GraphInspector({
       return;
     }
     if (promoteDirection === "outgoing") {
+      if (findRawRelationshipKey(srcEntry, dstEntry.ref)) {
+        toast.error("Link already exists; edit it under ID links.");
+        return;
+      }
       await onSaveRelationships(srcEntry, { ...srcEntry.relationships, [toRelationshipKey(dstEntry.ref)]: rel });
+      return;
+    }
+    if (findRawRelationshipKey(dstEntry, srcEntry.ref)) {
+      toast.error("Link already exists; edit it under ID links.");
       return;
     }
     await onSaveRelationships(dstEntry, { ...dstEntry.relationships, [toRelationshipKey(srcEntry.ref)]: rel });
@@ -783,7 +808,7 @@ export function GraphInspector({
         : otherNode;
     const targetOwnerRef =
       promoteDirection === "incoming" ? (effectiveOther?.ref ?? otherRef) : (effectiveOwner?.ref ?? activeNode.ref);
-    const displaySrc = effectiveOwner ? effectiveOwner.name : activeNode.name;
+    const displaySrc = relationDraft.trim() === "represents" || !effectiveOwner ? activeNode.name : effectiveOwner.name;
     const displayDst = effectiveOther?.name ?? otherName;
     return (
       <div
@@ -1630,7 +1655,7 @@ export function GraphInspector({
         </div>
       ) : null}
 
-      {activeNode.nodeType !== "lorebook" && effectiveOwner && linkableTargets.length > 0 ? (
+      {activeNode.nodeType !== "lorebook" && effectiveOwner ? (
         <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
           <div className="flex items-center justify-between gap-2 text-xs font-medium">
             <span>Add ID link</span>
@@ -1645,7 +1670,11 @@ export function GraphInspector({
               value={addTargetRef}
               targets={linkTargetOptions}
               onChange={(value) => setAddTargetRef(value)}
-              placeholder="Pick lorebook entry or stub…"
+              placeholder={
+                linkTargetOptions.length > 0
+                  ? "Pick lorebook entry or stub…"
+                  : `No eligible targets for "${addRelation.trim() || "related_to"}"`
+              }
               fallbackClassName="mari-chrome-field min-w-0 flex-1 rounded px-2 py-1 text-xs"
             />
             <RelationPicker
@@ -1654,6 +1683,7 @@ export function GraphInspector({
               onChange={(value) => {
                 const nextRel = value;
                 setAddRelation(nextRel);
+                setAddTargetRef("");
                 if (nextRel === "represents") setAddDirection("outgoing");
                 else setAddDirection(SYMMETRIC_RELATIONS.has(nextRel) ? "both" : "outgoing");
               }}
@@ -1776,18 +1806,26 @@ export function GraphInspector({
               <div className="truncate rounded bg-[var(--background)]/40 px-2 py-0.5 text-[0.65rem] text-[var(--muted-foreground)]">
                 {promoteDirection === "both" ? (
                   <>
-                    Creates: <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> ↔ {relationDraft} ↔
-                    Other
+                    Creates:{" "}
+                    <strong className="text-[var(--foreground)]">
+                      {relationDraft.trim() === "represents" ? activeNode.name : addOwnerLabel}
+                    </strong>{" "}
+                    ↔ {relationDraft} ↔ Other
                   </>
                 ) : promoteDirection === "incoming" ? (
                   <>
                     Creates: Other — {relationDraft} →{" "}
-                    <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong>
+                    <strong className="text-[var(--foreground)]">
+                      {relationDraft.trim() === "represents" ? activeNode.name : addOwnerLabel}
+                    </strong>
                   </>
                 ) : (
                   <>
-                    Creates: <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> — {relationDraft} →
-                    Other
+                    Creates:{" "}
+                    <strong className="text-[var(--foreground)]">
+                      {relationDraft.trim() === "represents" ? activeNode.name : addOwnerLabel}
+                    </strong>{" "}
+                    — {relationDraft} → Other
                   </>
                 )}
               </div>

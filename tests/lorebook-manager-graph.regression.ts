@@ -1175,6 +1175,30 @@ assert.ok(
   );
   assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "1-way part_of does not hitchhike");
 
+  // CR fixes [19, 27]: disabled stub must not seed inherited links; 2-hop skips if its 1-hop parent fails budget.
+  const disabledStub = makeEntry("disabled-stub", "Disabled Card Stub", {
+    enabled: false,
+    relationships: { "char:deku-card": "represents", roster: "ally_of" },
+  });
+  const disabledSeedRes = simulateLorebookRetrieval(
+    { ...simPayload, nodes: [disabledStub, roster] },
+    { queryText: "", activeCharacterIds: ["deku-card"], tokenBudget: 2000, maxOneHop: 6, maxTextHits: 0 },
+  );
+  assert.ok(
+    !disabledSeedRes.activated.some((a) => a.entry.ref === roster.ref),
+    "disabled stub does not seed inherited 1-hop links",
+  );
+  const tightUa1a = { ...ua1a, content: "Class 1-A details " + "x ".repeat(120) };
+  const skippedParentRes = simulateLorebookRetrieval(
+    { ...simPayload, nodes: [stu, tightUa1a, roster] },
+    { queryText: "Deku arrives.", activeCharacterIds: [], tokenBudget: 60, maxOneHop: 6, maxTextHits: 0 },
+  );
+  assert.ok(!skippedParentRes.activated.some((a) => a.entry.ref === tightUa1a.ref));
+  assert.ok(
+    !skippedParentRes.activated.some((a) => a.entry.ref === roster.ref),
+    "2-hop part_of sibling does not survive when its 1-hop parent fails budget",
+  );
+
   // 6) parseSelectiveLogic & orAny
   assert.equal(parseSelectiveLogic("and"), "andAny");
   assert.equal(parseSelectiveLogic("and_all"), "andAll");

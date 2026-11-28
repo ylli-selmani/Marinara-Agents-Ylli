@@ -58,17 +58,28 @@ export function gateCandidates(result: LmRetrievalResult): LmRetrievalActivatedI
   );
 }
 
-/** 1-hop entries that came only through seeds the gate turned down lose their reason to be there too. */
+/** 1-hop and 2-hop entries that came only through seeds the gate turned down lose their reason to be there too. */
 function orphanedByRejection(result: LmRetrievalResult, rejected: ReadonlySet<string>): string[] {
-  return result.activated
-    .filter(
-      (item) =>
+  const dropped = new Set(rejected);
+  const orphans: string[] = [];
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of result.activated) {
+      if (dropped.has(item.entry.ref)) continue;
+      if (
         item.reasons.length > 0 &&
         item.reasons.every((reason) => reason.kind === "graph_1hop") &&
         item.viaRefs.length > 0 &&
-        item.viaRefs.every((ref) => rejected.has(ref)),
-    )
-    .map((item) => item.entry.ref);
+        item.viaRefs.every((ref) => dropped.has(ref))
+      ) {
+        dropped.add(item.entry.ref);
+        orphans.push(item.entry.ref);
+        changed = true;
+      }
+    }
+  }
+  return orphans;
 }
 
 function summaryOf(item: LmRetrievalActivatedItem): string {

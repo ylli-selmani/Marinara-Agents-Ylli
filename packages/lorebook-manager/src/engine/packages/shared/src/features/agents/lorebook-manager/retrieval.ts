@@ -607,6 +607,7 @@ export function simulateLorebookRetrieval(
   const cardInheritedSeeds = new Map<string, string>();
   if (activeCharSet.size > 0 || activePersonaId) {
     for (const entry of scopedEntries) {
+      if (disabledBookIds.has(entry.lorebookId) || !entry.enabled) continue;
       const matchedEntities: string[] = [];
       for (const [rawKey, rel] of Object.entries(entry.relationships)) {
         if (rel.trim().toLowerCase() !== "represents") continue;
@@ -978,6 +979,7 @@ export function simulateLorebookRetrieval(
     score: number;
     reasons: LmRetrievalReason[];
     viaRefs: Set<string>;
+    requiresActiveVia?: boolean;
   };
   const oneHopByRef = new Map<string, OneHopCandidate>();
 
@@ -1047,7 +1049,8 @@ export function simulateLorebookRetrieval(
 
     // Tiny ↔ part_of 2-hop hitchhike: when a 1-hop entry is split for prompt ordering (`↔ part_of`), bring its sibling
     // section along so split entries stay whole without opening general 2-hop traversal.
-    for (const [hopRef, hop] of [...oneHopByRef.entries()]) {
+    const hitchByRef = new Map<string, OneHopCandidate>();
+    for (const [hopRef, hop] of oneHopByRef) {
       for (const link of adjacency.get(hopRef) ?? []) {
         if (link.relation.trim().toLowerCase() !== "part_of" || link.direction !== "both") continue;
         if (
@@ -1060,21 +1063,31 @@ export function simulateLorebookRetrieval(
         const neighborEntry = entriesByRef.get(link.neighborRef);
         if (!neighborEntry) continue;
         const hitchScore = hop.score * 0.9;
-        oneHopByRef.set(link.neighborRef, {
-          entry: neighborEntry,
+        const reason: LmRetrievalReason = {
+          kind: "graph_1hop",
+          detail: `2-hop part_of ↔ ${hop.entry.name}`,
           score: hitchScore,
-          reasons: [
-            {
-              kind: "graph_1hop",
-              detail: `2-hop part_of ↔ ${hop.entry.name}`,
-              score: hitchScore,
-              fromRef: hopRef,
-              relation: "part_of",
-            },
-          ],
-          viaRefs: new Set([hopRef]),
-        });
+          fromRef: hopRef,
+          relation: "part_of",
+        };
+        const existing = hitchByRef.get(link.neighborRef);
+        if (existing) {
+          existing.score = Math.max(existing.score, hitchScore);
+          existing.reasons.push(reason);
+          existing.viaRefs.add(hopRef);
+        } else {
+          hitchByRef.set(link.neighborRef, {
+            entry: neighborEntry,
+            score: hitchScore,
+            reasons: [reason],
+            viaRefs: new Set([hopRef]),
+            requiresActiveVia: true,
+          });
+        }
       }
+    }
+    for (const [ref, candidate] of hitchByRef) {
+      oneHopByRef.set(ref, candidate);
     }
   }
 
@@ -1091,7 +1104,7 @@ export function simulateLorebookRetrieval(
     (a, b) => b.score - a.score || (a.entry.order ?? 100) - (b.entry.order ?? 100),
   );
 
-  const orderedPool: LmRetrievalActivatedItem[] = [
+  const orderedPool: Array<LmRetrievalActivatedItem & { requiresActiveVia?: boolean }> = [
     ...rankedConstants.map((item) => ({
       entry: item.entry,
       tokens: estimateEntryTokens(item.entry),
@@ -1124,17 +1137,29 @@ export function simulateLorebookRetrieval(
       tier: "graph_1hop" as const,
       reasons: item.reasons,
       viaRefs: [...item.viaRefs],
+      requiresActiveVia: item.requiresActiveVia,
     })),
   ];
 
   const budget = Math.max(1, input.tokenBudget);
   const usedByBook = new Map<string, number>();
   const activated: LmRetrievalActivatedItem[] = [];
+  const activatedRefs = new Set<string>();
   let totalTokens = 0;
   let oneHopCount = 0;
   const maxOneHop = Math.max(0, input.maxOneHop);
 
   for (const candidate of orderedPool) {
+    const { requiresActiveVia, ...activatedItem } = candidate;
+    if (requiresActiveVia && !candidate.viaRefs.some((ref) => activatedRefs.has(ref))) {
+      suppressed.push({
+        entry: candidate.entry,
+        tokens: candidate.tokens,
+        reason: "over_budget",
+        detail: "Parent 1-hop entry was skipped by budget",
+      });
+      continue;
+    }
     if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) {
       suppressed.push({
         entry: candidate.entry,
@@ -1166,7 +1191,8 @@ export function simulateLorebookRetrieval(
     }
     totalTokens += candidate.tokens;
     usedByBook.set(candidate.entry.lorebookId, currentBookUsed + candidate.tokens);
-    activated.push(candidate);
+    activated.push(activatedItem);
+    activatedRefs.add(candidate.entry.ref);
     if (candidate.tier === "graph_1hop") oneHopCount += 1;
   }
 

@@ -114,8 +114,8 @@ const input = {
 };
 const run = (entry: LmEntryNode, activeCharacterIds = input.activeCharacterIds) =>
   simulateLorebookRetrieval({ ...payload, nodes: [entry, card] }, { ...input, activeCharacterIds });
-assert.deepEqual(stubSheetLines(stub.content), ["Status: Wounded", "Currently: Resting"]);
-assert.deepEqual(stubSheetLines("status: Fine\nhttps://x: y\nNote: no\nCurrently: "), ["status: Fine"]);
+assert.deepEqual(stubSheetLines(stub.content), ["Currently: Resting"]);
+assert.deepEqual(stubSheetLines("currently: Fine\nhttps://x: y\nNote: no\nRole: "), ["currently: Fine"]);
 assert.deepEqual(normalizeSheetOverrides({ cardState: [...LM_CARD_STATE_FIELDS] }), {});
 assert.deepEqual(normalizeSheetOverrides({ cardState: [" Status ", "status", "Mood", "Bad: name"] }), {
   cardState: ["Status", "Mood"],
@@ -131,8 +131,8 @@ assert.deepEqual(stubSheetFields({ character: ["status", "Age"], cardState: ["St
   "Age",
   "Mood",
 ]);
-assert.deepEqual(stubSheetLines("Age: 30\nstatus: Fine\nAppearance: Tall\nCurrently: Resting\nRole: "), [
-  "status: Fine",
+assert.deepEqual(stubSheetLines("Age: 30\naffiliation: Guild\nAppearance: Tall\nCurrently: Resting\nRole: "), [
+  "affiliation: Guild",
   "Currently: Resting",
 ]);
 const customState = simulateLorebookRetrieval(payload, { ...input, cardStateFields: ["Status"] });
@@ -145,8 +145,8 @@ const noState = simulateLorebookRetrieval(payload, { ...input, cardStateFields: 
 assert.equal(noState.activated.length, 0);
 assert.equal(noState.suppressed[0]?.reason, "excluded_by_card");
 assert.equal(
-  run({ ...stub, content: "Appearance: Tall\nStatus: Wounded" }).activated[0]?.injectedContent,
-  "Aster, current state:\nStatus: Wounded",
+  run({ ...stub, content: "Appearance: Tall\nCurrently: Resting" }).activated[0]?.injectedContent,
+  "Aster, current state:\nCurrently: Resting",
   "default card-state fields exclude Appearance",
 );
 assert.deepEqual(representedCardIds({ "persona:p": "represents" }), []);
@@ -159,10 +159,42 @@ assert.deepEqual(
   ["card_sheet"],
   "no BM25, keyword or semantic score for a seated card sheet",
 );
-assert.equal(item.injectedContent, "Aster, current state:\nStatus: Wounded\nCurrently: Resting");
+assert.equal(item.injectedContent, "Aster, current state:\nCurrently: Resting");
 assert.equal(
   run({ ...stub, characterFilterIds: ["aster", "aster"] }).activated[0]?.injectedContent,
   item.injectedContent,
+);
+// A non-represents link targeting char:<id> mirrors onto that card's representing stub during retrieval.
+const guildEntry: LmEntryNode = {
+  ...stub,
+  ref: "lore:guild",
+  id: "guild",
+  name: "Silver Guild",
+  description: "Guild hall",
+  content: "Faction hall.",
+  keys: ["Silver Guild"],
+  tag: "faction",
+  family: "faction",
+  characterFilterMode: "none",
+  characterFilterIds: [],
+  relationships: { "char:aster": "member_of" },
+};
+const mirrorSim = simulateLorebookRetrieval(
+  { ...payload, nodes: [stub, guildEntry, card] },
+  {
+    queryText: "Visiting the Silver Guild today.",
+    activeCharacterIds: [],
+    tokenBudget: 2000,
+    maxOneHop: 4,
+    maxTextHits: 0,
+    respectBookBudgets: false,
+  },
+);
+assert.ok(
+  mirrorSim.activated.some(
+    (item) => item.entry.ref === stub.ref && item.reasons.some((reason) => reason.kind === "graph_1hop"),
+  ),
+  "member_of char:aster mirrors onto Aster's representing stub for 1-hop retrieval",
 );
 const sameNameCards = simulateLorebookRetrieval(
   {
@@ -362,16 +394,16 @@ assert.ok(
   !crawlerUserPrompt([{ ...stub, relationships: {}, content: "" }], (ref) => ref).includes("missing sheet lines"),
 );
 assert.ok(
-  crawlerUserPrompt([{ ...stub, family: "lore", content: "Status: Resting" }], (ref) => ref).includes(
-    `missing sheet lines: ${LM_SHEET_TEMPLATES.character.filter((field) => field !== "Status").join(", ")}`,
+  crawlerUserPrompt([{ ...stub, family: "lore", content: "Role: Resting" }], (ref) => ref).includes(
+    `missing sheet lines: ${LM_SHEET_TEMPLATES.character.filter((field) => field !== "Role").join(", ")}`,
   ),
 );
 
 assert.ok(
-  crawlerUserPrompt([{ ...stub, content: "Status: Resting" }], (ref) => ref, new Map(), {
+  crawlerUserPrompt([{ ...stub, content: "Role: Resting" }], (ref) => ref, new Map(), {
     cardState: ["Mood"],
   }).includes(
-    `missing sheet lines: ${[...LM_SHEET_TEMPLATES.character.filter((field) => field !== "Status"), "Mood"].join(", ")}`,
+    `missing sheet lines: ${[...LM_SHEET_TEMPLATES.character.filter((field) => field !== "Role"), "Mood"].join(", ")}`,
   ),
 );
 
@@ -480,7 +512,7 @@ async function main() {
                   {
                     id,
                     fields: [
-                      { field: "Status", value: "Healing" },
+                      { field: "Currently", value: "Healing" },
                       { field: "Age", value: "31" },
                       { field: "Appearance", value: "Tall" },
                       { field: "Mood", value: "Hopeful" },
@@ -586,9 +618,9 @@ async function main() {
     assert.equal(sequence, 2, "concurrent double-create writes exactly one entry");
     beforeWrite = undefined;
     // Five active stubs maximum, including Stage 1 card sheets, and all count toward the candidate cap.
-    Object.assign(entry, { content: "Age: 30\nStatus: Wounded" });
+    Object.assign(entry, { content: "Age: 30\nCurrently: Wounded" });
     for (const name of names.slice(2, 7)) await post({ ...body, characterId: name.toLowerCase() });
-    books[1]!.entries.find((entry) => entry.id === "stub-6")!.content = "Status: Ready";
+    books[1]!.entries.find((entry) => entry.id === "stub-6")!.content = "Currently: Ready";
     books[0]!.entries.push({
       id: "disabled-entry",
       name: "Disabled entry",
@@ -623,7 +655,7 @@ async function main() {
     assert.ok(!entriesBlock.includes("] Farren "), "sixth active card sheet cannot bypass the stub cap");
     assert.equal((entriesBlock.match(/\] Aster /g) ?? []).length, 1, "Stage 1 stub deduped");
     assert.ok(!entriesBlock.includes("Disabled entry") && !entriesBlock.includes("Disabled book entry"));
-    assert.ok(prompt.includes(`c1 sheet: ${[...LM_SHEET_TEMPLATES.character, "Mood"].join(", ")}`));
+    assert.ok(prompt.includes(`c1 sheet: ${[...LM_SHEET_TEMPLATES.character, "Status", "Mood"].join(", ")}`));
     assert.ok(
       entriesBlock.includes(
         "stub of the Aster card: Aster's lore entry for when they are only mentioned; keep its sheet current, and never create a separate entry for Aster",
@@ -641,7 +673,7 @@ async function main() {
     assert.deepEqual(
       update.patch.fieldEdits,
       [
-        { field: "Status", from: "Wounded", to: "Healing" },
+        { field: "Currently", from: "Wounded", to: "Healing" },
         { field: "Age", from: "30", to: "31" },
         { field: "Appearance", from: null, to: "Tall" },
         { field: "Mood", from: null, to: "Hopeful" },

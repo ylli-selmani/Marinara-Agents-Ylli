@@ -198,6 +198,84 @@ async function main() {
   await new Promise<void>((resolve) => setImmediate(resolve));
   render("chat3");
   assert.equal(busy.get("chat2"), false);
+
+  // ChatActivityCard & ChatSettingsPanel both expose Backfill + Run now, and ChatSettingsPanel binds Compendiums.
+  let boundCompendiumId: string | null = "comp-1";
+  let setBoundTo: string | null | undefined;
+  const loadSlot = (file: string) => {
+    const src = readFileSync(
+      `packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/${file}`,
+      "utf8",
+    );
+    const out = transformSync(src, { loader: "tsx", format: "cjs", jsx: "automatic" }).code;
+    const mod = { exports: {} as Record<string, (args: { props: Record<string, unknown> }) => unknown> };
+    runInNewContext(out, {
+      module: mod,
+      exports: mod.exports,
+      require(name: string) {
+        if (name === "react") {
+          return {
+            useState: (initial: unknown) => [initial, () => {}],
+          };
+        }
+        if (name === "react/jsx-runtime")
+          return {
+            jsx: (type: string, props: Element["props"]) => ({ type, props }),
+            jsxs: (type: string, props: Element["props"]) => ({ type, props }),
+          };
+        if (name === "@tanstack/react-query") {
+          return {
+            useQueryClient: () => queryClient,
+            useQuery: ({ queryKey }: { queryKey: string[] }) => {
+              if (queryKey[0] === "proposals") return { data: [{ chatId: "chat9" }] };
+              if (queryKey[0] === "compendiums") {
+                return { data: [{ id: "comp-1", name: "Main Arc", lorebookIds: ["b1"], characterIds: ["c1"] }] };
+              }
+              if (queryKey[0] === "chatBinding") return { data: { compendiumId: boundCompendiumId } };
+              return { data: null };
+            },
+          };
+        }
+        if (name === "./api") {
+          return {
+            fetchProposals: async () => [],
+            fetchCompendiums: async () => [],
+            fetchChatCompendiumBinding: async () => ({ compendiumId: boundCompendiumId }),
+            setChatCompendiumBindingApi: async (_chatId: string, compendiumId: string | null) => {
+              setBoundTo = compendiumId;
+              boundCompendiumId = compendiumId;
+              return { compendiumId };
+            },
+            lmQueryKeys: {
+              proposals: (status: string) => ["proposals", status],
+              compendiums: ["compendiums"],
+              chatBinding: (chatId: string | null) => ["chatBinding", chatId],
+              archivistBackfill: (chatId: string) => ["backfill", chatId],
+              graphRoot: ["graph"],
+            },
+          };
+        }
+        if (name === "./ArchivistActivity") return { ArchivistActivity: "ArchivistActivity" };
+        if (name === "./LmSelect") return { LmSelect: "LmSelect" };
+        if (name === "sonner") return { toast: Object.assign(() => {}, { success() {}, error() {} }) };
+        throw new Error(`Unexpected import in ${file}: ${name}`);
+      },
+    });
+    return mod.exports;
+  };
+  const { ChatActivityCard } = loadSlot("ChatActivityCard.tsx");
+  const activityCardTree = ChatActivityCard!({ props: { chatId: "chat9" } });
+  const cardStrip = elements(activityCardTree).find((element) => element.type === "ArchivistActivity")!;
+  assert.equal((cardStrip.props as Record<string, unknown>).showBackfill, true);
+
+  const { ChatSettingsPanel } = loadSlot("ChatSettingsPanel.tsx");
+  const settingsTree = ChatSettingsPanel!({ props: { chatId: "chat9" } });
+  const settingsStrip = elements(settingsTree).find((element) => element.type === "ArchivistActivity")!;
+  assert.equal((settingsStrip.props as Record<string, unknown>).showBackfill, true);
+  const compSelect = elements(settingsTree).find((element) => element.type === "LmSelect")!;
+  assert.equal((compSelect.props as Record<string, unknown>).value, "comp-1");
+  await (compSelect.props as unknown as { onChange: (val: string) => Promise<void> }).onChange("");
+  assert.equal(setBoundTo, null);
 }
 main()
   .then(() => console.log("lorebook-manager-archivist-activity.regression: all assertions passed"))

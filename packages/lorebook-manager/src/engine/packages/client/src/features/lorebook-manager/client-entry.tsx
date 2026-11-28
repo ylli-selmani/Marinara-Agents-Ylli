@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "marinara:host";
 import { ChatActivityCard } from "./ChatActivityCard";
+import { ChatSettingsPanel } from "./ChatSettingsPanel";
 import { LorebookManagerDetail } from "./LorebookManagerDetail";
 import type { CapabilityElement } from "./types";
 
@@ -65,6 +66,13 @@ function CapabilityRoot({ element }: { element: CapabilityElement }) {
     return (
       <LorebookManagerErrorBoundary element={element}>
         <ChatActivityCard props={props} />
+      </LorebookManagerErrorBoundary>
+    );
+  }
+  if (view === "settings") {
+    return (
+      <LorebookManagerErrorBoundary element={element}>
+        <ChatSettingsPanel props={props} />
       </LorebookManagerErrorBoundary>
     );
   }

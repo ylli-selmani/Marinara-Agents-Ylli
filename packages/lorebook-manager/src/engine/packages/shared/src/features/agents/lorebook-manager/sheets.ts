@@ -1,6 +1,6 @@
 import { ENTITY_FAMILIES, type EntityFamily } from "./schema.js";
 
-export const LM_CARD_STATE_FIELDS = ["Role", "Affiliation", "Relationships", "Status", "Currently"] as const;
+export const LM_CARD_STATE_FIELDS = ["Role", "Affiliation", "Relationships", "Currently"] as const;
 
 export type LmSheetOverrides = Partial<Record<EntityFamily, string[]>> & { cardState?: string[] };
 export interface LmFieldEdit {
@@ -19,13 +19,12 @@ export const LM_SHEET_TEMPLATES: Readonly<Record<EntityFamily, readonly string[]
     "Personality",
     "Abilities",
     "Relationships",
-    "Status",
     "Currently",
   ],
-  location: ["Type", "Region", "Atmosphere", "Notable features", "Inhabitants", "Status", "Currently"],
-  faction: ["Type", "Leader", "Headquarters", "Members", "Goals", "Stance", "Status", "Currently"],
+  location: ["Type", "Region", "Atmosphere", "Notable features", "Inhabitants", "Currently"],
+  faction: ["Type", "Leader", "Headquarters", "Members", "Goals", "Stance", "Currently"],
   item: ["Type", "Owner", "Properties", "Condition", "Origin", "Currently"],
-  creature: ["Nature", "Habitat", "Abilities", "Weaknesses", "Status", "Currently"],
+  creature: ["Nature", "Habitat", "Abilities", "Weaknesses", "Currently"],
   species: ["Traits", "Origin", "Habitat", "Notable members"],
   ability: ["Type", "Users", "Effect", "Requirements", "Limits"],
   quest: ["Goal", "Giver", "Status", "Steps", "Reward", "Currently"],

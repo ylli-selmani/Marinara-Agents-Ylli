@@ -156,10 +156,10 @@ async function main() {
   assert.deepEqual(sheetFields("lore", { lore: ["Never"] }), []);
   assert.equal(
     createSheetContent(sheetFields("character"), [
-      { field: "Status", value: "Alive" },
+      { field: "Affiliation", value: "Survey Corps" },
       { field: "Role", value: "Scout" },
     ]),
-    "Role: Scout\nStatus: Alive",
+    "Role: Scout\nAffiliation: Survey Corps",
   );
   assert.deepEqual(
     sheetFieldEdits("x".repeat(1600) + "\nRank: Genin", ["Rank"], [{ field: "rank", value: "Rank: Chūnin\nnow" }]),
@@ -996,6 +996,19 @@ async function main() {
     });
     assert.equal((await getArchivistBackfillStatus("chat-hidden-boundary")).olderUnread, 1);
     assert.equal((await runArchivist("chat-hidden-boundary", { force: true })).status, "nothing_new");
+
+    // Fresh/imported chats without a Run now boundary (forwardFrom === null) expose unread history for Backfill.
+    await setChatCompendiumBinding(documents, "chat-no-forward", compendium.id);
+    await refreshLiveClaims();
+    messages = Array.from({ length: 40 }, (_, i) => message(`nofwd:${i}`, "assistant", `Older history ${i}.`));
+    answer = () => emptyAnswer;
+    const noFwdBefore = await getArchivistBackfillStatus("chat-no-forward");
+    assert.equal(noFwdBefore.olderUnread, 40);
+    assert.ok(noFwdBefore.windowsEstimated > 0);
+    startArchivistBackfill("chat-no-forward");
+    const noFwdAfter = await waitBackfill("chat-no-forward");
+    assert.equal(noFwdAfter.job?.status, "done");
+    assert.equal(noFwdAfter.olderUnread, 0);
 
     // Binding and model-host preconditions are checked synchronously before starting a job.
     await backfillPosts.get("/archivist/backfill")!({ body: { chatId: "unbound-chat" } }, backfillReply);

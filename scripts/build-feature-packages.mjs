@@ -677,7 +677,7 @@ const features = [
     capabilityApi: LOREBOOK_MANAGER_CAPABILITY_API,
     contributions: {
       agentDetail: { agentIds: ["lorebook-manager"], header: "engine" },
-      slots: ["chat-activity"],
+      slots: ["chat-activity", "chat-settings"],
     },
   },
   {

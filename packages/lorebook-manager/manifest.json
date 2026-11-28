@@ -32,7 +32,8 @@
       "header": "engine"
     },
     "slots": [
-      "chat-activity"
+      "chat-activity",
+      "chat-settings"
     ]
   },
   "files": [
@@ -43,13 +44,13 @@
     },
     {
       "path": "server.mjs",
-      "sha256": "9e900c8db76f64215c64327a1405857254faafe25d18dd8c559816b3ccca8ea2",
-      "bytes": 123021
+      "sha256": "19f1d2f68b4533943c4107336880fd8c3a0463b2e4703fea0e9f0dcb0308a95c",
+      "bytes": 123382
     },
     {
       "path": "client.js",
-      "sha256": "4f9569cba9188272c79485abb07cb6172dbd8a4a50c2908374c6a64744c28682",
-      "bytes": 262222
+      "sha256": "5cc817d0fa0a26a25e1cfcab26e8632322f51b9a957d889c66958364a300fb9e",
+      "bytes": 265608
     }
   ],
   "permissions": [

@@ -343,7 +343,8 @@ function unreadMessages(
   const forwardIds = index >= 0 ? new Set(allMessages.slice(index).map((message) => message.id)) : null;
   return messages.filter((message) => {
     const forward = !boundary || (forwardIds ? forwardIds.has(message.id) : message.createdAt >= boundary.at);
-    return !processed.has(messageKey(message)) && (mode === "normal" ? forward : Boolean(boundary) && !forward);
+    if (mode === "normal") return !processed.has(messageKey(message)) && forward;
+    return !processed.has(messageKey(message)) && (!boundary || !forward);
   });
 }
 

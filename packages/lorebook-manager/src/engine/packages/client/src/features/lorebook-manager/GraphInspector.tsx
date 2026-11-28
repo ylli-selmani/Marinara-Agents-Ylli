@@ -187,16 +187,23 @@ export function GraphInspector({
   onUpdateEntry,
 }: GraphInspectorProps) {
   const [stubCard, setStubCard] = useState<LmEntityNode | null>(null);
-  const canCreateStub =
-    compendium &&
-    payload.lorebooks.some((book) => compendium.lorebookIds.includes(book.id)) &&
-    activeNode.nodeType === "character" &&
-    !payload.nodes.some(
-      (node) =>
-        node.nodeType === "lore" &&
-        compendium.lorebookIds.includes(node.lorebookId) &&
-        representedCardIds(node.relationships).includes(activeNode.id),
+  const cardStub = useMemo<LmEntryNode | null>(() => {
+    if (activeNode.nodeType !== "character") return null;
+    const scopeBookIds = compendium ? new Set(compendium.lorebookIds) : null;
+    return (
+      payload.nodes.find(
+        (node): node is LmEntryNode =>
+          node.nodeType === "lore" &&
+          (!scopeBookIds || scopeBookIds.has(node.lorebookId)) &&
+          representedCardIds(node.relationships).includes(activeNode.id),
+      ) ?? null
     );
+  }, [activeNode, compendium, payload.nodes]);
+  const canCreateStub =
+    Boolean(compendium) &&
+    payload.lorebooks.some((book) => compendium!.lorebookIds.includes(book.id)) &&
+    activeNode.nodeType === "character" &&
+    !cardStub;
   const cardRef = useRef<HTMLElement>(null);
   const dragCard = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
   const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(null);
@@ -353,6 +360,20 @@ export function GraphInspector({
 
   const linkableTargets = useMemo(() => {
     if (activeNode.nodeType === "lorebook") return [];
+    if (activeNode.nodeType === "character" && cardStub) {
+      const existingRefs = new Set([
+        activeNode.ref,
+        cardStub.ref,
+        ...explicitGroups.mutual.map((item) => item.otherRef),
+        ...explicitGroups.outgoing.map((item) => item.targetRef),
+        ...Object.keys(cardStub.relationships)
+          .map((key) => parseEntityRef(key)?.ref)
+          .filter((ref): ref is string => Boolean(ref)),
+      ]);
+      return payload.nodes
+        .filter((candidate) => candidate.nodeType !== "lorebook" && !existingRefs.has(candidate.ref))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    }
     if (activeNode.nodeType === "character" || activeNode.nodeType === "persona") {
       const existingIncomingRefs = new Set(explicitGroups.incoming.map((item) => item.sourceRef));
       return payload.nodes
@@ -369,7 +390,7 @@ export function GraphInspector({
           candidate.nodeType !== "lorebook" && candidate.ref !== activeNode.ref && !existingRefs.has(candidate.ref),
       )
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [activeNode, explicitGroups, payload.nodes]);
+  }, [activeNode, cardStub, explicitGroups, payload.nodes]);
 
   const linkTargetOptions = useMemo<LinkTargetOption[]>(
     () =>
@@ -384,11 +405,17 @@ export function GraphInspector({
   );
 
   const addTargetNode = addTargetRef ? allNodesByRef.get(addTargetRef) : undefined;
-  const canBidirectTarget = activeNode.nodeType === "lore" && addTargetNode?.nodeType === "lore";
+  const routeViaStub = Boolean(
+    activeNode.nodeType === "character" &&
+    cardStub &&
+    (addRelation.trim() || "related_to") !== "represents" &&
+    addTargetNode?.ref !== cardStub.ref,
+  );
+  const canBidirectTarget = (activeNode.nodeType === "lore" || routeViaStub) && addTargetNode?.nodeType === "lore";
   // Entry ↔ card/persona with a symmetric relation: stored once on the entry, shown and read as mutual.
   const addImpliedMutual =
     !!addTargetNode &&
-    (activeNode.nodeType === "lore"
+    (activeNode.nodeType === "lore" || routeViaStub
       ? isImpliedMutualLink(addTargetNode.ref, addRelation)
       : addTargetNode.nodeType === "lore" && isImpliedMutualLink(activeNode.ref, addRelation));
 
@@ -508,6 +535,57 @@ export function GraphInspector({
     if (!targetNode) return;
 
     if (activeNode.nodeType === "character" || activeNode.nodeType === "persona") {
+      if (routeViaStub && cardStub) {
+        if (targetNode.nodeType === "lore") {
+          const mutual = isImpliedMutualLink(targetNode.ref, rel);
+          if (!mutual && addBothWays) {
+            const keyOnStub = findRawRelationshipKey(cardStub, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
+            const keyOnTarget = findRawRelationshipKey(targetNode, cardStub.ref) ?? toRelationshipKey(cardStub.ref);
+            const okStub = await onSaveRelationships(cardStub, {
+              ...cardStub.relationships,
+              [keyOnStub]: rel,
+            });
+            const okTarget = okStub
+              ? await onSaveRelationships(targetNode, {
+                  ...targetNode.relationships,
+                  [keyOnTarget]: rel,
+                })
+              : false;
+            if (!okStub || !okTarget) return;
+          } else if (!mutual && addFlipped) {
+            const existingKey = findRawRelationshipKey(targetNode, cardStub.ref);
+            if (existingKey) {
+              toast.error(`${targetNode.name} already links to ${cardStub.name}.`);
+              return;
+            }
+            const saved = await onSaveRelationships(targetNode, {
+              ...targetNode.relationships,
+              [toRelationshipKey(cardStub.ref)]: rel,
+            });
+            if (!saved) return;
+          } else {
+            const keyOnStub = findRawRelationshipKey(cardStub, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
+            const saved = await onSaveRelationships(cardStub, {
+              ...cardStub.relationships,
+              [keyOnStub]: rel,
+            });
+            if (!saved) return;
+          }
+        } else if (targetNode.nodeType === "character" || targetNode.nodeType === "persona") {
+          const keyOnStub = findRawRelationshipKey(cardStub, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
+          const saved = await onSaveRelationships(cardStub, {
+            ...cardStub.relationships,
+            [keyOnStub]: rel,
+          });
+          if (!saved) return;
+        } else {
+          return;
+        }
+        toast.success(`Saved links on stub ${cardStub.name}`);
+        setAddTargetRef("");
+        return;
+      }
+
       if (targetNode.nodeType !== "lore") return;
       const saved = await onSaveRelationships(targetNode, {
         ...targetNode.relationships,
@@ -1468,21 +1546,32 @@ export function GraphInspector({
                 {/* Same precedence as handleAddExplicit: implied mutual, then Both ways, then Flip. */}
                 {addImpliedMutual || (addBothWays && canBidirectTarget) ? (
                   <>
-                    <strong className="text-[var(--foreground)]">{activeNode.name}</strong> ↔ {addRelation} ↔{" "}
-                    <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong>
+                    <strong className="text-[var(--foreground)]">
+                      {routeViaStub && cardStub ? cardStub.name : activeNode.name}
+                    </strong>{" "}
+                    ↔ {addRelation} ↔ <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong>
                   </>
-                ) : activeNode.nodeType !== "lore" || (addFlipped && canBidirectTarget) ? (
+                ) : (!routeViaStub && activeNode.nodeType !== "lore") || (addFlipped && canBidirectTarget) ? (
                   <>
                     <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong> — {addRelation} →{" "}
-                    <strong className="text-[var(--foreground)]">{activeNode.name}</strong>
+                    <strong className="text-[var(--foreground)]">
+                      {routeViaStub && cardStub ? cardStub.name : activeNode.name}
+                    </strong>
                   </>
                 ) : (
                   <>
-                    <strong className="text-[var(--foreground)]">{activeNode.name}</strong> — {addRelation} →{" "}
-                    <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong>
+                    <strong className="text-[var(--foreground)]">
+                      {routeViaStub && cardStub ? cardStub.name : activeNode.name}
+                    </strong>{" "}
+                    — {addRelation} → <strong className="text-[var(--foreground)]">{addTargetNode.name}</strong>
                   </>
                 )}
               </span>
+              {routeViaStub && cardStub ? (
+                <span className="w-full text-[0.625rem] text-[var(--muted-foreground)]">
+                  Saves on stub: {cardStub.name}
+                </span>
+              ) : null}
               {canBidirectTarget ? (
                 <div className="flex shrink-0 items-center gap-2">
                   {!addBothWays ? (

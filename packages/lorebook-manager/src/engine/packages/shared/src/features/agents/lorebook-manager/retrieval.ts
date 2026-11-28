@@ -771,15 +771,32 @@ export function simulateLorebookRetrieval(
     else adjacency.set(fromRef, [item]);
   };
 
+  const stubRefsByCardId = new Map<string, string[]>();
+  for (const entry of scopedEntries) {
+    for (const cardId of representedCardIds(entry.relationships)) {
+      const list = stubRefsByCardId.get(cardId);
+      if (list) list.push(entry.ref);
+      else stubRefsByCardId.set(cardId, [entry.ref]);
+    }
+  }
+
   for (const entry of scopedEntries) {
     for (const [rawKey, rel] of Object.entries(entry.relationships)) {
       if (rel.trim().toLowerCase() === "represents") continue;
       const parsed = parseEntityRef(rawKey);
-      if (!parsed || parsed.kind !== "lore") continue;
-      const target = entriesByRef.get(parsed.ref);
-      if (!target || target.ref === entry.ref) continue;
-      upsertAdj(entry.ref, target.ref, rel, "out");
-      upsertAdj(target.ref, entry.ref, rel, "in");
+      if (!parsed) continue;
+      if (parsed.kind === "lore") {
+        const target = entriesByRef.get(parsed.ref);
+        if (!target || target.ref === entry.ref) continue;
+        upsertAdj(entry.ref, target.ref, rel, "out");
+        upsertAdj(target.ref, entry.ref, rel, "in");
+      } else if (parsed.kind === "char") {
+        for (const stubRef of stubRefsByCardId.get(parsed.id) ?? []) {
+          if (stubRef === entry.ref) continue;
+          upsertAdj(entry.ref, stubRef, rel, "out");
+          upsertAdj(stubRef, entry.ref, rel, "in");
+        }
+      }
     }
   }
 

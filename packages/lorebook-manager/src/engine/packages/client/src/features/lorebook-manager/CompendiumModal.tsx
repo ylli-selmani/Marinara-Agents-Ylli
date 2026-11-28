@@ -185,29 +185,39 @@ export function CompendiumModal({
     }
     setDiscoveringCast(true);
     try {
-      let scanEntries: readonly LmEntryNode[] = loadedEntries;
-      const missingBookIds = lorebookIds.filter((id) => !lorebooksById.get(id)?.loaded);
-      if (missingBookIds.length > 0) {
-        const fetched = await fetchLorebookManagerGraph({
-          lorebookIds: missingBookIds,
-          characterIds: [],
-          personaIds: [],
-        });
-        scanEntries = [
-          ...loadedEntries,
-          ...fetched.nodes.filter((node): node is LmEntryNode => node.nodeType === "lore"),
-        ];
-      }
-      const linked = collectLinkedCastForLorebooks(lorebooks, lorebookIds, scanEntries);
+      const fetched = await fetchLorebookManagerGraph({
+        lorebookIds: missingBookIds,
+      });
+      const existingCharIds = new Set(
+        fetched.nodes.filter((node) => node.nodeType === "character").map((node) => node.id),
+      );
+      const existingPersonaIds = new Set(
+        fetched.nodes.filter((node) => node.nodeType === "persona").map((node) => node.id),
+      );
+      const scanEntries: readonly LmEntryNode[] =
+        missingBookIds.length > 0
+          ? [...loadedEntries, ...fetched.nodes.filter((node): node is LmEntryNode => node.nodeType === "lore")]
+          : loadedEntries;
+      const rawLinked = collectLinkedCastForLorebooks(lorebooks, lorebookIds, scanEntries);
+      const validCharIds = rawLinked.characterIds.filter((id) => existingCharIds.has(id));
+      const validPersonaIds = rawLinked.personaIds.filter((id) => existingPersonaIds.has(id));
+      const skippedMissing =
+        rawLinked.characterIds.length - validCharIds.length + (rawLinked.personaIds.length - validPersonaIds.length);
       const latest = latestCastRef.current;
-      const addedChars = addUniqueIds(latest.characterIds, linked.characterIds).length - latest.characterIds.length;
-      const addedPersonas = addUniqueIds(latest.personaIds, linked.personaIds).length - latest.personaIds.length;
-      setCharacterIds((prev) => addUniqueIds(prev, linked.characterIds));
-      setPersonaIds((prev) => addUniqueIds(prev, linked.personaIds));
+      const addedChars = addUniqueIds(latest.characterIds, validCharIds).length - latest.characterIds.length;
+      const addedPersonas = addUniqueIds(latest.personaIds, validPersonaIds).length - latest.personaIds.length;
+      setCharacterIds((prev) => addUniqueIds(prev, validCharIds));
+      setPersonaIds((prev) => addUniqueIds(prev, validPersonaIds));
       if (addedChars === 0 && addedPersonas === 0) {
-        toast.info("No additional linked Character Cards or Personas found for those lorebooks.");
+        toast.info(
+          skippedMissing > 0
+            ? `No live linked Character Cards or Personas found (skipped ${skippedMissing} missing/deleted ref${skippedMissing === 1 ? "" : "s"}).`
+            : "No additional linked Character Cards or Personas found for those lorebooks.",
+        );
       } else {
-        toast.success(`Added ${addedChars} character card(s) and ${addedPersonas} persona(s) from lorebooks.`);
+        const suffix =
+          skippedMissing > 0 ? ` (skipped ${skippedMissing} missing ref${skippedMissing === 1 ? "" : "s"})` : "";
+        toast.success(`Added ${addedChars} character card(s) and ${addedPersonas} persona(s) from lorebooks.${suffix}`);
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not scan lorebooks for linked cast");

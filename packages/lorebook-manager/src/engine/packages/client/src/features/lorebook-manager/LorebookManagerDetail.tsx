@@ -26,6 +26,7 @@ import type {
   LmRetrievalInput,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { DEFAULT_RECALL_SETTINGS } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import { remapPlacementEntryId } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   createCompendiumApi,
   deleteCompendiumApi,
@@ -36,6 +37,7 @@ import {
   fetchProposals,
   fetchSettings,
   lmQueryKeys,
+  saveSettingsApi,
   setChatCompendiumBindingApi,
   updateCompendiumApi,
   type LmCompendiumSavePayload,
@@ -323,7 +325,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
     void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] });
     void notifyLorebooksChanged();
-    if (operation === "move")
+    if (operation === "move") {
       setSelectedNodeRef((current) =>
         current === oldEntryRef
           ? createdId && managedSet.has(targetLorebookId)
@@ -331,6 +333,24 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             : null
           : current,
       );
+      if (createdId && oldEntryRef.startsWith("lore:")) {
+        const oldId = oldEntryRef.slice(5);
+        void (async () => {
+          try {
+            const currentSettings =
+              queryClient.getQueryData<Awaited<ReturnType<typeof fetchSettings>>>(lmQueryKeys.settings) ??
+              (await fetchSettings());
+            const remapped = remapPlacementEntryId(currentSettings.placement, oldId, createdId);
+            if (!remapped) return;
+            const saved = await saveSettingsApi({ placement: remapped, expectedRevision: currentSettings.revision });
+            queryClient.setQueryData(lmQueryKeys.settings, saved);
+            void queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings });
+          } catch {
+            toast.warning("Moved entry, but its placement group assignment could not be migrated.");
+          }
+        })();
+      }
+    }
   };
 
   const allBooksManaged = Boolean(

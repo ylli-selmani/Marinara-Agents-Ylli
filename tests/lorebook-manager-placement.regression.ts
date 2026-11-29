@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import {
   applyEntryHeading,
+  computeGroupFrames,
+  isPlacementGroupFramed,
+  placementGroupColor,
+  PLACEMENT_GROUP_COLORS,
   normalizePlacementSettings,
   planLorebookPlacement,
+  remapPlacementEntryId,
   resolveEntryPlacementGroup,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
 import {
@@ -88,6 +93,104 @@ assert.equal(applyEntryHeading("Name", guard + "Body\n{{/if}}", "when_missing"),
 assert.equal(applyEntryHeading("Name", guard + "# NAME\n{{/if}}", "when_missing"), guard + "# NAME\n{{/if}}");
 assert.equal(applyEntryHeading("Name", guard + "Name:\n{{/if}}", "always"), guard + "<Name>:\nName:\n{{/if}}");
 assert.equal(applyEntryHeading("A+B", "A+B: body", "when_missing"), "A+B: body");
+
+const grouped = normalizePlacementSettings({
+  groups: [{ id: "Party", label: "Party", color: " #10B981 " }],
+  entryGroups: { " assigned ": " party ", orphan: "removed", empty: "", " ": "Party" },
+});
+assert.deepEqual(grouped.entryGroups, { assigned: "Party" });
+assert.equal(grouped.groups[0]!.color, "#10B981");
+assert.equal(placementGroupColor(grouped.groups[0]!, 0), "#10B981");
+assert.equal(placementGroupColor({ ...grouped.groups[0]!, color: "invalid" }, 2), PLACEMENT_GROUP_COLORS[2]);
+assert.ok(!("color" in normalizePlacementSettings({ groups: [{ id: "invalid", color: "#abc" }] }).groups[0]!));
+assert.ok(
+  !(
+    "entryGroups" in normalizePlacementSettings({ ...grouped, groups: grouped.groups.filter((g) => g.id !== "Party") })
+  ),
+);
+assert.deepEqual(normalizePlacementSettings({ entryGroups: {} }), normalizePlacementSettings(undefined));
+assert.deepEqual(normalizePlacementSettings(grouped), grouped, "normalization is idempotent");
+for (const extra of [
+  { tag: "ability", outletName: "location" },
+  { tag: "", family: "lore" as const },
+  { position: 7, outletName: "native" },
+]) {
+  const assigned = entry("assigned", extra);
+  const before = structuredClone(assigned);
+  assert.equal(resolveEntryPlacementGroup(assigned, grouped).id, "Party");
+  assert.deepEqual(assigned, before, "assignment resolution never edits the Engine entry");
+  assert.equal(planLorebookPlacement([item(assigned)], grouped).items[0]!.group!.id, "Party");
+}
+const plainPlacement = normalizePlacementSettings(undefined);
+assert.equal(
+  planLorebookPlacement([item(entry("assigned", { outletName: "native" }))], grouped, ["native"]).contributions[0]!
+    .position,
+  "before",
+  "an assignment overrides the old entry outlet without changing the entry",
+);
+assert.equal(
+  planLorebookPlacement([item(entry("assigned", { outletName: "native" }))], grouped, ["Party"]).contributions[0]!
+    .outletName,
+  "Party",
+);
+const family = plainPlacement.groups.find((g) => g.id === "ability")!;
+assert.equal(isPlacementGroupFramed(family, plainPlacement), false);
+for (const patch of [
+  { custom: true },
+  { color: "#10b981" },
+  { wrapTag: " abilities " },
+  { slot: "after" as const },
+  { slot: "outlet_only" as const },
+  { id: "outlet:abilities" },
+])
+  assert.equal(isPlacementGroupFramed({ ...family, ...patch }, plainPlacement), true);
+const remappedPlacement = remapPlacementEntryId(
+  normalizePlacementSettings({
+    groups: [{ id: "party", label: "Party", custom: true, masterEntryId: "assigned" }],
+    entryGroups: { assigned: "party" },
+  }),
+  "assigned",
+  "moved-id",
+);
+assert.equal(remappedPlacement?.entryGroups?.["moved-id"], "party");
+assert.equal(remappedPlacement?.entryGroups?.assigned, undefined);
+assert.equal(remappedPlacement?.groups.find((g) => g.id === "party")?.masterEntryId, "moved-id");
+assert.equal(remapPlacementEntryId(plainPlacement, "unassigned", "moved-id"), null);
+assert.equal(isPlacementGroupFramed(family, plainPlacement, 1), true);
+const visible = [entry("assigned"), entry("automatic"), entry("unpositioned")];
+const points = new Map([
+  ["lore:assigned", { x: 100, y: 200 }],
+  ["lore:automatic", { x: 300, y: 400 }],
+]);
+assert.equal(computeGroupFrames(visible, points, plainPlacement, { radiusOf: () => 10 }).length, 0);
+const [frame] = computeGroupFrames(visible, points, grouped, { radiusOf: () => 10 });
+assert.ok(frame);
+assert.equal(frame.x, 62);
+assert.equal(frame.y, 150);
+assert.ok(frame.width >= 140);
+assert.equal(frame.height, 86);
+assert.deepEqual(frame.memberRefs, ["lore:assigned"]);
+assert.equal(frame.explicitCount, 1);
+assert.equal(frame.slotLabel, "Before");
+assert.equal(frame.outletLabel, "{{outlet::Party}}");
+assert.deepEqual(computeGroupFrames([], points, grouped, { radiusOf: () => 10 }), []);
+const assignedFamily = normalizePlacementSettings({ entryGroups: { automatic: "ability" } });
+const [familyFrame] = computeGroupFrames(visible, points, assignedFamily, { radiusOf: () => 10 });
+assert.equal(familyFrame!.memberRefs.length, 2, "one explicit member frames the whole visible family");
+assert.equal(familyFrame!.explicitCount, 1);
+assert.ok(familyFrame!.width >= 276);
+assert.equal(familyFrame!.height, 286);
+const [seatedFrame] = computeGroupFrames([entry("assigned")], new Map([["char:card", { x: 500, y: 600 }]]), grouped, {
+  radiusOf: () => 20,
+  seats: new Map([["lore:assigned", "char:card"]]),
+});
+assert.equal(seatedFrame!.x, 452);
+assert.equal(seatedFrame!.y, 540);
+assert.deepEqual(seatedFrame!.memberRefs, ["char:card"], "frame drag pins the seat owner, not the attached stub");
+assert.deepEqual(
+  computeGroupFrames(visible, new Map([["lore:assigned", { x: NaN, y: 0 }]]), grouped, { radiusOf: () => 10 }),
+  [],
+);
 
 const basic = entry("basic", { name: "Powerset Basic", constant: true, group: "Powerset" });
 const full = entry("full", { name: "Powerset Full", group: " powerset " });

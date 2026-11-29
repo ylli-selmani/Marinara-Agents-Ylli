@@ -56,8 +56,16 @@ import {
   type LmGraphNode,
   type LmGraphPayload,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { useQuery } from "@tanstack/react-query";
-import { fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  computeGroupFrames,
+  isPlacementGroupFramed,
+  normalizePlacementSettings,
+  PLACEMENT_GROUP_COLORS,
+  resolveEntryPlacementGroup,
+} from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
+import { fetchSettings, saveSettingsApi, fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
 import { useFillHeight } from "./useFillHeight";
 import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
 import { GraphInspector } from "./GraphInspector";
@@ -369,6 +377,7 @@ type GraphNodeViewProps = {
   near: boolean;
   lit: boolean;
   selected: boolean;
+  bulkSelected: boolean;
   pinned: boolean;
   seated: boolean;
   simRole?: "direct" | "1hop" | "suppressed" | "seed";
@@ -385,6 +394,7 @@ const GraphNodeView = memo(function GraphNodeView({
   near,
   lit,
   selected,
+  bulkSelected,
   pinned,
   seated,
   simRole,
@@ -454,6 +464,17 @@ const GraphNodeView = memo(function GraphNodeView({
         )
       ) : null}
 
+      {bulkSelected ? (
+        <circle
+          r={radius + 8}
+          fill="none"
+          stroke="var(--primary)"
+          strokeWidth={2.5}
+          strokeDasharray="4 2"
+          vectorEffect="non-scaling-stroke"
+          data-lm-graph-bulk-selected
+        />
+      ) : null}
       {simRole ? (
         <circle
           r={radius + 6}
@@ -731,6 +752,37 @@ export function LorebookGraph({
   }, [mark, unlinkedRefs, untidiedQuery.data]);
   const [layoutSpread, setLayoutSpread] = useState(1);
   const [pinnedPositions, setPinnedPositions] = useState<Record<string, GraphPoint>>({});
+  const queryClient = useQueryClient();
+  const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
+  const placement = useMemo(
+    () => normalizePlacementSettings(settingsQuery.data?.placement),
+    [settingsQuery.data?.placement],
+  );
+  const [showGroupFrames, setShowGroupFrames] = useState(true);
+  const [selectMode, setSelectMode] = useState(false);
+  const [bulkSelectedRefs, setBulkSelectedRefs] = useState<Set<string>>(() => new Set());
+  const [assignGroupId, setAssignGroupId] = useState("__new__");
+  const [newGroupName, setNewGroupName] = useState("Custom group");
+  const [savingPlacement, setSavingPlacement] = useState(false);
+  const savingPlacementRef = useRef(false);
+  const [marquee, setMarquee] = useState<{ start: GraphPoint; end: GraphPoint } | null>(null);
+  const marqueeDrag = useRef<{ pointerId: number; start: GraphPoint; additive: boolean } | null>(null);
+  const dragFrame = useRef<{
+    pointerId: number;
+    start: GraphPoint;
+    positions: Map<string, GraphPoint>;
+    moved: boolean;
+  } | null>(null);
+  const toggleBulkRef = useCallback(
+    (ref: string) =>
+      setBulkSelectedRefs((previous) => {
+        const next = new Set(previous);
+        if (next.has(ref)) next.delete(ref);
+        else next.add(ref);
+        return next;
+      }),
+    [],
+  );
   const [focusPick, setFocusPick] = useState<string | null>(null);
   const [hoverRef, setHoverRef] = useState<string | null>(null);
   const [view, setView] = useState<GraphView>({ k: 1, x: 0, y: 0 });
@@ -758,6 +810,7 @@ export function LorebookGraph({
     startScreen: GraphPoint;
     startGraph: GraphPoint;
     moved: boolean;
+    bulk: boolean;
   } | null>(null);
 
   const navigateTo = useCallback(
@@ -778,6 +831,7 @@ export function LorebookGraph({
   useEffect(() => {
     const present = new Set(payload.nodes.map((node) => node.ref));
     setNavState((prev) => pruneGraphHistory(prev, present));
+    setBulkSelectedRefs((prev) => new Set([...prev].filter((ref) => present.has(ref))));
   }, [payload.nodes]);
 
   useEffect(() => {
@@ -786,7 +840,7 @@ export function LorebookGraph({
   }, [selectedNodeRef]);
 
   useEffect(() => {
-    if (!readerState && !showLegend && !expanded) return;
+    if (!readerState && !showLegend && !expanded && !bulkSelectedRefs.size && !selectMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || document.querySelector("[data-lm-stub-modal]")) return;
       if (readerState) {
@@ -795,6 +849,12 @@ export function LorebookGraph({
       } else if (showLegend) {
         event.preventDefault();
         setShowLegend(false);
+      } else if (bulkSelectedRefs.size || selectMode) {
+        event.preventDefault();
+        setBulkSelectedRefs(new Set());
+        setSelectMode(false);
+        marqueeDrag.current = null;
+        setMarquee(null);
       } else if (expanded) {
         event.preventDefault();
         setExpanded(false);
@@ -802,7 +862,7 @@ export function LorebookGraph({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [readerState, showLegend, expanded]);
+  }, [readerState, showLegend, expanded, bulkSelectedRefs.size, selectMode]);
 
   useEffect(() => {
     if (!showLegend) return;
@@ -866,6 +926,23 @@ export function LorebookGraph({
   }, [graph, whole, focusRef, focusHops]);
 
   const seats = useMemo(() => seatedStubCards(shown), [shown]);
+  const clusterByRef = useMemo(() => {
+    const assignedCounts = new Map<string, number>();
+    const members = shown.nodes
+      .filter((node): node is LmEntryNode & { degree: number } => node.nodeType === "lore")
+      .map((node) => ({ node, group: resolveEntryPlacementGroup(node, placement) }));
+    for (const { node, group } of members)
+      if (placement.entryGroups?.[node.id] === group.id)
+        assignedCounts.set(group.id, (assignedCounts.get(group.id) ?? 0) + 1);
+    return new Map(
+      members
+        .filter(({ group }) => isPlacementGroupFramed(group, placement, assignedCounts.get(group.id)))
+        .map(({ node, group }) => [node.ref, group.id]),
+    );
+  }, [shown.nodes, placement]);
+  const clusterFingerprint = showGroupFrames
+    ? JSON.stringify([...clusterByRef].sort(([a], [b]) => a.localeCompare(b)))
+    : "";
   const edgeScale = nodeScale(view.k);
 
   const relationFilter = useMemo(() => filterGraphRelations(shown.edges, relation), [shown.edges, relation]);
@@ -893,17 +970,23 @@ export function LorebookGraph({
       .map(([stub, card]) => `${stub}>${card}`)
       .sort()
       .join("|");
-    return `${sortedNodeRefsKey}::${[...edgePairs].sort().join("|")}::${seatKey}`;
-  }, [sortedNodeRefsKey, shown.edges, seats]);
+    return `${sortedNodeRefsKey}::${[...edgePairs].sort().join("|")}::${seatKey}::${clusterFingerprint}`;
+  }, [sortedNodeRefsKey, shown.edges, seats, clusterFingerprint]);
 
   const computedPositions = useMemo(() => {
     if (layoutCacheRef.current?.key === topologyKey) {
       return layoutCacheRef.current.positions;
     }
-    const positions = layoutGraph(shown, 1, LAYOUT_MAX_ITERATIONS, 1).positions;
+    const positions = layoutGraph(
+      shown,
+      1,
+      LAYOUT_MAX_ITERATIONS,
+      1,
+      showGroupFrames ? clusterByRef : undefined,
+    ).positions;
     layoutCacheRef.current = { key: topologyKey, positions };
     return positions;
-  }, [topologyKey, shown]);
+  }, [topologyKey, shown, showGroupFrames, clusterByRef]);
 
   const scaledPositions = useMemo(() => {
     if (layoutSpread === 1 || computedPositions.size <= 1) return computedPositions;
@@ -941,6 +1024,85 @@ export function LorebookGraph({
     return seatStubPositions(shown, merged, edgeScale);
   }, [scaledPositions, pinnedPositions, shown, edgeScale]);
 
+  const groupFrames = useMemo(
+    () =>
+      showGroupFrames
+        ? computeGroupFrames(shown.nodes, effectivePositions, placement, {
+            seats,
+            radiusOf: (node) => drawnRadius(node, false) * edgeScale,
+            labelWidthEstimate: LABEL_LIMIT * 6 * edgeScale,
+          })
+        : [],
+    [showGroupFrames, shown.nodes, effectivePositions, placement, seats, edgeScale],
+  );
+
+  const saveBulkPlacement = async (clear: boolean) => {
+    const settings = settingsQuery.data;
+    if (!settings || savingPlacementRef.current) return;
+    const selectedIds = [...bulkSelectedRefs].filter((ref) => ref.startsWith("lore:")).map((ref) => ref.slice(5));
+    if (!selectedIds.length) return;
+    const nextPlacement = normalizePlacementSettings(settings.placement);
+    let group = nextPlacement.groups.find((candidate) => candidate.id === assignGroupId);
+    if (!clear && assignGroupId === "__new__") {
+      const label = newGroupName.trim() || "Custom group";
+      const stem =
+        label
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/gu, "-")
+          .replace(/^-|-$/gu, "") || "custom-group";
+      let id = stem,
+        suffix = 2;
+      while (nextPlacement.groups.some((candidate) => candidate.id.toLowerCase() === id.toLowerCase()))
+        id = `${stem}-${suffix++}`;
+      group = {
+        id,
+        label,
+        outletName: id,
+        slot: nextPlacement.defaultSlot,
+        wrapTag: "",
+        masterEntryId: null,
+        custom: true,
+        color: PLACEMENT_GROUP_COLORS[nextPlacement.groups.length % PLACEMENT_GROUP_COLORS.length],
+      };
+      nextPlacement.groups.push(group);
+    }
+    if (!clear && !group) {
+      toast.error("Choose an existing group or create a new one.");
+      return;
+    }
+    const entryGroups = { ...nextPlacement.entryGroups };
+    for (const id of selectedIds) {
+      if (clear) delete entryGroups[id];
+      else entryGroups[id] = group!.id;
+    }
+    savingPlacementRef.current = true;
+    setSavingPlacement(true);
+    try {
+      const saved = await saveSettingsApi({
+        placement: normalizePlacementSettings({ ...nextPlacement, entryGroups }),
+        expectedRevision: settings.revision,
+      });
+      queryClient.setQueryData(lmQueryKeys.settings, saved);
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings });
+      setBulkSelectedRefs((previous) => new Set([...previous].filter((ref) => !selectedIds.includes(ref.slice(5)))));
+      toast.success(
+        clear
+          ? `Cleared assignments for ${selectedIds.length} entries`
+          : `Assigned ${selectedIds.length} entries to ${group!.label}`,
+      );
+    } catch (error) {
+      const refreshed = await settingsQuery.refetch();
+      toast.error(
+        error instanceof Error
+          ? `${error.message}. ${refreshed?.isError ? "Could not refresh settings" : "Settings refreshed"}; your selection is kept.`
+          : "Could not save assignments. Try again.",
+      );
+    } finally {
+      savingPlacementRef.current = false;
+      setSavingPlacement(false);
+    }
+  };
+
   const adjacency = useMemo(() => {
     const map = new Map<string, Set<string>>();
     const add = (from: string, to: string) => map.set(from, (map.get(from) ?? new Set()).add(to));
@@ -968,7 +1130,13 @@ export function LorebookGraph({
   }, [wrap]);
 
   const fit = useCallback(() => {
-    const points = [...effectivePositions.values()];
+    const points = [
+      ...effectivePositions.values(),
+      ...groupFrames.flatMap((frame) => [
+        { x: frame.x, y: frame.y },
+        { x: frame.x + frame.width, y: frame.y + frame.height },
+      ]),
+    ];
     if (!points.length) return;
     const xs = points.map((point) => point.x);
     const ys = points.map((point) => point.y);
@@ -981,7 +1149,7 @@ export function LorebookGraph({
       Math.max(MIN_ZOOM, Math.min(size.w / (maxX - minX + 2 * FIT_PADDING), size.h / (maxY - minY + 2 * FIT_PADDING))),
     );
     setView({ k, x: size.w / 2 - ((minX + maxX) / 2) * k, y: size.h / 2 - ((minY + maxY) / 2) * k });
-  }, [effectivePositions, size.w, size.h]);
+  }, [effectivePositions, groupFrames, size.w, size.h]);
 
   const fitRef = useRef(fit);
   fitRef.current = fit;
@@ -1047,7 +1215,10 @@ export function LorebookGraph({
         else nodeRefs.current.delete(ref);
       },
       hover: (ref, from) => setHoverRef((current) => (ref === null && current !== from ? current : ref)),
-      open: (ref) => navigateTo(ref),
+      open: (ref) => {
+        if (selectMode && ref.startsWith("lore:")) toggleBulkRef(ref);
+        else navigateTo(ref);
+      },
       doubleClick: (node) => {
         if (node.nodeType === "lorebook") {
           onToggleCollapseLorebook(node.id);
@@ -1067,6 +1238,9 @@ export function LorebookGraph({
         pointers.current.set(event.pointerId, point);
         if (pointers.current.size > 1) {
           dragNode.current = null;
+          dragFrame.current = null;
+          marqueeDrag.current = null;
+          setMarquee(null);
           lastNodeTapRef.current = null;
           press.current.moved = true;
           svgRef.current?.setPointerCapture(event.pointerId);
@@ -1082,10 +1256,11 @@ export function LorebookGraph({
           startScreen: point,
           startGraph,
           moved: false,
+          bulk: ref.startsWith("lore:") && (selectMode || event.shiftKey),
         };
       },
     }),
-    [navigateTo, onToggleCollapseLorebook, seats],
+    [navigateTo, onToggleCollapseLorebook, seats, selectMode, toggleBulkRef],
   );
 
   const activeNode = selectedNodeRef
@@ -1450,6 +1625,7 @@ export function LorebookGraph({
               near={pointNear?.has(node.ref) ?? false}
               lit={lit}
               selected={selected}
+              bulkSelected={bulkSelectedRefs.has(node.ref)}
               seated={seats.has(node.ref)}
               pinned={!seats.has(node.ref) && node.ref in pinnedPositions}
               simRole={simRole}
@@ -1484,8 +1660,97 @@ export function LorebookGraph({
       markedRefs,
       relationFilter.refs,
       seats,
+      bulkSelectedRefs,
     ],
   );
+
+  const frameLayer = groupFrames.map((frame) => (
+    <g key={frame.group.id} data-lm-graph-frame={frame.group.id}>
+      <rect
+        x={frame.x}
+        y={frame.y}
+        width={frame.width}
+        height={frame.height}
+        rx={12}
+        fill={frame.color}
+        fillOpacity={0.09}
+        stroke={frame.color}
+        strokeOpacity={0.45}
+        strokeWidth={1.5}
+        vectorEffect="non-scaling-stroke"
+        pointerEvents="none"
+      />
+      <g
+        role="button"
+        tabIndex={0}
+        aria-label={`Select group ${frame.group.label}`}
+        style={{ cursor: "grab" }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setHoverRef(null);
+            navigateTo(null);
+            setBulkSelectedRefs(
+              new Set(
+                shown.nodes
+                  .filter(
+                    (node) =>
+                      node.nodeType === "lore" && resolveEntryPlacementGroup(node, placement).id === frame.group.id,
+                  )
+                  .map((node) => node.ref),
+              ),
+            );
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0 && event.pointerType === "mouse") return;
+          event.stopPropagation();
+          const start = screenPoint(event);
+          pointers.current.set(event.pointerId, start);
+          svgRef.current?.setPointerCapture(event.pointerId);
+          if (pointers.current.size > 1) {
+            dragFrame.current = null;
+            dragNode.current = null;
+            marqueeDrag.current = null;
+            setMarquee(null);
+            press.current.moved = true;
+            return;
+          }
+          setHoverRef(null);
+          navigateTo(null);
+          const positions = new Map<string, GraphPoint>();
+          for (const ref of frame.memberRefs) {
+            const point = effectivePositions.get(ref);
+            if (point) positions.set(ref, point);
+          }
+          dragFrame.current = { pointerId: event.pointerId, start, positions, moved: false };
+        }}
+      >
+        <rect
+          x={frame.x + 1}
+          y={frame.y + 1}
+          width={frame.width - 2}
+          height={34}
+          rx={11}
+          fill="var(--lm-graph-surface)"
+          fillOpacity={0.94}
+        />
+        <text
+          x={frame.x + 12}
+          y={frame.y + 14}
+          fill="var(--foreground)"
+          fontSize={12}
+          fontWeight={650}
+          pointerEvents="none"
+        >
+          {frame.group.label}
+        </text>
+        <text x={frame.x + 12} y={frame.y + 28} fill="var(--muted-foreground)" fontSize={10} pointerEvents="none">
+          {[frame.outletLabel, frame.slotLabel, String(frame.memberCount)].filter(Boolean).join(" · ")}
+        </text>
+      </g>
+    </g>
+  ));
 
   const labelScale = 1 / nodeScreenScale(view.k);
   useLayoutEffect(() => {
@@ -1796,12 +2061,42 @@ export function LorebookGraph({
                 pointers.current.set(event.pointerId, point);
                 if (pointers.current.size === 1) {
                   press.current = { start: point, moved: false };
+                  if (selectMode) {
+                    marqueeDrag.current = { pointerId: event.pointerId, start: point, additive: event.shiftKey };
+                  }
                 } else {
                   dragNode.current = null;
+                  dragFrame.current = null;
+                  marqueeDrag.current = null;
+                  setMarquee(null);
                   press.current.moved = true;
                 }
               }}
               onPointerMove={(event) => {
+                if (dragFrame.current?.pointerId === event.pointerId) {
+                  const drag = dragFrame.current;
+                  const next = screenPoint(event);
+                  pointers.current.set(event.pointerId, next);
+                  const dx = next.x - drag.start.x,
+                    dy = next.y - drag.start.y;
+                  if (Math.hypot(dx, dy) > TAP_SLOP) drag.moved = true;
+                  if (drag.moved)
+                    setPinnedPositions((previous) => {
+                      const pinned = { ...previous };
+                      for (const [ref, point] of drag.positions)
+                        pinned[ref] = { x: point.x + dx / view.k, y: point.y + dy / view.k };
+                      return pinned;
+                    });
+                  return;
+                }
+                if (marqueeDrag.current?.pointerId === event.pointerId) {
+                  const drag = marqueeDrag.current;
+                  const end = screenPoint(event);
+                  pointers.current.set(event.pointerId, end);
+                  if (Math.hypot(end.x - drag.start.x, end.y - drag.start.y) > TAP_SLOP) press.current.moved = true;
+                  if (press.current.moved) setMarquee({ start: drag.start, end });
+                  return;
+                }
                 if (dragNode.current && event.pointerType === "mouse" && event.buttons === 0) {
                   // Released outside the SVG before capture started: the press is over.
                   pointers.current.delete(dragNode.current.pointerId);
@@ -1851,11 +2146,52 @@ export function LorebookGraph({
                 pointers.current.set(event.pointerId, next);
               }}
               onPointerUp={(event) => {
+                if (dragFrame.current?.pointerId === event.pointerId) {
+                  const finished = dragFrame.current;
+                  dragFrame.current = null;
+                  pointers.current.delete(event.pointerId);
+                  if (!finished.moved) setHoverRef(null);
+                  return;
+                }
+                if (marqueeDrag.current?.pointerId === event.pointerId) {
+                  const drag = marqueeDrag.current;
+                  const end = screenPoint(event);
+                  marqueeDrag.current = null;
+                  pointers.current.delete(event.pointerId);
+                  setMarquee(null);
+                  if (press.current.moved) {
+                    const refs = shown.nodes
+                      .filter((node) => {
+                        if (node.nodeType !== "lore") return false;
+                        const point = effectivePositions.get(node.ref);
+                        if (!point) return false;
+                        const x = point.x * view.k + view.x,
+                          y = point.y * view.k + view.y;
+                        return (
+                          x >= Math.min(drag.start.x, end.x) &&
+                          x <= Math.max(drag.start.x, end.x) &&
+                          y >= Math.min(drag.start.y, end.y) &&
+                          y <= Math.max(drag.start.y, end.y)
+                        );
+                      })
+                      .map((node) => node.ref);
+                    setBulkSelectedRefs((previous) => new Set([...(drag.additive ? previous : []), ...refs]));
+                  } else {
+                    const hit = nodeAt(event);
+                    if (hit?.startsWith("lore:")) toggleBulkRef(hit);
+                  }
+                  return;
+                }
                 if (dragNode.current && dragNode.current.pointerId === event.pointerId) {
                   const finished = dragNode.current;
                   dragNode.current = null;
                   pointers.current.delete(event.pointerId);
                   if (!finished.moved) {
+                    if (finished.bulk) {
+                      lastNodeTapRef.current = null;
+                      toggleBulkRef(finished.pickRef);
+                      return;
+                    }
                     const now = Date.now();
                     const prevTap = lastNodeTapRef.current;
                     if (prevTap && prevTap.ref === finished.pickRef && now - prevTap.time < 350) {
@@ -1877,13 +2213,19 @@ export function LorebookGraph({
                   const target = event.target as Element | null;
                   if (!target?.closest("[data-lm-graph-node]")) {
                     const hit = nodeAt(event);
-                    if (hit) navigateTo(hit);
+                    if (hit?.startsWith("lore:") && event.shiftKey) toggleBulkRef(hit);
+                    else if (hit) navigateTo(hit);
                     else navigateTo(null);
                   }
                 }
               }}
               onPointerCancel={(event) => {
                 if (dragNode.current?.pointerId === event.pointerId) dragNode.current = null;
+                if (dragFrame.current?.pointerId === event.pointerId) dragFrame.current = null;
+                if (marqueeDrag.current?.pointerId === event.pointerId) {
+                  marqueeDrag.current = null;
+                  setMarquee(null);
+                }
                 pointers.current.delete(event.pointerId);
               }}
             >
@@ -2013,10 +2355,88 @@ export function LorebookGraph({
                 </marker>
               </defs>
               <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+                <g data-lm-graph-frames>{frameLayer}</g>
                 <g>{edgeLayer}</g>
                 <g>{nodeLayer}</g>
               </g>
+              {marquee ? (
+                <rect
+                  x={Math.min(marquee.start.x, marquee.end.x)}
+                  y={Math.min(marquee.start.y, marquee.end.y)}
+                  width={Math.abs(marquee.end.x - marquee.start.x)}
+                  height={Math.abs(marquee.end.y - marquee.start.y)}
+                  fill="var(--primary)"
+                  fillOpacity={0.12}
+                  stroke="var(--primary)"
+                  strokeDasharray="4 2"
+                  pointerEvents="none"
+                  data-lm-graph-marquee
+                />
+              ) : null}
             </svg>
+
+            {bulkSelectedRefs.size > 0 ? (
+              <div
+                data-lm-graph-bulk-bar
+                className="absolute bottom-3 left-1/2 z-10 flex max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] p-2 text-xs shadow-lg"
+                role="region"
+                aria-label="Bulk placement assignment"
+              >
+                <span className="whitespace-nowrap rounded-full bg-[var(--primary)]/15 px-2 py-1" role="status">
+                  {bulkSelectedRefs.size} selected
+                </span>
+                <LmSelect
+                  label="Assign selected entries to group"
+                  value={assignGroupId}
+                  disabled={savingPlacement}
+                  className="mari-chrome-field max-w-48 text-xs"
+                  options={[
+                    ...placement.groups.map((group) => ({ value: group.id, label: group.label })),
+                    { value: "__new__", label: "+ New custom group…" },
+                  ]}
+                  onChange={setAssignGroupId}
+                />
+                {assignGroupId === "__new__" ? (
+                  <input
+                    aria-label="New custom group name"
+                    className="mari-chrome-field w-36 text-xs"
+                    value={newGroupName}
+                    disabled={savingPlacement}
+                    onChange={(event) => setNewGroupName(event.target.value)}
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  disabled={savingPlacement || !settingsQuery.data}
+                  onClick={() => void saveBulkPlacement(false)}
+                >
+                  Assign
+                </button>
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  disabled={
+                    savingPlacement ||
+                    !settingsQuery.data ||
+                    ![...bulkSelectedRefs].some((ref) => placement.entryGroups?.[ref.slice(5)])
+                  }
+                  onClick={() => void saveBulkPlacement(true)}
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  onClick={() => {
+                    setBulkSelectedRefs(new Set());
+                    setSelectMode(false);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
 
             {floating ? inspectorCard : null}
           </div>
@@ -2052,6 +2472,22 @@ export function LorebookGraph({
 
           <span aria-hidden="true" data-lm-graph-divider />
 
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small"
+            aria-pressed={showGroupFrames}
+            onClick={() => setShowGroupFrames((value) => !value)}
+          >
+            Groups
+          </button>
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small"
+            aria-pressed={selectMode}
+            onClick={() => setSelectMode((value) => !value)}
+          >
+            Select
+          </button>
           <button
             type="button"
             className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"

@@ -472,13 +472,37 @@ async function main() {
     );
     assert.ok(routed.entries.every((e) => e.groupTag === "lore"));
     await saveSettings(documents, {
-      placement: normalizePlacementSettings({ headingMode: "always", groups: [{ id: "lore", slot: "before" }] }),
+      placement: normalizePlacementSettings({
+        headingMode: "always",
+        groups: [
+          { id: "lore", slot: "before" },
+          { id: "selected", slot: "after" },
+        ],
+      }),
     });
     const headed = await provideLiveLore(previewRequest);
     assert.ok(
       headed.entries.every((e) => e.position === "before" && e.content?.startsWith(`<${e.name}>:`)),
       "placement settings invalidate turn reuse",
     );
+    const beforeAssignment = structuredClone(books);
+    await saveSettings(documents, {
+      placement: normalizePlacementSettings({
+        headingMode: "always",
+        groups: [
+          { id: "lore", slot: "before" },
+          { id: "selected", slot: "after" },
+        ],
+        entryGroups: { oath: "selected" },
+      }),
+    });
+    const assigned = await provideLiveLore(previewRequest);
+    assert.equal(
+      assigned.entries.find((entry) => entry.entryId === "oath")!.position,
+      "after",
+      "entry assignments invalidate turn reuse",
+    );
+    assert.deepEqual(books, beforeAssignment, "live placement assignments do not write Engine lorebooks");
     const oath = books[0]!.entries.find((e) => e.id === "oath")! as Record<string, unknown>;
     Object.assign(oath, { position: 2, depth: 9, role: "user", order: 7, group: "oath", groupWeight: 101 });
     const edited = await provideLiveLore(previewRequest);

@@ -294,11 +294,13 @@ export type LmPlacementGroupConfig = {
   outletName: string;
   masterEntryId: string | null;
   custom?: boolean;
+  color?: string;
 };
 export type LmPlacementSettings = {
   headingMode: LmEntryHeadingMode;
   defaultSlot: "before" | "after";
   groups: LmPlacementGroupConfig[];
+  entryGroups?: Record<string, string>;
 };
 
 /** Package-owned mirror of the Engine 1.840 contribution contract. */

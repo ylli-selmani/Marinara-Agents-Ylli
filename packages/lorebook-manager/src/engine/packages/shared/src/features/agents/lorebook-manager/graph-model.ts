@@ -625,6 +625,7 @@ export function layoutGraph(
   seed = 1,
   iterations = LAYOUT_MAX_ITERATIONS,
   spread = 1,
+  clusterByRef?: ReadonlyMap<string, string>,
 ): LayoutResult {
   const seats = seatedStubCards(graph);
   if (seats.size)
@@ -650,6 +651,15 @@ export function layoutGraph(
   const count = refs.length;
   const random = seededRandom(seed);
   const index = new Map(refs.map((ref, position) => [ref, position]));
+  const clusterIndices = new Map<string, Set<number>>();
+  for (const [ref, cluster] of clusterByRef ?? []) {
+    const i = index.get(seats.get(ref) ?? ref);
+    if (i === undefined) continue;
+    const members = clusterIndices.get(cluster) ?? new Set<number>();
+    members.add(i);
+    clusterIndices.set(cluster, members);
+  }
+  const clusters = [...clusterIndices.values()].filter((members) => members.size > 1);
   const xs = new Float64Array(count);
   const ys = new Float64Array(count);
   const radius = LAYOUT_SIZE * 0.35;
@@ -701,6 +711,20 @@ export function layoutGraph(
       dy[b]! += (vy / distance) * pull;
     }
     const temperature = ((LAYOUT_SIZE * Math.max(1, safeSpread)) / 10) * (1 - step / steps);
+    for (const members of clusters) {
+      let cx = 0,
+        cy = 0;
+      for (const i of members) {
+        cx += xs[i]!;
+        cy += ys[i]!;
+      }
+      cx /= members.size;
+      cy /= members.size;
+      for (const i of members) {
+        dx[i]! += (cx - xs[i]!) * 0.35 * gravity;
+        dy[i]! += (cy - ys[i]!) * 0.35 * gravity;
+      }
+    }
     for (let i = 0; i < count; i += 1) {
       dx[i]! += (LAYOUT_SIZE / 2 - xs[i]!) * gravity;
       dy[i]! += (LAYOUT_SIZE / 2 - ys[i]!) * gravity;

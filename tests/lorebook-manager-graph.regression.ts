@@ -11,6 +11,10 @@ import {
 import { CRAWLER_RELATION_DEFS } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
 import { buildUnifiedMentionGroups } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/inspector-mentions.js";
 import assert from "node:assert/strict";
+import { ENTITY_FAMILIES } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+import * as graphHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/graph-model.js";
+import * as placementHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
+import { defaultSettings } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import type { useEntryMutations } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/useEntryMutations.js";
@@ -1130,6 +1134,88 @@ assert.ok(
 const layoutA = layoutGraph(b1NoMentions, 1, 50, 1);
 const layoutB = layoutGraph(b1NoMentions, 1, 50, 1);
 assert.deepEqual([...layoutA.positions.entries()], [...layoutB.positions.entries()]);
+
+{
+  const clusterNodes = Array.from({ length: 12 }, (_, i) => ({
+    ...nodes[0]!,
+    id: `cluster-${i}`,
+    ref: `lore:cluster-${i}`,
+    degree: 0,
+  }));
+  const graph = { nodes: clusterNodes, edges: [] };
+  const clusters = new Map(clusterNodes.map((node, i) => [node.ref, `group-${i % 3}`]));
+  const plain = layoutGraph(graph).positions;
+  const clustered = layoutGraph(graph, 1, undefined, 1, clusters).positions;
+  const meanDistance = (positions: typeof plain) => {
+    let total = 0,
+      count = 0;
+    for (let i = 0; i < clusterNodes.length; i++)
+      for (let j = i + 1; j < clusterNodes.length; j++) {
+        const a = clusterNodes[i]!.ref,
+          b = clusterNodes[j]!.ref;
+        if (clusters.get(a) !== clusters.get(b)) continue;
+        total += Math.hypot(positions.get(a)!.x - positions.get(b)!.x, positions.get(a)!.y - positions.get(b)!.y);
+        count++;
+      }
+    return total / count;
+  };
+  assert.ok(meanDistance(clustered) < meanDistance(plain), "cluster gravity reduces average intra-group distance");
+  assert.equal(new Set([...clustered.values()].map(({ x, y }) => `${x},${y}`)).size, clusterNodes.length);
+  for (const point of clustered.values()) assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y));
+  assert.deepEqual(
+    layoutGraph(
+      graph,
+      1,
+      undefined,
+      1,
+      new Map([
+        ["missing", "group"],
+        [clusterNodes[0]!.ref, "group"],
+      ]),
+    ).positions,
+    plain,
+    "missing refs and singleton clusters have no effect",
+  );
+  const card = { ...nodes[2]!, degree: 0 };
+  const stub = {
+    ...(nodes[0] as LmEntryNode),
+    id: "seated",
+    ref: "lore:seated",
+    relationships: { [card.ref]: "represents" },
+    degree: 0,
+  };
+  const seated = {
+    nodes: [...clusterNodes, card, stub],
+    edges: [{ sourceRef: stub.ref, targetRef: card.ref, kind: "explicit" as const, relation: "represents" }],
+  };
+  const byStub = new Map([
+    [stub.ref, "group"],
+    [clusterNodes[0]!.ref, "group"],
+  ]);
+  const byCard = new Map([
+    [card.ref, "group"],
+    [clusterNodes[0]!.ref, "group"],
+  ]);
+  assert.deepEqual(
+    layoutGraph(seated, 1, undefined, 1, byStub).positions,
+    layoutGraph(seated, 1, undefined, 1, byCard).positions,
+    "cluster memberships follow seated stubs to their card",
+  );
+  assert.deepEqual(
+    layoutGraph(
+      seated,
+      1,
+      undefined,
+      1,
+      new Map([
+        [stub.ref, "group"],
+        [card.ref, "group"],
+      ]),
+    ).positions,
+    layoutGraph(seated).positions,
+    "two refs sharing one seat are a singleton cluster",
+  );
+}
 
 const layoutWide = layoutGraph(b1NoMentions, 1, 50, 2.2);
 const dist = (p: Map<string, { x: number; y: number }>, a: string, b: string) =>
@@ -2498,7 +2584,300 @@ async function runMutationChecks() {
   assert.ok(errors.includes("Saved, but Marinara Engine couldn't refresh its lorebook list."));
 }
 
-Promise.all([runStoreChecks(), runMutationChecks(), needsInspectorCases(), linkCreationCases(), transferCases()])
+async function groupingGestureCases() {
+  type Element = { type: unknown; props: Record<string, any>; children: Element[] };
+  const hooks: any[] = [];
+  let hookIndex = 0;
+  let effects: Array<() => unknown> = [];
+  const listeners = new Map<string, (event: any) => void>();
+  const svg = {
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const react = {
+    memo: (component: unknown) => component,
+    useState: (initial: any) => {
+      const index = hookIndex++;
+      if (!(index in hooks)) hooks[index] = typeof initial === "function" ? initial() : initial;
+      return [
+        hooks[index],
+        (next: any) => {
+          hooks[index] = typeof next === "function" ? next(hooks[index]) : next;
+        },
+      ];
+    },
+    useRef: (current: unknown) => {
+      const index = hookIndex++;
+      return (hooks[index] ??= { current });
+    },
+    useMemo: (compute: () => unknown) => compute(),
+    useCallback: (callback: unknown) => callback,
+    useEffect: (effect: () => unknown) => effects.push(effect),
+    useLayoutEffect() {},
+  };
+  const createElement = (type: unknown, props: Record<string, any> | null, ...children: Element[]): Element => {
+    if (type === "svg" && props?.ref) props.ref.current = svg;
+    return { type, props: props ?? {}, children: children.flat(Infinity) as Element[] };
+  };
+  let settings = defaultSettings();
+  const requests: Array<{ placement: typeof settings.placement; expectedRevision: number }> = [];
+  const cached: unknown[] = [],
+    invalidations: unknown[] = [],
+    messages: string[] = [],
+    inspected: unknown[] = [];
+  let conflict = false,
+    refetches = 0;
+  const dependencies: Record<string, unknown> = {
+    react,
+    "react-dom": {},
+    "lucide-react": {},
+    sonner: {
+      toast: {
+        success: (message: string) => messages.push(message),
+        error: (message: string) => messages.push(message),
+      },
+    },
+    "@tanstack/react-query": {
+      useQuery: ({ queryKey }: { queryKey: string }) =>
+        queryKey === "settings"
+          ? {
+              data: settings,
+              refetch: async () => {
+                refetches++;
+              },
+            }
+          : { refetch() {} },
+      useQueryClient: () => ({
+        setQueryData: (_key: unknown, value: typeof settings) => {
+          settings = value;
+          cached.push(value);
+        },
+        invalidateQueries: (query: unknown) => invalidations.push(query),
+      }),
+    },
+    "./api": {
+      lmQueryKeys: { settings: "settings", crawlerUntidied: () => "untidied" },
+      saveSettingsApi: async (input: (typeof requests)[number]) => {
+        requests.push(input);
+        if (conflict) throw new Error("Settings were changed elsewhere; reload them and try again");
+        return { ...settings, placement: input.placement, revision: settings.revision + 1 };
+      },
+    },
+    "./useFillHeight": { useFillHeight: () => ({ current: null }) },
+    "./graph-navigation": { pushGraphHistory, pruneGraphHistory },
+    "../../../../shared/src/features/agents/lorebook-manager/graph-model.js": graphHelpers,
+    "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
+    "../../../../shared/src/features/agents/lorebook-manager/schema.js": { ENTITY_FAMILIES: ENTITY_FAMILIES },
+  };
+  const module = { exports: {} as { LorebookGraph: (props: any) => Element } };
+  const { code } = transformSync(
+    readFileSync(
+      "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/LorebookGraph.tsx",
+      "utf8",
+    ),
+    { loader: "tsx", format: "cjs", jsxFactory: "createElement" },
+  );
+  new Function("require", "module", "exports", "createElement", "window", "document", code)(
+    (name: string) => dependencies[name] ?? {},
+    module,
+    module.exports,
+    createElement,
+    {
+      addEventListener: (name: string, callback: (event: any) => void) => listeners.set(name, callback),
+      removeEventListener() {},
+    },
+    { querySelector: () => null },
+  );
+  const entries = [0, 1].map((i) => ({
+    ...(nodes[0] as LmEntryNode),
+    id: `bulk-${i}`,
+    ref: `lore:bulk-${i}`,
+    tag: "lore",
+    family: "lore" as const,
+    relationships: {},
+  }));
+  const card = nodes[2]!;
+  entries[0]!.relationships = { [card.ref]: "represents" };
+  const payload: LmGraphPayload = {
+    lorebooks: [],
+    nodes: [...entries, card],
+    explicitEdges: [],
+    mentionEdges: [],
+    danglingRelationshipCount: 0,
+  };
+  const original = structuredClone(payload);
+  const render = () => {
+    hookIndex = 0;
+    effects = [];
+    const tree = module.exports.LorebookGraph({
+      payload,
+      selectedLorebookIds: new Set(),
+      collapsedLorebookIds: new Set(),
+      search: "",
+      selectedNodeRef: null,
+      onSelectNodeRef: (ref: unknown) => inspected.push(ref),
+      savingRefs: new Set(),
+    });
+    effects.forEach((effect) => effect());
+    return tree;
+  };
+  const all = (element: Element): Element[] => [
+    element,
+    ...element.children.flatMap((child) => (child && typeof child === "object" && "props" in child ? all(child) : [])),
+  ];
+  let tree = render();
+  const find = (predicate: (element: Element) => boolean) => {
+    const element = all(tree).find(predicate);
+    assert.ok(element);
+    return element;
+  };
+  const button = (text: string) =>
+    find((element) => element.type === "button" && element.children.includes(text as unknown as Element));
+  const canvas = () => find((element) => element.type === "svg");
+  const node = (ref: string) => find((element) => element.props.node?.ref === ref && element.props.actions);
+  const event = (x = 0, y = 0, shiftKey = false, pointerId = 1) => ({
+    clientX: x,
+    clientY: y,
+    shiftKey,
+    pointerId,
+    pointerType: "mouse",
+    button: 0,
+    buttons: 1,
+    currentTarget: svg,
+    stopPropagation() {},
+    preventDefault() {},
+    target: { closest: () => null },
+  });
+  const tap = (ref: string, shift = true) => {
+    node(ref).props.actions.pointerDownNode(ref, event(10, 10, shift));
+    canvas().props.onPointerUp(event(10, 10, shift));
+    tree = render();
+  };
+  tap(entries[0]!.ref);
+  assert.ok(all(tree).some((element) => "data-lm-graph-bulk-bar" in element.props));
+  assert.equal(inspected.length, 0, "Shift+click selects instead of inspecting");
+  tap(entries[0]!.ref);
+  assert.ok(!all(tree).some((element) => "data-lm-graph-bulk-bar" in element.props));
+  button("Select").props.onClick();
+  tree = render();
+  tap(entries[1]!.ref, false);
+  assert.equal(node(entries[1]!.ref).props.bulkSelected, true);
+  listeners.get("keydown")!({ key: "Escape", preventDefault() {} });
+  tree = render();
+  assert.equal(button("Select").props["aria-pressed"], false);
+  assert.equal(node(entries[1]!.ref).props.bulkSelected, false);
+  button("Select").props.onClick();
+  tree = render();
+  canvas().props.onPointerDown(event(-10000, -10000));
+  canvas().props.onPointerMove(event(10000, 10000));
+  tree = render();
+  assert.ok(all(tree).some((element) => "data-lm-graph-marquee" in element.props));
+  canvas().props.onPointerUp(event(10000, 10000));
+  tree = render();
+  assert.ok(entries.every((entry) => node(entry.ref).props.bulkSelected));
+  assert.equal(node(card.ref).props.bulkSelected, false, "marquee only selects lore entries");
+  // A second pointer turns a marquee into a pinch and leaves the selection intact.
+  canvas().props.onPointerDown(event(-10000, -10000));
+  canvas().props.onPointerDown(event(100, 100, false, 2));
+  canvas().props.onPointerMove(event(200, 200, false, 2));
+  canvas().props.onPointerUp(event(200, 200, false, 2));
+  canvas().props.onPointerUp(event(-10000, -10000));
+  tree = render();
+  assert.ok(entries.every((entry) => node(entry.ref).props.bulkSelected));
+  conflict = true;
+  button("Assign").props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = render();
+  assert.equal(refetches, 1);
+  assert.ok(messages.at(-1)!.includes("selection is kept"));
+  assert.ok(node(entries[0]!.ref).props.bulkSelected);
+  assert.equal(cached.length, 0, "failed writes never replace the settings cache");
+  conflict = false;
+  button("Assign").props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = render();
+  assert.equal(requests.at(-1)!.expectedRevision, 0);
+  assert.deepEqual(settings.placement.entryGroups, { "bulk-0": "custom-group", "bulk-1": "custom-group" });
+  assert.equal(cached.length, 1);
+  assert.equal(invalidations.length, 1);
+  assert.equal(messages.at(-1), "Assigned 2 entries to Custom group");
+  assert.equal(node(entries[0]!.ref).props.bulkSelected, false);
+  const groupHeader = () => find((element) => element.props["aria-label"] === "Select group Custom group");
+  groupHeader().props.onPointerDown(event(10, 10));
+  canvas().props.onPointerMove(event(50, 60));
+  tree = render();
+  canvas().props.onPointerUp(event(50, 60));
+  assert.equal(node(card.ref).props.pinned, true, "frame dragging pins the stub's card");
+  assert.equal(node(entries[1]!.ref).props.pinned, true);
+  assert.equal(node(entries[0]!.ref).props.pinned, false, "the seated stub is not independently pinned");
+  const beforeSelectDrag = node(entries[1]!.ref).props.bulkSelected;
+  node(entries[1]!.ref).props.actions.pointerDownNode(entries[1]!.ref, event(0, 0));
+  canvas().props.onPointerMove(event(30, 30));
+  canvas().props.onPointerUp(event(30, 30));
+  tree = render();
+  assert.equal(
+    node(entries[1]!.ref).props.bulkSelected,
+    beforeSelectDrag,
+    "dragging in Select mode never toggles selection",
+  );
+  tap(entries[0]!.ref);
+  assert.equal(button("Clear").props.disabled, false);
+  button("Clear").props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = render();
+  assert.deepEqual(settings.placement.entryGroups, { "bulk-1": "custom-group" });
+  tap(entries[0]!.ref);
+  const beforeDoubleSave = requests.length;
+  button("Assign").props.onClick();
+  button("Assign").props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = render();
+  assert.equal(requests.length, beforeDoubleSave + 1, "rapid clicks cannot save twice");
+  assert.equal(
+    settings.placement.entryGroups!["bulk-0"],
+    "custom-group-2",
+    "new groups receive unique IDs and outlets",
+  );
+  assert.equal(settings.placement.groups.find((group) => group.id === "custom-group-2")!.outletName, "custom-group-2");
+  tap(entries[0]!.ref);
+  find((element) => element.props.label === "Assign selected entries to group").props.onChange("custom-group");
+  tree = render();
+  button("Assign").props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = render();
+  assert.equal(settings.placement.entryGroups!["bulk-0"], "custom-group");
+  tap(entries[1]!.ref);
+  button("Cancel").props.onClick();
+  tree = render();
+  assert.equal(button("Select").props["aria-pressed"], false);
+  assert.ok(entries.every((entry) => !node(entry.ref).props.bulkSelected));
+  button("Select").props.onClick();
+  tree = render();
+  canvas().props.onPointerDown(event(-10000, -10000));
+  canvas().props.onPointerMove(event(10000, 10000));
+  canvas().props.onPointerCancel(event(10000, 10000));
+  tree = render();
+  assert.ok(!all(tree).some((element) => "data-lm-graph-marquee" in element.props));
+  assert.ok(
+    entries.every((entry) => !node(entry.ref).props.bulkSelected),
+    "pointer cancellation never commits a marquee",
+  );
+  button("Groups").props.onClick();
+  tree = render();
+  assert.ok(!all(tree).some((element) => "data-lm-graph-frame" in element.props));
+  assert.deepEqual(payload, original, "all grouping and drag actions leave Engine entries intact");
+}
+
+Promise.all([
+  runStoreChecks(),
+  runMutationChecks(),
+  needsInspectorCases(),
+  linkCreationCases(),
+  transferCases(),
+  groupingGestureCases(),
+])
   .then(() => {
     console.log("lorebook-manager-graph.regression: all assertions passed");
   })

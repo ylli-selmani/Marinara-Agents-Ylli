@@ -444,6 +444,7 @@ async function storeAndLivePath() {
     const placementDraft = placementHelpers.normalizePlacementSettings({
       headingMode: "always",
       defaultSlot: "after",
+      entryGroups: { " unseelie ": "ABILITY", missing: "deleted-group" },
       groups: [
         {
           id: "ability",
@@ -451,6 +452,7 @@ async function storeAndLivePath() {
           outletName: "memory_fragments",
           wrapTag: "powers",
           masterEntryId: "unseelie",
+          color: "#8b5cf6",
         },
       ],
     });
@@ -461,6 +463,8 @@ async function storeAndLivePath() {
     });
     assert.deepEqual(placed.placement, placementDraft);
     assert.deepEqual((await getSettings(documents)).placement, placementDraft);
+    assert.deepEqual(placed.placement.entryGroups, { unseelie: "ability" });
+    assert.equal(placed.placement.groups[0]!.color, "#8b5cf6");
     await saveSettings(documents, { recall: { tokenBudget: 1234 } });
     assert.deepEqual((await getSettings(documents)).placement, placementDraft, "unrelated saves retain placement");
     const reset = await resetSettings(documents);
@@ -690,6 +694,30 @@ async function settingsNavigationCases() {
   tree = board(boardProps());
   click(find(tree, "aria-label", "Move Memories down"));
   assert.equal(boardValue.groups.at(-1)?.id, "memories");
+
+  tree = board(boardProps());
+  click(find(tree, "aria-label", "Memories color #10b981"));
+  assert.equal(boardValue.groups.find((group) => group.id === "memories")?.color, "#10b981");
+  tree = board(boardProps());
+  (find(tree, "aria-label", "Search entries for Memories").props.onChange as (event: unknown) => void)({
+    target: { value: "missing" },
+  });
+  tree = board(boardProps());
+  assert.equal((find(tree, "label", "Assign entry to Memories").props.options as unknown[]).length, 1);
+  (find(tree, "aria-label", "Search entries for Memories").props.onChange as (event: unknown) => void)({
+    target: { value: "Memory" },
+  });
+  tree = board(boardProps());
+  (find(tree, "label", "Assign entry to Memories").props.onChange as (id: string) => void)("memory");
+  assert.deepEqual(boardValue.entryGroups, { memory: "memories" });
+  tree = board(boardProps());
+  click(find(tree, "aria-label", "Remove assignment for Memory"));
+  assert.ok(!boardValue.entryGroups, "removing the last chip omits the assignment map");
+  tree = board(boardProps());
+  (find(tree, "label", "Assign entry to Memories").props.onChange as (id: string) => void)("memory");
+  tree = board(boardProps());
+  click(buttonWithText(tree, "Delete custom group"));
+  assert.ok(!boardValue.entryGroups, "deleting a custom group prunes its assignments");
 
   hooks.length = 0;
   const graphRequests: unknown[] = [];

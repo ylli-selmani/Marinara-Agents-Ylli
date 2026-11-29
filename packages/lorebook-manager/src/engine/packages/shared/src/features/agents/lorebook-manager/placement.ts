@@ -3,6 +3,7 @@ import type {
   LiveLorebookProviderContribution,
   LmEntryHeadingMode,
   LmEntryNode,
+  LmGraphNode,
   LmPlacementGroupConfig,
   LmPlacementSettings,
   LmRetrievalActivatedItem,
@@ -24,6 +25,25 @@ export const DEFAULT_PLACEMENT_SETTINGS: LmPlacementSettings = {
 
 const key = (value: string) => value.trim().toLowerCase();
 
+export const PLACEMENT_GROUP_COLORS = [
+  "#d97706",
+  "#10b981",
+  "#0ea5e9",
+  "#8b5cf6",
+  "#f43f5e",
+  "#14b8a6",
+  "#ea580c",
+  "#64748b",
+];
+
+export function placementGroupColor(group: LmPlacementGroupConfig, index: number): string {
+  return group.color && /^#[0-9a-f]{6}$/iu.test(group.color)
+    ? group.color
+    : PLACEMENT_GROUP_COLORS[
+        ((index % PLACEMENT_GROUP_COLORS.length) + PLACEMENT_GROUP_COLORS.length) % PLACEMENT_GROUP_COLORS.length
+      ]!;
+}
+
 export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
   const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const text = (v: unknown, fallback = "") => (typeof v === "string" ? v.trim() : fallback);
@@ -43,17 +63,34 @@ export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
       outletName: text(item.outletName, id),
       masterEntryId: text(item.masterEntryId) || null,
       ...(!builtin ? { custom: true } : {}),
+      ...(/^#[0-9a-f]{6}$/iu.test(text(item.color)) ? { color: text(item.color) } : {}),
     });
   }
   for (const group of DEFAULT_PLACEMENT_GROUPS) if (!seen.has(group.id)) groups.push({ ...group });
+  const groupIds = new Map(groups.map((group) => [key(group.id), group.id]));
+  const entryGroups = Object.fromEntries(
+    Object.entries(
+      value.entryGroups && typeof value.entryGroups === "object" && !Array.isArray(value.entryGroups)
+        ? value.entryGroups
+        : {},
+    ).flatMap(([entryId, target]) => {
+      const groupId = groupIds.get(key(text(target)));
+      return entryId.trim() && groupId ? [[entryId.trim(), groupId]] : [];
+    }),
+  );
   return {
     headingMode: value.headingMode === "always" || value.headingMode === "never" ? value.headingMode : "when_missing",
     defaultSlot: value.defaultSlot === "after" ? "after" : "before",
     groups,
+    ...(Object.keys(entryGroups).length ? { entryGroups } : {}),
   };
 }
 
 export function resolveEntryPlacementGroup(entry: LmEntryNode, placement: LmPlacementSettings): LmPlacementGroupConfig {
+  const assignedId = placement.entryGroups?.[entry.id];
+  const assigned =
+    typeof assignedId === "string" && placement.groups.find((group) => key(group.id) === key(assignedId));
+  if (assigned) return assigned;
   const outlet = entry.outletName?.trim() ?? "";
   const explicit =
     outlet && placement.groups.find((group) => key(group.outletName) === key(outlet) || key(group.id) === key(outlet));
@@ -75,6 +112,110 @@ export function resolveEntryPlacementGroup(entry: LmEntryNode, placement: LmPlac
       implicit(`tag:${key(tag)}`, tag)
     );
   return placement.groups.find((group) => key(group.id) === entry.family) ?? implicit(entry.family, entry.family);
+}
+
+export function remapPlacementEntryId(
+  raw: LmPlacementSettings | undefined,
+  oldEntryId: string,
+  newEntryId: string,
+): LmPlacementSettings | null {
+  const from = oldEntryId.trim();
+  const to = newEntryId.trim();
+  if (!from || !to || from === to) return null;
+  const placement = normalizePlacementSettings(raw);
+  const hadGroup = Boolean(placement.entryGroups?.[from]);
+  const hadMaster = placement.groups.some((group) => group.masterEntryId === from);
+  if (!hadGroup && !hadMaster) return null;
+  const nextEntryGroups = { ...placement.entryGroups };
+  if (hadGroup) {
+    nextEntryGroups[to] = nextEntryGroups[from]!;
+    delete nextEntryGroups[from];
+  }
+  return normalizePlacementSettings({
+    ...placement,
+    groups: placement.groups.map((group) => (group.masterEntryId === from ? { ...group, masterEntryId: to } : group)),
+    entryGroups: nextEntryGroups,
+  });
+}
+
+export function isPlacementGroupFramed(
+  group: LmPlacementGroupConfig,
+  _placement: LmPlacementSettings,
+  assignedMemberCount = 0,
+): boolean {
+  return (
+    group.custom === true ||
+    Boolean(group.color?.trim()) ||
+    group.wrapTag.trim().length > 0 ||
+    group.slot !== "before" ||
+    assignedMemberCount > 0 ||
+    group.id.startsWith("outlet:")
+  );
+}
+
+export function computeGroupFrames<Node extends LmGraphNode>(
+  nodes: readonly Node[],
+  positions: ReadonlyMap<string, { x: number; y: number }>,
+  placement: LmPlacementSettings,
+  options: {
+    radiusOf: (node: Node) => number;
+    seats?: ReadonlyMap<string, string>;
+    labelWidthEstimate?: number;
+  },
+) {
+  const buckets = new Map<
+    string,
+    { group: LmPlacementGroupConfig; nodes: Node[]; refs: Set<string>; explicitCount: number }
+  >();
+  const nodesByRef = new Map(nodes.map((node) => [node.ref, node]));
+  for (const node of nodes) {
+    if (node.nodeType !== "lore") continue;
+    const ref = options.seats?.get(node.ref) ?? node.ref;
+    const point = positions.get(ref);
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    const group = resolveEntryPlacementGroup(node, placement);
+    const bucket = buckets.get(group.id) ?? { group, nodes: [], refs: new Set<string>(), explicitCount: 0 };
+    bucket.nodes.push(node);
+    bucket.refs.add(ref);
+    if (typeof placement.entryGroups?.[node.id] === "string" && key(placement.entryGroups[node.id]!) === key(group.id))
+      bucket.explicitCount++;
+    buckets.set(group.id, bucket);
+  }
+  return [...buckets.values()]
+    .filter(({ group, explicitCount }) => isPlacementGroupFramed(group, placement, explicitCount))
+    .map(({ group, nodes: members, refs, explicitCount }, index) => {
+      let left = Infinity,
+        top = Infinity,
+        right = -Infinity,
+        bottom = -Infinity;
+      for (const node of members) {
+        const ref = options.seats?.get(node.ref) ?? node.ref;
+        const point = positions.get(ref)!;
+        const radius = options.radiusOf(nodesByRef.get(ref) ?? node);
+        left = Math.min(left, point.x - radius - Math.max(28, (options.labelWidthEstimate ?? 0) / 2));
+        right = Math.max(right, point.x + radius + Math.max(28, (options.labelWidthEstimate ?? 0) / 2));
+        top = Math.min(top, point.y - radius - 40);
+        bottom = Math.max(bottom, point.y + radius + 26);
+      }
+      const outletLabel = group.outletName ? `{{outlet::${group.outletName}}}` : "";
+      const slotLabel = group.slot === "outlet_only" ? "Outlet only" : group.slot === "after" ? "After" : "Before";
+      const metadata = [outletLabel, slotLabel, String(members.length)].filter(Boolean).join(" · ");
+      const width = Math.max(140, right - left, group.label.length * 7 + 24, metadata.length * 6 + 24);
+      const configuredIndex = placement.groups.findIndex((candidate) => candidate.id === group.id);
+      return {
+        group,
+        color: placementGroupColor(group, configuredIndex < 0 ? placement.groups.length + index : configuredIndex),
+        x: left,
+        y: top,
+        width,
+        height: bottom - top,
+        memberRefs: [...refs],
+        memberCount: members.length,
+        explicitCount,
+        slotLabel,
+        outletLabel,
+      };
+    });
 }
 
 export function applyEntryHeading(name: string, content: string, mode: LmEntryHeadingMode): string {
@@ -135,7 +276,9 @@ export function planLorebookPlacement(
         contribution: { ...contribution, position: "depth", depth: entry.depth ?? 4, role: entry.role ?? "system" },
       };
     const group = resolveEntryPlacementGroup(entry, placement);
-    const outlet = outlets.get(key(group.outletName)) ?? outlets.get(key(entry.outletName ?? ""));
+    const assigned = placement.entryGroups?.[entry.id] === group.id;
+    const outlet =
+      outlets.get(key(group.outletName)) ?? (assigned ? undefined : outlets.get(key(entry.outletName ?? "")));
     const omitted = !outlet && group.slot === "outlet_only";
     return {
       item,

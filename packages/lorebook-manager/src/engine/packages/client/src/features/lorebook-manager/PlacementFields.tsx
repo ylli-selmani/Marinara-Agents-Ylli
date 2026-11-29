@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   normalizePlacementSettings,
+  PLACEMENT_GROUP_COLORS,
   resolveEntryPlacementGroup,
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import type {
@@ -30,6 +31,7 @@ export function PlacementFields({
   onChange: (value: LmPlacementSettings) => void;
 }) {
   const [dragged, setDragged] = useState<string | null>(null);
+  const [entrySearch, setEntrySearch] = useState<Record<string, string>>({});
   const entries = nodes.filter((node): node is LmEntryNode => node.nodeType === "lore");
   const placement = normalizePlacementSettings(value);
   const groups = [...placement.groups];
@@ -162,6 +164,96 @@ export function PlacementFields({
                         />
                       </label>
                     ) : null}
+                    <div
+                      className="flex flex-wrap items-center gap-1"
+                      role="group"
+                      aria-label={`Frame color for ${group.label}`}
+                    >
+                      <button
+                        type="button"
+                        className="mari-chrome-control mari-chrome-control--small"
+                        aria-pressed={!group.color}
+                        onClick={() => update(group.id, { color: undefined })}
+                      >
+                        Auto
+                      </button>
+                      {PLACEMENT_GROUP_COLORS.map((color) => (
+                        <button
+                          key={color}
+                          type="button"
+                          aria-label={`${group.label} color ${color}`}
+                          aria-pressed={group.color === color}
+                          onClick={() => update(group.id, { color })}
+                          className="h-6 w-6 rounded-full border-2"
+                          style={{
+                            background: color,
+                            borderColor: group.color === color ? "var(--foreground)" : "transparent",
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <div className="space-y-1">
+                      <span>
+                        Assigned entries (
+                        {Object.values(placement.entryGroups ?? {}).filter((id) => id === group.id).length})
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {Object.entries(placement.entryGroups ?? {})
+                          .filter(([, id]) => id === group.id)
+                          .map(([entryId]) => (
+                            <button
+                              type="button"
+                              key={entryId}
+                              className="mari-chrome-control mari-chrome-control--small"
+                              aria-label={`Remove assignment for ${entries.find((entry) => entry.id === entryId)?.name ?? entryId}`}
+                              onClick={() => {
+                                const entryGroups = { ...placement.entryGroups };
+                                delete entryGroups[entryId];
+                                onChange(normalizePlacementSettings({ ...placement, groups, entryGroups }));
+                              }}
+                            >
+                              {entries.find((entry) => entry.id === entryId)?.name ?? `Saved entry (${entryId})`} ×
+                            </button>
+                          ))}
+                      </div>
+                      <input
+                        type="search"
+                        className={inputClass}
+                        aria-label={`Search entries for ${group.label}`}
+                        placeholder="Search entries…"
+                        value={entrySearch[group.id] ?? ""}
+                        onChange={(event) =>
+                          setEntrySearch((previous) => ({ ...previous, [group.id]: event.target.value }))
+                        }
+                      />
+                      <LmSelect
+                        label={`Assign entry to ${group.label}`}
+                        className={inputClass}
+                        value=""
+                        options={[
+                          { value: "", label: "+ Assign entry…" },
+                          ...entries
+                            .filter(
+                              (entry) =>
+                                placement.entryGroups?.[entry.id] !== group.id &&
+                                `${entry.name} ${entry.lorebookName}`
+                                  .toLowerCase()
+                                  .includes((entrySearch[group.id] ?? "").toLowerCase()),
+                            )
+                            .map((entry) => ({ value: entry.id, label: `${entry.name} · ${entry.lorebookName}` })),
+                        ]}
+                        onChange={(entryId) => {
+                          if (entryId)
+                            onChange(
+                              normalizePlacementSettings({
+                                ...placement,
+                                groups,
+                                entryGroups: { ...placement.entryGroups, [entryId]: group.id },
+                              }),
+                            );
+                        }}
+                      />
+                    </div>
                     <label className="block space-y-1">
                       <span>Move to</span>
                       <LmSelect
@@ -217,7 +309,12 @@ export function PlacementFields({
                         type="button"
                         className="mari-chrome-control mari-chrome-control--small"
                         onClick={() =>
-                          onChange({ ...placement, groups: placement.groups.filter((g) => g.id !== group.id) })
+                          onChange(
+                            normalizePlacementSettings({
+                              ...placement,
+                              groups: placement.groups.filter((g) => g.id !== group.id),
+                            }),
+                          )
                         }
                       >
                         Delete custom group
@@ -248,6 +345,7 @@ export function PlacementFields({
                 wrapTag: "",
                 masterEntryId: null,
                 custom: true,
+                color: PLACEMENT_GROUP_COLORS[groups.length % PLACEMENT_GROUP_COLORS.length],
               },
             ],
           });

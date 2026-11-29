@@ -84,9 +84,8 @@ export function CategoriesFields({
     const incoming = normalizeGroupTags(raw);
     if (incoming.length === 0) return;
     const isBuiltin = ENTITY_FAMILIES.includes(group.id as EntityFamily);
-    const merged = normalizeGroupTags([...(group.tags ?? []), ...incoming]).filter(
-      (tag) => !isBuiltin || tag !== group.id,
-    );
+    const existingTags = group.tags ?? (group.custom ? categoryMatchedTags(group) : []);
+    const merged = normalizeGroupTags([...existingTags, ...incoming]).filter((tag) => !isBuiltin || tag !== group.id);
     updateGroup(group.id, { tags: isBuiltin ? (merged.length > 0 ? merged : undefined) : merged });
     setTagDrafts((previous) => ({ ...previous, [group.id]: "" }));
   };

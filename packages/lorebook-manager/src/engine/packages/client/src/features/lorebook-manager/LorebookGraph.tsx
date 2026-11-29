@@ -1184,18 +1184,32 @@ export function LorebookGraph({
       if (deletedIds.length > 0) {
         const deletedSet = new Set(deletedIds);
         setBulkSelectedRefs((previous) => new Set([...previous].filter((ref) => !deletedSet.has(ref.slice(5)))));
-        const settings = settingsQuery.data;
-        if (settings) {
-          const nextPlacement = normalizePlacementSettings(settings.placement);
+        try {
+          const freshSettings = await fetchSettings();
+          const nextPlacement = normalizePlacementSettings(freshSettings.placement);
           if (nextPlacement.entryGroups && deletedIds.some((id) => Boolean(nextPlacement.entryGroups?.[id]))) {
-            const entryGroups = { ...nextPlacement.entryGroups };
-            for (const id of deletedIds) delete entryGroups[id];
-            const saved = await saveSettingsApi({
-              placement: normalizePlacementSettings({ ...nextPlacement, entryGroups }),
-              expectedRevision: settings.revision,
-            }).catch(() => null);
-            if (saved) queryClient.setQueryData(lmQueryKeys.settings, saved);
+            const stripDeleted = (source: typeof nextPlacement) => {
+              const entryGroups = { ...source.entryGroups };
+              for (const id of deletedIds) delete entryGroups[id];
+              return normalizePlacementSettings({ ...source, entryGroups });
+            };
+            let saved;
+            try {
+              saved = await saveSettingsApi({
+                placement: stripDeleted(nextPlacement),
+                expectedRevision: freshSettings.revision,
+              });
+            } catch {
+              const latest = await fetchSettings();
+              saved = await saveSettingsApi({
+                placement: stripDeleted(normalizePlacementSettings(latest.placement)),
+                expectedRevision: latest.revision,
+              });
+            }
+            queryClient.setQueryData(lmQueryKeys.settings, saved);
           }
+        } catch {
+          toast.error("Deleted entries, but could not clean up their old group overrides.");
         }
       }
     } finally {
@@ -2554,10 +2568,12 @@ export function LorebookGraph({
                       disabled={savingPlacement}
                       className="mari-chrome-field max-w-48 text-xs"
                       options={[
-                        ...placement.groups.map((group) => ({
-                          value: group.id,
-                          label: `${group.label} (${categoryMatchedTags(group)[0] ?? group.id})`,
-                        })),
+                        ...placement.groups
+                          .filter((group) => categoryMatchedTags(group).length > 0)
+                          .map((group) => ({
+                            value: group.id,
+                            label: `${group.label} (${categoryMatchedTags(group)[0]})`,
+                          })),
                         { value: "__custom__", label: "+ Custom tag…" },
                       ]}
                       onChange={setBulkTagId}

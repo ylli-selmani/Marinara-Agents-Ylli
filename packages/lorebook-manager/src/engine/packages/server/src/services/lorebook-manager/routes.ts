@@ -635,10 +635,14 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   // The Crawler: Tidy entries runs one batch over a Compendium's books; pending says how many are left.
   app.post("/crawler/run", async (request, reply) => {
     try {
-      const compendiumId = asRecord(request.body).compendiumId;
+      const body = asRecord(request.body);
+      const compendiumId = body.compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
-      const outcome = await runInBackgroundQueue(() => runCrawler(compendiumId, { trigger: "manual" }));
+      const force = body.force === true;
+      const outcome = await runInBackgroundQueue(() =>
+        runCrawler(compendiumId, { trigger: "manual", ...(force ? { force: true } : {}) }),
+      );
       if (outcome.status === "not_found") throw new CompendiumStoreError("Compendium not found", 404);
       return { status: outcome.status, run: outcome.run };
     } catch (error) {

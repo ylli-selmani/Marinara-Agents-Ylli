@@ -1036,6 +1036,23 @@ ${content}`)
     assert.equal(fresh.status, "done");
     assert.deepEqual(fresh.run!.entryIds!.sort(), ["reset-a", "reset-b"]);
     assert.equal(await countUntidied(resetCompendium.id), 0);
+    // Forced re-tidy runs a fresh batch even when every entry already has a pending suggestion, replacing the old cards.
+    const pendingBeforeForce = (await listProposals(documents, "pending"))
+      .filter((proposal) => proposal.lorebookId === "reset-book")
+      .map((proposal) => proposal.id);
+    assert.equal(pendingBeforeForce.length, 2);
+    await resetCrawlerState(resetCompendium.id);
+    const forced = await runCrawler(resetCompendium.id, { force: true });
+    assert.equal(forced.status, "done");
+    assert.deepEqual(forced.run!.entryIds!.sort(), ["reset-a", "reset-b"]);
+    const pendingAfterForce = (await listProposals(documents, "pending")).filter(
+      (proposal) => proposal.lorebookId === "reset-book",
+    );
+    assert.equal(pendingAfterForce.length, 2);
+    for (const staleId of pendingBeforeForce) {
+      const stored = (await listProposals(documents, "dismissed")).find((proposal) => proposal.id === staleId);
+      assert.ok(stored, `Force re-tidy must supersede replaced pending suggestion ${staleId}`);
+    }
 
     // Deactivation clears every pending debounce timer and resolves all callers with the runtime unbound.
     await saveSettings(documents, { crawler: { trigger: "after_archivist" } });

@@ -593,6 +593,8 @@ export interface CrawlerRunOptions {
    * dismissed only once the run is done, so a failed model call loses nothing.
    */
   replacing?: readonly string[];
+  /** Force re-tidy: allow entries with pending Crawler suggestions to join this batch and replace their old card on finish. */
+  force?: boolean;
 }
 
 /**
@@ -676,7 +678,17 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     readState(documents, compendiumId),
     listProposals(documents, "pending"),
   ]);
-  const replacing = new Set(options.replacing ?? []);
+  const compendiumBooks = new Set(compendium.lorebookIds);
+  const forceReplaced = options.force
+    ? everyPending.filter(
+        (proposal) =>
+          proposal.source === "crawler" &&
+          proposal.kind === "update_entry" &&
+          proposal.targetEntryId &&
+          compendiumBooks.has(proposal.lorebookId),
+      )
+    : [];
+  const replacing = new Set([...(options.replacing ?? []), ...forceReplaced.map((proposal) => proposal.id)]);
   const pending = everyPending.filter((proposal) => !replacing.has(proposal.id));
   // Redo asks again from scratch: its entries are untidied and their tries cleared (saved with the run).
   const redoIds = trigger === "redo" ? (options.entryIds ?? []) : [];
@@ -1038,8 +1050,13 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   const leftOut = batch.filter((entry) => !answered.has(entry.id));
   tried.push(...leftOut);
   await saveCrawlState(documents, compendiumId, { untidy: redoIds, tidied, tried }, settings.sheets);
-  // The suggestions Redo replaced go only now; one decided meanwhile (another tab) stays as it is.
-  for (const id of replacing) {
+  // Replaced suggestions go only now so a failed model call keeps existing cards intact; force only dismisses batched entries.
+  const batchIds = new Set(batch.map((entry) => entry.id));
+  const dismissIds = new Set([
+    ...(options.replacing ?? []),
+    ...forceReplaced.filter((proposal) => batchIds.has(proposal.targetEntryId!)).map((proposal) => proposal.id),
+  ]);
+  for (const id of dismissIds) {
     try {
       await dismissProposal(documents, id);
     } catch {

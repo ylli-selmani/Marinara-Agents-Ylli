@@ -327,12 +327,15 @@ export async function fetchCrawlerRuns(): Promise<LmCrawlerRunRecord[]> {
 }
 
 /** Tidy entries: one Crawler batch over a Compendium's books. */
-export async function runCrawlerApi(compendiumId: string): Promise<{ status: string; run: LmCrawlerRunRecord | null }> {
+export async function runCrawlerApi(
+  compendiumId: string,
+  options?: { force?: boolean },
+): Promise<{ status: string; run: LmCrawlerRunRecord | null }> {
   const response = await fetch(`${API_ROOT}/crawler/run`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
-    body: JSON.stringify({ compendiumId }),
+    body: JSON.stringify({ compendiumId, ...(options?.force ? { force: true } : {}) }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
   return (await response.json()) as { status: string; run: LmCrawlerRunRecord | null };

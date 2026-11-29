@@ -588,7 +588,9 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
         await resetCrawlerApi(compendium.id);
       }
       const outcome: { status: string; run: LmCrawlerRunRecord | null; detail?: string | null } =
-        kind === "redo" ? await redoCrawlerApi(compendium.id) : await runCrawlerApi(compendium.id);
+        kind === "redo"
+          ? await redoCrawlerApi(compendium.id)
+          : await runCrawlerApi(compendium.id, kind === "force" ? { force: true } : undefined);
       const record = outcome.run;
       if (record?.status === "done") {
         const entries = `${record.entryCount} ${record.entryCount === 1 ? "entry" : "entries"}`;

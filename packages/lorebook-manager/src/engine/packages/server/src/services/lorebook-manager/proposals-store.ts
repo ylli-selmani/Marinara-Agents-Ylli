@@ -643,11 +643,12 @@ export async function applyProposal(
       (edit) => proposal.source !== "crawler" || !present.has(edit.field.toLowerCase()),
     );
     if (appliedBy === "automatic" && proposal.source === "archivist") {
-      const stale = fieldEdits.some(
-        (edit) =>
-          edit.from !== null &&
-          comparableFact(currentLineValues.get(edit.field.toLowerCase()) ?? "") !== comparableFact(edit.from),
-      );
+      const stale = fieldEdits.some((edit) => {
+        const currentVal = currentLineValues.get(edit.field.toLowerCase());
+        return edit.from === null
+          ? currentVal !== undefined && comparableFact(currentVal) !== ""
+          : comparableFact(currentVal ?? "") !== comparableFact(edit.from);
+      });
       if (stale) {
         throw new CompendiumStoreError("Field changed since this suggestion was made; review it before applying", 409);
       }

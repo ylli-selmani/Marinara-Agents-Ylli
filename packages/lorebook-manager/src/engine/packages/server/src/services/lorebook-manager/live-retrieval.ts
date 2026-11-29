@@ -500,6 +500,7 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
     if (request.previewOnly !== true)
       void recordLiveRun(chatId, {
         ...reused.record,
+        compendiumName: compendium.name,
         ...(reused.record.semantic ? { semantic: { ...reused.record.semantic, embedMs: 0 } } : {}),
         ...(reused.record.gate ? { gate: { ...reused.record.gate, ms: 0 } } : {}),
         at: new Date().toISOString(),

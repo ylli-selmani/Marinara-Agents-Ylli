@@ -1614,10 +1614,25 @@ async function main() {
     assert.equal(customCreate.patch.tag, "chronicle");
     assert.equal(customCreate.patch.content, "Era: First Tide\nRecorder: Harbor Clerk");
 
-    // Automatic mode refuses stale fieldEdits when stored line changed meanwhile.
+    // Automatic mode refuses stale fieldEdits when stored line changed meanwhile or appeared when from was null.
     syl.content = "Role: Retired Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
     await assert.rejects(
       () => applyProposal(runtime, pendingBackfillProp.id, undefined, undefined, "automatic"),
+      /Field changed since this suggestion was made/,
+    );
+    const nullFromProp = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "syliveera",
+      entryName: "Syliveera",
+      patch: { fieldEdits: [{ field: "Aliases", from: null, to: "Syl" }] },
+      source: "archivist",
+      chatId: "chat-c1",
+    });
+    syl.content =
+      "Aliases: Night Blade\nRole: Retired Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
+    await assert.rejects(
+      () => applyProposal(runtime, nullFromProp.id, undefined, undefined, "automatic"),
       /Field changed since this suggestion was made/,
     );
   } finally {

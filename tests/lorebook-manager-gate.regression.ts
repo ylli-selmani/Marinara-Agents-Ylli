@@ -416,11 +416,16 @@ async function unitCases() {
     assert.doesNotMatch(prompts[0]!, /Harbor \|/u, "trusted hits are not sent");
     assert.match(prompts[0]!, /Gulls cry over the boats\./u, "the scene is sent");
 
-    // Legacy keep format with an unknown ID fails open rather than dropping everything.
+    // Legacy keep format with an unknown ID or non-string element fails open rather than dropping everything.
     reply = '{"keep": ["e1", "e9"]}';
     const legacyUnknown = await runStage2Gate(librarian, mixed, context({ chatId: "legacy-unknown" }));
     assert.equal(legacyUnknown.info?.status, "error");
     assert.equal(legacyUnknown.result.activated.length, 5);
+
+    reply = '{"keep": [1, "e1"]}';
+    const legacyNonString = await runStage2Gate(librarian, mixed, context({ chatId: "legacy-nonstring" }));
+    assert.equal(legacyNonString.info?.status, "error");
+    assert.equal(legacyNonString.result.activated.length, 5);
 
     reply = "I think they are all fine!";
     const unreadable = await runStage2Gate(librarian, mixed, context({ chatId: "other" }));

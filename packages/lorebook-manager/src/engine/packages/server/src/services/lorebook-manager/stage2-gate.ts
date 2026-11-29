@@ -144,10 +144,19 @@ function verdictKey(
   mode: LmCompendiumRetrievalSettings["stage2Gate"],
   connectionId: string | null,
   refs: readonly string[],
+  promptText?: string,
 ): string {
   const hash = createHash("sha256");
   hash.update(
-    JSON.stringify([context.chatId, context.mode, mode, connectionId, context.queryMessages, [...refs].sort()]),
+    JSON.stringify([
+      context.chatId,
+      context.mode,
+      mode,
+      connectionId,
+      context.queryMessages,
+      [...refs].sort(),
+      promptText ?? null,
+    ]),
   );
   return hash.digest("hex");
 }
@@ -245,6 +254,7 @@ async function librarianRejects(
   context: GateContext,
   connectionId: string | null,
   signal: AbortSignal,
+  systemPrompt: string,
 ): Promise<{ rejected: string[]; model: string | null } | "unavailable" | "unreadable"> {
   const runtime = getLorebookManagerRuntime();
   const languageModels = runtime.languageModels;
@@ -259,7 +269,7 @@ async function librarianRejects(
   });
   const completion = await model.chatComplete(
     [
-      { role: "system", content: await librarianSystem() },
+      { role: "system", content: systemPrompt },
       {
         role: "user",
         content: `<scene>\n${sceneText(context)}\n</scene>\n\n<candidates>\nid | name | tag | keys | summary\n${rows.join("\n")}\n</candidates>`,
@@ -284,8 +294,8 @@ async function librarianRejects(
       model: model.model,
     };
   }
-  if (!Array.isArray(record.keep)) return "unreadable";
-  const rawKeep = record.keep.filter((id): id is string => typeof id === "string").map((id) => id.trim());
+  if (!Array.isArray(record.keep) || record.keep.some((id) => typeof id !== "string")) return "unreadable";
+  const rawKeep = record.keep.map((id) => (id as string).trim());
   // Fail open if a custom keep-format response references unrecognized IDs rather than dropping every candidate.
   if (rawKeep.some((id) => !allowedIds.has(id))) return "unreadable";
   const kept = new Set(rawKeep);
@@ -404,8 +414,9 @@ export async function runStage2Gate(
   if (candidates.length === 0) return { result, info: { ...base, status: "nothing_to_check" } };
 
   const connectionId = mode === "librarian" ? settings.librarianConnectionId : null;
-  const refs = candidates.map((item) => item.entry.ref);
-  const key = verdictKey(context, mode, connectionId, refs);
+  const refs = candidates.slice(0, checked).map((item) => item.entry.ref);
+  const librarianPrompt = mode === "librarian" ? await librarianSystem() : undefined;
+  const key = verdictKey(context, mode, connectionId, refs, librarianPrompt);
   const started = Date.now();
   const finish = (
     status: LmGateRunInfo["status"],
@@ -450,7 +461,7 @@ export async function runStage2Gate(
       (signal) =>
         mode === "decision"
           ? decisionRejects(candidates, context, signal)
-          : librarianRejects(candidates, context, connectionId, signal),
+          : librarianRejects(candidates, context, connectionId, signal, librarianPrompt!),
       budget,
     );
     if (answer === "unavailable")

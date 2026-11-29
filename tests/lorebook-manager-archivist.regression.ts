@@ -947,6 +947,21 @@ async function main() {
     assert.equal(stateOf("chat-cursor-capacity").backfillCursor!.id, "history:20035");
     assert.equal((await runArchivist("chat-cursor-capacity", { mode: "backfill" })).status, "nothing_new");
 
+    // Switching swipes on an un-evicted message behind the backfill cursor still becomes unread without regressing cursor.
+    await bindBackfillChat("chat-cursor-swipe");
+    startArchivistBackfill("chat-cursor-swipe");
+    const swipeFilled = await waitBackfill("chat-cursor-swipe");
+    assert.equal(swipeFilled.olderUnread, 0);
+    const cursorBeforeSwipe = structuredClone(stateOf("chat-cursor-swipe").backfillCursor);
+    messages[5] = { ...messages[5]!, activeSwipeIndex: 1, content: "History 5 swipe 1" };
+    assert.equal((await getArchivistBackfillStatus("chat-cursor-swipe")).olderUnread, 1);
+    const swipeBackfill = await runArchivist("chat-cursor-swipe", { mode: "backfill" });
+    assert.equal(swipeBackfill.status, "done");
+    assert.equal(swipeBackfill.run!.messageCount, 1);
+    assert.ok(stateOf("chat-cursor-swipe").processed.includes("history:5:1"));
+    assert.deepEqual(stateOf("chat-cursor-swipe").backfillCursor, cursorBeforeSwipe);
+    assert.equal((await getArchivistBackfillStatus("chat-cursor-swipe")).olderUnread, 0);
+
     // A concurrent writer advances farther while this window is in flight: neither index nor time regresses.
     for (const by of ["index", "timestamp"] as const) {
       await bindBackfillChat(`chat-cursor-cas-${by}`);

@@ -358,6 +358,12 @@ function unreadMessages(
   mode: "normal" | "backfill",
 ) {
   const processed = new Set(state.processed);
+  const processedIds = new Set(
+    state.processed.map((key) => {
+      const sep = key.lastIndexOf(":");
+      return sep >= 0 ? key.slice(0, sep) : key;
+    }),
+  );
   const boundary = state.forwardFrom;
   const index = boundary ? allMessages.findIndex((message) => message.id === boundary.id) : -1;
   const forwardIds = index >= 0 ? new Set(allMessages.slice(index).map((message) => message.id)) : null;
@@ -366,12 +372,10 @@ function unreadMessages(
   const backfilledIds =
     cursorIndex >= 0 ? new Set(allMessages.slice(0, cursorIndex + 1).map((message) => message.id)) : null;
   return messages.filter((message) => {
-    if (
-      mode === "backfill" &&
-      cursor &&
-      (backfilledIds ? backfilledIds.has(message.id) : message.createdAt <= cursor.at)
-    )
-      return false;
+    const behindCursor =
+      mode === "backfill" && cursor && (backfilledIds ? backfilledIds.has(message.id) : message.createdAt <= cursor.at);
+    // Keep changed-swipe detection behind the cursor while skipping keys evicted past capacity.
+    if (behindCursor && !processedIds.has(message.id)) return false;
     const forward = !boundary || (forwardIds ? forwardIds.has(message.id) : message.createdAt >= boundary.at);
     if (mode === "normal") return !processed.has(messageKey(message)) && forward;
     return !processed.has(messageKey(message)) && (!boundary || !forward);

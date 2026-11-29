@@ -27,6 +27,7 @@ import {
   fetchProposals,
   lmQueryKeys,
   redoCrawlerApi,
+  resetCrawlerApi,
   runCrawlerApi,
 } from "./api";
 import { confirmWithHostOrBrowser } from "./host-components";
@@ -567,15 +568,25 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
     queryFn: () => fetchCrawlerPending(compendium.id),
   });
   const runsQuery = useQuery({ queryKey: lmQueryKeys.crawlerRuns, queryFn: fetchCrawlerRuns });
-  const [running, setRunning] = useState<"tidy" | "redo" | null>(null);
+  const [running, setRunning] = useState<"tidy" | "redo" | "force" | null>(null);
   const remaining = pendingQuery.data;
   // Redo asks again about the newest finished batch (runs before round 6 didn't keep their entries).
   const lastBatch = (runsQuery.data ?? []).find(
     (record) => record.compendiumId === compendium.id && record.status === "done" && (record.entryIds?.length ?? 0) > 0,
   );
-  const run = async (kind: "tidy" | "redo") => {
+  const run = async (kind: "tidy" | "redo" | "force") => {
+    if (running !== null) return;
     setRunning(kind);
     try {
+      if (kind === "force") {
+        const confirmed = await confirmWithHostOrBrowser({
+          title: "Force re-tidy",
+          message: `Mark all entries in ${compendium.name} as untidied and run a fresh batch? Applied edits stay intact.`,
+          confirmLabel: "Force re-tidy",
+        });
+        if (!confirmed) return;
+        await resetCrawlerApi(compendium.id);
+      }
       const outcome: { status: string; run: LmCrawlerRunRecord | null; detail?: string | null } =
         kind === "redo" ? await redoCrawlerApi(compendium.id) : await runCrawlerApi(compendium.id);
       const record = outcome.run;
@@ -626,6 +637,17 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
         >
           {running === "redo" ? <Loader2 size="0.75rem" className="animate-spin" /> : <Redo2 size="0.75rem" />}
           Redo last batch
+        </button>
+      ) : null}
+      {remaining === 0 ? (
+        <button
+          type="button"
+          disabled={running !== null}
+          onClick={() => void run("force")}
+          className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+        >
+          {running === "force" ? <Loader2 size="0.75rem" className="animate-spin" /> : <RotateCcw size="0.75rem" />}
+          Force re-tidy
         </button>
       ) : null}
       <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{remainingText}</span>

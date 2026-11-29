@@ -392,6 +392,7 @@ const GraphNodeView = memo(function GraphNodeView({
   const isPersona = node.nodeType === "persona";
   const inferred = node.nodeType === "lore" ? node.inferredFamily : null;
   const isConstant = node.nodeType === "lore" && node.constant;
+  const isConditional = node.nodeType === "lore" && Boolean(node.selective) && node.secondaryKeys.length > 0;
   const secondaryColour =
     node.nodeType === "lore" && node.secondaryFamilies.length > 0 ? familyColour(node.secondaryFamilies[0]!) : null;
   const disabled = (node.nodeType === "lore" || node.nodeType === "lorebook") && !node.enabled;
@@ -555,6 +556,27 @@ const GraphNodeView = memo(function GraphNodeView({
           strokeWidth={1.2}
           vectorEffect="non-scaling-stroke"
         />
+      ) : null}
+
+      {isConditional && !seated ? (
+        <g transform={`translate(${radius * 0.72}, ${radius * 0.72})`} data-lm-graph-conditional>
+          <title>Conditional entry: requires secondary keys (skipped by loose text match)</title>
+          <circle
+            r={5.2}
+            fill="var(--lm-graph-canvas)"
+            stroke={colour}
+            strokeWidth={1.2}
+            vectorEffect="non-scaling-stroke"
+          />
+          <path
+            d="M-1.8-0.5v-1.4a1.8 1.8 0 0 1 3.6 0v1.4M-2.6-0.5h5.2v3.7h-5.2z"
+            stroke={colour}
+            fill="none"
+            strokeWidth={1.3}
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        </g>
       ) : null}
 
       <Icon
@@ -2023,6 +2045,10 @@ export function LorebookGraph({
                   </li>
                   <li>
                     <strong className="text-[#f59e0b]">Amber ring &amp; dot:</strong> Always-on constant entry
+                  </li>
+                  <li>
+                    <strong className="text-[var(--foreground)]">Lock badge:</strong> Conditional entry (requires
+                    secondary keys; skipped by loose text match)
                   </li>
                   <li>Drag nodes to pin · Double-click node to focus or expand</li>
                 </ul>

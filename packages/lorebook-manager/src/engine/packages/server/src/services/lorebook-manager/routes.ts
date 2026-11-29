@@ -44,6 +44,7 @@ import {
   crawlAfterArchivist,
   listCrawlerRuns,
   redoLastCrawl,
+  resetCrawlerState,
   runCrawler,
   untidiedEntryIds,
 } from "./crawler.js";
@@ -654,6 +655,19 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const outcome = await runInBackgroundQueue(() => redoLastCrawl(compendiumId));
       if (outcome.status === "not_found") throw new CompendiumStoreError("Compendium not found", 404);
       return { status: outcome.status, run: outcome.run, detail: outcome.detail ?? null };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/crawler/reset", async (request, reply) => {
+    try {
+      const compendiumId = asRecord(request.body).compendiumId;
+      if (typeof compendiumId !== "string" || !compendiumId.trim())
+        throw new CompendiumStoreError("compendiumId is required", 400);
+      if (!(await getCompendium(getLorebookManagerRuntime().persistence.documents, compendiumId)))
+        throw new CompendiumStoreError("Compendium not found", 404);
+      return await resetCrawlerState(compendiumId);
     } catch (error) {
       return sendRouteError(reply, error);
     }

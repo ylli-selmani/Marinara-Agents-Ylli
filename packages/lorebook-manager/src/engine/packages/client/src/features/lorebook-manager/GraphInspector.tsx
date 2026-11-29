@@ -1,3 +1,4 @@
+import { buildUnifiedMentionGroups } from "./inspector-mentions";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { StubEntryModal } from "./StubEntryModal";
 import { LmSelect } from "./LmSelect";
@@ -215,11 +216,9 @@ export function GraphInspector({
   const cardRef = useRef<HTMLElement>(null);
   const dragCard = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
   const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(null);
-  const [relationDraft, setRelationDraft] = useState<string>("related_to");
-  const [promoteDirection, setPromoteDirection] = useState<PromoteDirection>("both");
+  const [linkRelation, setLinkRelation] = useState<string>("related_to");
+  const [linkDirection, setLinkDirection] = useState<PromoteDirection>("both");
   const [addTargetRef, setAddTargetRef] = useState<string>("");
-  const [addRelation, setAddRelation] = useState<string>("related_to");
-  const [addDirection, setAddDirection] = useState<PromoteDirection>("both");
   const [bindStubEntryRef, setBindStubEntryRef] = useState<string>("");
   const [editingLink, setEditingLink] = useState<EditingLinkState | null>(null);
   const [sectionOpenOverrides, setSectionOpenOverrides] = useState<Record<string, boolean>>({});
@@ -229,9 +228,9 @@ export function GraphInspector({
     setBindStubEntryRef("");
     setEditingLink(null);
     if ((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && !cardStub) {
-      setPromoteDirection("incoming");
+      setLinkDirection("incoming");
     } else {
-      setPromoteDirection(SYMMETRIC_RELATIONS.has(relationDraft) ? "both" : "outgoing");
+      setLinkDirection(SYMMETRIC_RELATIONS.has(linkRelation) ? "both" : "outgoing");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNode.ref, activeNode.nodeType, cardStub?.ref]);
@@ -265,15 +264,20 @@ export function GraphInspector({
         inBySource.set(edge.sourceRef, { edge, targetRef: inTargetRef });
       }
     }
-    if (activeNode.nodeType !== "lore" && effectiveOwner) {
+    const entityRefs = new Set(
+      activeNode.nodeType === "lore"
+        ? representedEntityRefs(activeNode.relationships).map((entity) => entity.ref)
+        : [activeNode.ref],
+    );
+    if (effectiveOwner) {
       for (const edge of payload.explicitEdges) {
         if (
-          edge.targetRef === activeNode.ref &&
+          entityRefs.has(edge.targetRef) &&
           edge.sourceRef !== effectiveOwner.ref &&
           edge.relation.trim().toLowerCase() !== "represents" &&
           !inBySource.has(edge.sourceRef)
         ) {
-          inBySource.set(edge.sourceRef, { edge, targetRef: activeNode.ref });
+          inBySource.set(edge.sourceRef, { edge, targetRef: edge.targetRef });
         }
       }
     }
@@ -330,55 +334,20 @@ export function GraphInspector({
     }
 
     return { mutual, outgoing, incoming };
-  }, [activeNode.nodeType, activeNode.ref, allNodesByRef, effectiveOwner, payload.explicitEdges]);
+  }, [activeNode, allNodesByRef, effectiveOwner, payload.explicitEdges]);
 
-  const mentionGroups = useMemo(() => {
-    if (activeNode.nodeType === "lorebook") {
-      return {
-        mutual: [] as Array<{ otherRef: string; otherName: string; outEdge: LmGraphEdge; inEdge: LmGraphEdge }>,
-        outgoing: [] as LmGraphEdge[],
-        incoming: [] as Array<{ edge: LmGraphEdge; sourceEntry: LmEntryNode | null }>,
-      };
-    }
-
-    const outByTarget = new Map<string, LmGraphEdge>();
-    const inBySource = new Map<string, LmGraphEdge>();
-    for (const edge of payload.mentionEdges) {
-      if (edge.sourceRef === activeNode.ref) outByTarget.set(edge.targetRef, edge);
-      else if (edge.targetRef === activeNode.ref) inBySource.set(edge.sourceRef, edge);
-    }
-
-    const mutual: Array<{ otherRef: string; otherName: string; outEdge: LmGraphEdge; inEdge: LmGraphEdge }> = [];
-    const outgoing: LmGraphEdge[] = [];
-    const matchedIn = new Set<string>();
-
-    for (const [targetRef, outEdge] of outByTarget) {
-      const inEdge = inBySource.get(targetRef);
-      if (inEdge) {
-        matchedIn.add(targetRef);
-        mutual.push({
-          otherRef: targetRef,
-          otherName: allNodesByRef.get(targetRef)?.name ?? targetRef,
-          outEdge,
-          inEdge,
-        });
-      } else {
-        outgoing.push(outEdge);
-      }
-    }
-
-    const incoming: Array<{ edge: LmGraphEdge; sourceEntry: LmEntryNode | null }> = [];
-    for (const [sourceRef, edge] of inBySource) {
-      if (matchedIn.has(sourceRef)) continue;
-      const sourceNode = allNodesByRef.get(sourceRef);
-      incoming.push({
-        edge,
-        sourceEntry: sourceNode?.nodeType === "lore" ? sourceNode : null,
-      });
-    }
-
-    return { mutual, outgoing, incoming };
-  }, [activeNode, allNodesByRef, payload.mentionEdges]);
+  const mentionGroups = useMemo(
+    () =>
+      buildUnifiedMentionGroups({
+        activeNode,
+        cardStub,
+        stubByEntityRef,
+        allNodesByRef,
+        explicitGroups,
+        mentionEdges: payload.mentionEdges,
+      }),
+    [activeNode, cardStub, stubByEntityRef, allNodesByRef, explicitGroups, payload.mentionEdges],
+  );
 
   const linkedEntitiesForBook = useMemo(() => {
     if (activeNode.nodeType !== "lorebook") return [];
@@ -435,7 +404,7 @@ export function GraphInspector({
       ...explicitGroups.mutual.map((item) => item.otherRef),
       ...explicitGroups.outgoing.map((item) => item.targetRef),
     ]);
-    const allowRepresentsTargets = activeNode.nodeType === "lore" && addRelation.trim() === "represents";
+    const allowRepresentsTargets = activeNode.nodeType === "lore" && linkRelation.trim() === "represents";
     return payload.nodes
       .filter((candidate) => {
         if (candidate.nodeType === "lorebook" || existingRefs.has(candidate.ref)) return false;
@@ -451,7 +420,7 @@ export function GraphInspector({
   }, [
     activeNode.nodeType,
     activeNode.ref,
-    addRelation,
+    linkRelation,
     effectiveOwner,
     explicitGroups,
     payload.nodes,
@@ -466,7 +435,7 @@ export function GraphInspector({
   const addTargetNode = addTargetRef ? allNodesByRef.get(addTargetRef) : undefined;
   const routeViaStub = Boolean((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && cardStub);
   const canBidirectTarget =
-    Boolean(effectiveOwner) && addTargetNode?.nodeType === "lore" && addRelation.trim() !== "represents";
+    linkRelation.trim() !== "represents" && (!addTargetNode || addTargetNode.nodeType === "lore");
   const addOwnerLabel = effectiveOwner ? effectiveOwner.name : activeNode.name;
 
   const isSectionOpen = (sectionKey: string, count: number) => {
@@ -506,22 +475,34 @@ export function GraphInspector({
     });
   };
 
+  const changeLinkRelation = (nextRel: string) => {
+    setLinkRelation(nextRel);
+    setAddTargetRef("");
+    if (nextRel === "represents") {
+      setLinkDirection(activeNode.nodeType === "lore" ? "outgoing" : "incoming");
+    } else {
+      setLinkDirection((current) =>
+        SYMMETRIC_RELATIONS.has(nextRel) ? "both" : current === "both" ? "outgoing" : current,
+      );
+    }
+  };
+
   const handlePromoteMention = async (otherRef: string) => {
     const otherNode = allNodesByRef.get(otherRef);
-    const rel = relationDraft.trim() || "related_to";
+    const rel = linkRelation.trim() || "related_to";
     if (!otherNode || otherNode.nodeType === "lorebook") return;
     const srcEntry = effectiveOwner;
     const dstEntry = otherNode.nodeType === "lore" ? otherNode : (stubByEntityRef.get(otherRef) ?? null);
 
     if (rel === "represents") {
-      if (promoteDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
+      if (linkDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
         if (findRawRelationshipKey(activeNode, otherRef)) {
           toast.error("Link already exists; edit it under ID links.");
           return;
         }
         await onSaveRelationships(activeNode, { ...activeNode.relationships, [toRelationshipKey(otherRef)]: rel });
         await maybeAutoExcludeCardForRepresents(activeNode, otherRef, rel);
-      } else if (promoteDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
+      } else if (linkDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
         if (findRawRelationshipKey(otherNode, activeNode.ref)) {
           toast.error("Link already exists; edit it under ID links.");
           return;
@@ -533,7 +514,7 @@ export function GraphInspector({
     }
 
     if (!srcEntry || !dstEntry) return;
-    if (promoteDirection === "both") {
+    if (linkDirection === "both") {
       if (findRawRelationshipKey(srcEntry, dstEntry.ref) || findRawRelationshipKey(dstEntry, srcEntry.ref)) {
         toast.error("Link already exists; edit it under ID links.");
         return;
@@ -544,7 +525,7 @@ export function GraphInspector({
       ]);
       return;
     }
-    if (promoteDirection === "outgoing") {
+    if (linkDirection === "outgoing") {
       if (findRawRelationshipKey(srcEntry, dstEntry.ref)) {
         toast.error("Link already exists; edit it under ID links.");
         return;
@@ -561,25 +542,22 @@ export function GraphInspector({
 
   const canPromoteForOther = (otherRef: string): { allowed: boolean; reason?: string } => {
     const otherNode = allNodesByRef.get(otherRef);
-    const rel = relationDraft.trim() || "related_to";
+    const rel = linkRelation.trim() || "related_to";
     if (!otherNode || otherNode.nodeType === "lorebook") return { allowed: false };
     const srcEntry = effectiveOwner;
     const dstEntry = otherNode.nodeType === "lore" ? otherNode : (stubByEntityRef.get(otherRef) ?? null);
 
     if (rel === "represents") {
-      if (promoteDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
+      if (linkDirection === "outgoing" && activeNode.nodeType === "lore" && otherNode.nodeType !== "lore") {
         return { allowed: true };
       }
-      if (promoteDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
+      if (linkDirection === "incoming" && otherNode.nodeType === "lore" && activeNode.nodeType !== "lore") {
         return { allowed: true };
       }
       return { allowed: false, reason: "represents only binds one lore entry to one card or persona" };
     }
 
-    if (
-      !srcEntry &&
-      (promoteDirection === "outgoing" || promoteDirection === "both" || activeNode.nodeType !== "lore")
-    ) {
+    if (!srcEntry && (linkDirection === "outgoing" || linkDirection === "both" || activeNode.nodeType !== "lore")) {
       return {
         allowed: false,
         reason: `Create a stub for this ${activeNode.nodeType === "persona" ? "persona" : "card"} first`,
@@ -624,7 +602,7 @@ export function GraphInspector({
     ) {
       return;
     }
-    const rel = addRelation.trim() || "related_to";
+    const rel = linkRelation.trim() || "related_to";
     const targetNode = allNodesByRef.get(addTargetRef);
     if (!targetNode) return;
 
@@ -641,7 +619,7 @@ export function GraphInspector({
     }
 
     let saved: boolean;
-    if (addDirection === "both" && rel !== "represents") {
+    if (linkDirection === "both" && rel !== "represents") {
       const reverseKey =
         findRawRelationshipKey(targetNode, effectiveOwner.ref) ?? toRelationshipKey(effectiveOwner.ref);
       saved = await onBatchSaveRelationships([
@@ -654,7 +632,7 @@ export function GraphInspector({
         },
         { entry: targetNode, relationships: { ...targetNode.relationships, [reverseKey]: rel } },
       ]);
-    } else if (addDirection === "incoming" && rel !== "represents") {
+    } else if (linkDirection === "incoming" && rel !== "represents") {
       if (findRawRelationshipKey(targetNode, effectiveOwner.ref)) {
         toast.error(`${targetNode.name} already links to ${effectiveOwner.name}. Edit it under "Linking to this".`);
         return;
@@ -797,12 +775,12 @@ export function GraphInspector({
     const preview = nodeSnippet(otherNode);
     const eligibility = canPromoteForOther(otherRef);
     const effectiveOther =
-      otherNode && otherNode.nodeType !== "lore" && relationDraft.trim() !== "represents"
+      otherNode && otherNode.nodeType !== "lore" && linkRelation.trim() !== "represents"
         ? (stubByEntityRef.get(otherRef) ?? otherNode)
         : otherNode;
     const targetOwnerRef =
-      promoteDirection === "incoming" ? (effectiveOther?.ref ?? otherRef) : (effectiveOwner?.ref ?? activeNode.ref);
-    const displaySrc = relationDraft.trim() === "represents" || !effectiveOwner ? activeNode.name : effectiveOwner.name;
+      linkDirection === "incoming" ? (effectiveOther?.ref ?? otherRef) : (effectiveOwner?.ref ?? activeNode.ref);
+    const displaySrc = linkRelation.trim() === "represents" || !effectiveOwner ? activeNode.name : effectiveOwner.name;
     const displayDst = effectiveOther?.name ?? otherName;
     return (
       <div
@@ -827,11 +805,11 @@ export function GraphInspector({
           disabled={!eligibility.allowed || savingRefs.has(targetOwnerRef)}
           title={
             eligibility.reason ??
-            (promoteDirection === "both"
-              ? `${displaySrc} ↔ ${relationDraft} ↔ ${displayDst}`
-              : promoteDirection === "incoming"
-                ? `${displayDst} — ${relationDraft} → ${displaySrc}`
-                : `${displaySrc} — ${relationDraft} → ${displayDst}`)
+            (linkDirection === "both"
+              ? `${displaySrc} ↔ ${linkRelation} ↔ ${displayDst}`
+              : linkDirection === "incoming"
+                ? `${displayDst} — ${linkRelation} → ${displaySrc}`
+                : `${displaySrc} — ${linkRelation} → ${displayDst}`)
           }
           className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-40"
           onClick={() => void handlePromoteMention(otherRef)}
@@ -1667,20 +1645,14 @@ export function GraphInspector({
               placeholder={
                 linkTargetOptions.length > 0
                   ? "Pick lorebook entry or stub…"
-                  : `No eligible targets for "${addRelation.trim() || "related_to"}"`
+                  : `No eligible targets for "${linkRelation.trim() || "related_to"}"`
               }
               fallbackClassName="mari-chrome-field min-w-0 flex-1 rounded px-2 py-1 text-xs"
             />
             <RelationPicker
               ariaLabel="New link relation"
-              value={addRelation}
-              onChange={(value) => {
-                const nextRel = value;
-                setAddRelation(nextRel);
-                setAddTargetRef("");
-                if (nextRel === "represents") setAddDirection("outgoing");
-                else setAddDirection(SYMMETRIC_RELATIONS.has(nextRel) ? "both" : "outgoing");
-              }}
+              value={linkRelation}
+              onChange={changeLinkRelation}
               fallbackClassName="mari-chrome-field w-28 rounded px-1.5 py-1 text-xs"
             />
           </div>
@@ -1688,8 +1660,8 @@ export function GraphInspector({
             <button
               type="button"
               className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
-              aria-pressed={addDirection === "outgoing" || !canBidirectTarget}
-              onClick={() => setAddDirection("outgoing")}
+              aria-pressed={linkDirection === "outgoing" || !canBidirectTarget}
+              onClick={() => setLinkDirection("outgoing")}
             >
               This → Other
             </button>
@@ -1697,8 +1669,8 @@ export function GraphInspector({
               type="button"
               disabled={!canBidirectTarget}
               className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
-              aria-pressed={canBidirectTarget && addDirection === "incoming"}
-              onClick={() => setAddDirection("incoming")}
+              aria-pressed={canBidirectTarget && linkDirection === "incoming"}
+              onClick={() => setLinkDirection("incoming")}
             >
               Other → This
             </button>
@@ -1706,27 +1678,27 @@ export function GraphInspector({
               type="button"
               disabled={!canBidirectTarget}
               className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
-              aria-pressed={canBidirectTarget && addDirection === "both"}
-              onClick={() => setAddDirection("both")}
+              aria-pressed={canBidirectTarget && linkDirection === "both"}
+              onClick={() => setLinkDirection("both")}
             >
               Both ↔
             </button>
           </div>
           <div className="flex items-center justify-between gap-2 rounded bg-[var(--background)]/40 px-2 py-1 text-[0.6875rem]">
             <span className="min-w-0 truncate text-[var(--muted-foreground)]">
-              {canBidirectTarget && addDirection === "both" ? (
+              {canBidirectTarget && linkDirection === "both" ? (
                 <>
-                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> ↔ {addRelation} ↔{" "}
+                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> ↔ {linkRelation} ↔{" "}
                   <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong>
                 </>
-              ) : canBidirectTarget && addDirection === "incoming" ? (
+              ) : canBidirectTarget && linkDirection === "incoming" ? (
                 <>
-                  <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong> — {addRelation}{" "}
-                  → <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong>
+                  <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong> —{" "}
+                  {linkRelation} → <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong>
                 </>
               ) : (
                 <>
-                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> — {addRelation} →{" "}
+                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> — {linkRelation} →{" "}
                   <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong>
                 </>
               )}
@@ -1753,75 +1725,34 @@ export function GraphInspector({
         <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
           <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs font-medium">
             <span>Detected mentions ({totalMentionsForActive})</span>
-            <label className="flex items-center gap-1 text-[0.6875rem] font-normal text-[var(--muted-foreground)]">
-              <span>Promote as:</span>
+          </div>
+          {!effectiveOwner && totalMentionsForActive > 0 ? (
+            <div className="space-y-1">
               <RelationPicker
                 ariaLabel="Promote mention as relation"
-                value={relationDraft}
-                onChange={(value) => {
-                  const nextRel = value;
-                  setRelationDraft(nextRel);
-                  if (SYMMETRIC_RELATIONS.has(nextRel)) setPromoteDirection("both");
-                  else setPromoteDirection((curr) => (curr === "both" ? "outgoing" : curr));
-                }}
+                value={linkRelation}
+                onChange={changeLinkRelation}
                 fallbackClassName="mari-chrome-field h-6 rounded px-1 text-[0.6875rem] text-[var(--foreground)]"
               />
-            </label>
-          </div>
-
-          {totalMentionsForActive > 0 ? (
-            <div className="space-y-1">
               <div className="grid grid-cols-3 gap-1">
-                <button
-                  type="button"
-                  className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
-                  aria-pressed={promoteDirection === "outgoing"}
-                  onClick={() => setPromoteDirection("outgoing")}
-                >
-                  This → Other
-                </button>
-                <button
-                  type="button"
-                  className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
-                  aria-pressed={promoteDirection === "incoming"}
-                  onClick={() => setPromoteDirection("incoming")}
-                >
-                  Other → This
-                </button>
-                <button
-                  type="button"
-                  className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
-                  aria-pressed={promoteDirection === "both"}
-                  onClick={() => setPromoteDirection("both")}
-                >
-                  Both ↔
-                </button>
-              </div>
-              <div className="truncate rounded bg-[var(--background)]/40 px-2 py-0.5 text-[0.65rem] text-[var(--muted-foreground)]">
-                {promoteDirection === "both" ? (
-                  <>
-                    Creates:{" "}
-                    <strong className="text-[var(--foreground)]">
-                      {relationDraft.trim() === "represents" ? activeNode.name : addOwnerLabel}
-                    </strong>{" "}
-                    ↔ {relationDraft} ↔ Other
-                  </>
-                ) : promoteDirection === "incoming" ? (
-                  <>
-                    Creates: Other — {relationDraft} →{" "}
-                    <strong className="text-[var(--foreground)]">
-                      {relationDraft.trim() === "represents" ? activeNode.name : addOwnerLabel}
-                    </strong>
-                  </>
-                ) : (
-                  <>
-                    Creates:{" "}
-                    <strong className="text-[var(--foreground)]">
-                      {relationDraft.trim() === "represents" ? activeNode.name : addOwnerLabel}
-                    </strong>{" "}
-                    — {relationDraft} → Other
-                  </>
-                )}
+                {(
+                  [
+                    ["outgoing", "This → Other"],
+                    ["incoming", "Other → This"],
+                    ["both", "Both ↔"],
+                  ] as const
+                ).map(([direction, label]) => (
+                  <button
+                    key={direction}
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
+                    disabled={linkRelation.trim() === "represents" && direction !== "incoming"}
+                    aria-pressed={linkDirection === direction}
+                    onClick={() => setLinkDirection(direction)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
           ) : null}

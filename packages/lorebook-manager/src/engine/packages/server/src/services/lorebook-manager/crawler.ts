@@ -25,7 +25,12 @@ import {
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { backgroundModelSignal, runInBackgroundQueue } from "./archivist.js";
-import { getCompendium, listCompendiums, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
+import {
+  CompendiumStoreError,
+  getCompendium,
+  listCompendiums,
+  LOREBOOK_MANAGER_PACKAGE_ID,
+} from "./compendiums-store.js";
 import { compendiumForChat } from "./live-claims.js";
 import { getLorebookManagerRuntime, type LorebookManagerDocumentStore } from "./package-runtime.js";
 import { comparableFact, createProposal, dismissProposal, listProposals } from "./proposals-store.js";
@@ -198,13 +203,16 @@ async function saveCrawlState(
     tidied?: readonly LmEntryNode[];
     tried?: readonly LmEntryNode[];
     untidy?: readonly string[];
+    reset?: boolean;
     advance?: { entryId: string; from: string; to: string };
   },
   sheets?: LmSheetOverrides,
 ): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { state: stored, revision } = await readState(documents, compendiumId);
-    const state = withoutEntries(stored, change.untidy ?? []);
+    const state: CrawlerState = change.reset
+      ? { crawled: {}, attempts: {} }
+      : withoutEntries(stored, change.untidy ?? []);
     if (change.advance) {
       const { entryId, from, to } = change.advance;
       if (state.crawled[entryId] !== from) return;
@@ -243,10 +251,19 @@ async function saveCrawlState(
     });
     if (updated) return;
   }
+  if (change.reset) throw new CompendiumStoreError("Crawler state kept changing; try again", 409);
   getLorebookManagerRuntime().logger.warn(
     "[lorebook-manager] Crawler state for %s kept changing; not saved",
     compendiumId,
   );
+}
+
+export async function resetCrawlerState(compendiumId: string): Promise<{ cleared: number }> {
+  const documents = getLorebookManagerRuntime().persistence.documents;
+  const { state } = await readState(documents, compendiumId);
+  const cleared = new Set([...Object.keys(state.crawled), ...Object.keys(state.attempts)]).size;
+  if (cleared > 0) await saveCrawlState(documents, compendiumId, { reset: true });
+  return { cleared };
 }
 
 async function recordRun(documents: LorebookManagerDocumentStore, record: LmCrawlerRunRecord): Promise<void> {

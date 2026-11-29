@@ -20,6 +20,7 @@ import {
   groundedSheetValue,
   listCrawlerRuns,
   redoLastCrawl,
+  resetCrawlerState,
   runCrawler,
   stopCrawler,
   untidiedEntryIds,
@@ -970,6 +971,71 @@ ${content}`)
     } finally {
       documents.update = updateDocument;
     }
+
+    // D5: Force re-tidy clears both tidied hashes and failed-attempt hashes without changing applied edits.
+    books.push({
+      id: "reset-book",
+      data: { name: "Reset", category: "world" },
+      entries: [
+        { id: "reset-a", name: "Reset Alpha", keys: ["Reset Alpha"], content: "Alpha's applied edits.", tag: "lore" },
+        { id: "reset-b", name: "Reset Beta", keys: ["Reset Beta"], content: "Beta's existing prose.", tag: "lore" },
+      ],
+    });
+    const resetCompendium = await createCompendium(documents, { name: "Reset", lorebookIds: ["reset-book"] });
+    assert.deepEqual(await resetCrawlerState(resetCompendium.id), { cleared: 0 }, "no stored state is a no-op");
+    await saveSettings(documents, { crawler: { batchSize: 10 } });
+    answer = (prompt) =>
+      JSON.stringify({ entries: [{ id: shortId(prompt, "Reset Alpha"), description: "Alpha's summary." }] });
+    await runCrawler(resetCompendium.id);
+    const resetProposal = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "reset-a")!;
+    await dismissProposal(documents, resetProposal.id);
+    assert.equal(await countUntidied(resetCompendium.id), 1);
+    const stateId = `crawler_state:${resetCompendium.id}`;
+    const stateBefore = await documents.getById("lorebook-manager", stateId);
+    const beforeData = stateBefore!.data as { crawled: Record<string, string>; attempts: Record<string, unknown> };
+    assert.ok(beforeData.crawled["reset-a"]);
+    assert.ok(beforeData.attempts["reset-b"]);
+    const resetEntries = structuredClone(books.at(-1)!.entries);
+    documents.update = async (input) => (input.id === stateId ? null : updateDocument(input));
+    try {
+      await assert.rejects(resetCrawlerState(resetCompendium.id), { statusCode: 409 });
+      assert.deepEqual(
+        (await documents.getById("lorebook-manager", stateId))!.data,
+        stateBefore!.data,
+        "an exhausted reset preserves stored progress and reports failure",
+      );
+    } finally {
+      documents.update = updateDocument;
+    }
+    // A CAS conflict must re-read and clear the latest hashes too.
+    let resetWrites = 0;
+    documents.update = async (input) => {
+      if (input.id === stateId && resetWrites++ === 0) return null;
+      return updateDocument(input);
+    };
+    try {
+      assert.deepEqual(await resetCrawlerState(resetCompendium.id), { cleared: 2 });
+      assert.equal(resetWrites, 2);
+    } finally {
+      documents.update = updateDocument;
+    }
+    const stateAfter = await documents.getById("lorebook-manager", stateId);
+    assert.deepEqual(stateAfter!.data, { compendiumId: resetCompendium.id, crawled: {}, attempts: {} });
+    assert.equal(await countUntidied(resetCompendium.id), 2);
+    assert.deepEqual((await untidiedEntryIds(["reset-book"])).sort(), ["reset-a", "reset-b"]);
+    assert.deepEqual(books.at(-1)!.entries, resetEntries, "Force re-tidy preserves applied content");
+    assert.deepEqual(await resetCrawlerState(resetCompendium.id), { cleared: 0 }, "reset is idempotent");
+    answer = (prompt) =>
+      JSON.stringify({
+        entries: ["Reset Alpha", "Reset Beta"].map((name) => ({
+          id: shortId(prompt, name),
+          description: `${name} summary.`,
+        })),
+      });
+    const fresh = await runCrawler(resetCompendium.id);
+    assert.equal(fresh.status, "done");
+    assert.deepEqual(fresh.run!.entryIds!.sort(), ["reset-a", "reset-b"]);
+    assert.equal(await countUntidied(resetCompendium.id), 0);
 
     // Deactivation clears every pending debounce timer and resolves all callers with the runtime unbound.
     await saveSettings(documents, { crawler: { trigger: "after_archivist" } });

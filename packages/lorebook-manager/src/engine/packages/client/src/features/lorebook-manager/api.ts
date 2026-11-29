@@ -338,6 +338,17 @@ export async function runCrawlerApi(compendiumId: string): Promise<{ status: str
   return (await response.json()) as { status: string; run: LmCrawlerRunRecord | null };
 }
 
+export async function resetCrawlerApi(compendiumId: string): Promise<{ cleared: number }> {
+  const response = await fetch(`${API_ROOT}/crawler/reset`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify({ compendiumId }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return (await response.json()) as { cleared: number };
+}
+
 /** Redo last batch: dismisses its waiting suggestions and asks the model again about its entries. */
 export async function redoCrawlerApi(
   compendiumId: string,

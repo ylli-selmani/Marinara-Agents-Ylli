@@ -1,3 +1,4 @@
+import { buildUnifiedMentionGroups } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/inspector-mentions.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
@@ -235,6 +236,71 @@ const nodes: LmGraphNode[] = [
     relationships: {},
   },
 ];
+
+// D5: cards and represents stubs share canonical, unlinked mention rows.
+{
+  const entry = nodes[0] as LmEntryNode;
+  const card = nodes[2]!;
+  const stub: LmEntryNode = { ...entry, ref: "lore:stub", id: "stub", relationships: { [card.ref]: "represents" } };
+  const otherCard = { ...card, ref: "persona:other", id: "other", nodeType: "persona" as const };
+  const otherStub: LmEntryNode = {
+    ...entry,
+    ref: "lore:other-stub",
+    id: "other-stub",
+    relationships: { [otherCard.ref]: "represents" },
+  };
+  const stubByEntityRef = new Map([
+    [card.ref, stub],
+    [otherCard.ref, otherStub],
+  ]);
+  const allNodesByRef = new Map([entry, card, stub, otherCard, otherStub].map((node) => [node.ref, node]));
+  const mention = (sourceRef: string, targetRef: string): LmGraphEdge => ({
+    kind: "mention",
+    sourceRef,
+    targetRef,
+    relation: "mentions",
+    matchedText: "name",
+  });
+  const emptyGroups = { mutual: [], outgoing: [], incoming: [] };
+  const input = {
+    activeNode: card,
+    cardStub: stub,
+    stubByEntityRef,
+    allNodesByRef,
+    explicitGroups: emptyGroups,
+    mentionEdges: [mention(entry.ref, card.ref)],
+  };
+  assert.equal(
+    buildUnifiedMentionGroups({ ...input, explicitGroups: { ...emptyGroups, incoming: [{ sourceRef: entry.ref }] } })
+      .incoming.length,
+    0,
+    "a link to the card's stub suppresses the card mention",
+  );
+  for (const explicitGroups of [
+    { ...emptyGroups, outgoing: [{ targetRef: otherCard.ref }] },
+    { ...emptyGroups, mutual: [{ otherRef: otherStub.ref }] },
+  ]) {
+    assert.equal(
+      buildUnifiedMentionGroups({ ...input, explicitGroups, mentionEdges: [mention(card.ref, otherStub.ref)] }).outgoing
+        .length,
+      0,
+      "explicit card and stub links suppress the same canonical neighbor",
+    );
+  }
+  const twins = [mention(card.ref, otherCard.ref), mention(stub.ref, otherStub.ref), mention(card.ref, stub.ref)];
+  const merged = buildUnifiedMentionGroups({ ...input, mentionEdges: twins });
+  assert.equal(merged.outgoing.length, 1);
+  assert.equal(merged.outgoing[0]!.targetRef, otherStub.ref, "Promote targets the other entity's stub");
+  const mutual = buildUnifiedMentionGroups({ ...input, mentionEdges: [...twins, mention(otherCard.ref, stub.ref)] });
+  assert.equal(mutual.mutual.length, 1);
+  assert.equal(mutual.mutual[0]!.otherRef, otherStub.ref);
+  assert.equal(mutual.outgoing.length + mutual.incoming.length, 0);
+  const fromStub = buildUnifiedMentionGroups({ ...input, activeNode: stub, cardStub: null, mentionEdges: twins });
+  assert.equal(fromStub.outgoing.length, 1, "the stub also includes card mentions and ignores internal twins");
+  const unstubbed = buildUnifiedMentionGroups({ ...input, cardStub: null, stubByEntityRef: new Map() });
+  assert.equal(unstubbed.incoming.length, 1, "an unstubbed card keeps unlinked mentions");
+  assert.equal(unstubbed.incoming[0]!.edge.sourceRef, entry.ref);
+}
 
 const explicitEdges: LmGraphEdge[] = [
   { kind: "explicit", sourceRef: "lore:e1", targetRef: "lore:e2", relation: "contains" },
@@ -1250,6 +1316,68 @@ assert.ok(
     "↔ part_of sibling hitchhikes as 2-hop",
   );
   assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "1-way part_of does not hitchhike");
+
+  // D5: loose "kitty" text/semantic hits cannot seed Fel's graph cascade.
+  const fel = makeEntry("fel", "Fel", {
+    relationships: { base: "part_of", belongings: "part_of", calendar: "part_of" },
+  });
+  const base = makeEntry("base", "Relationships Base", {
+    content: "kitty kitty kitty",
+    relationships: { fel: "part_of" },
+  });
+  const belongings = makeEntry("belongings", "Fel's Belongings", {
+    content: "kitty kitty kitty",
+    relationships: { fel: "part_of" },
+  });
+  const calendar = makeEntry("calendar", "Fel's Calendar", { relationships: { fel: "part_of" } });
+  const kittyNeighbor = makeEntry("kitty-neighbor", "Favorite Toy", { relationships: { kitty: "part_of" } });
+  const keywordKitty = { ...kitty, relationships: { "kitty-neighbor": "part_of" } };
+  for (const semanticOnly of [false, true]) {
+    const looseBase = semanticOnly ? { ...base, content: "Social records." } : base;
+    const looseBelongings = semanticOnly ? { ...belongings, content: "Personal possessions." } : belongings;
+    const loose = simulateLorebookRetrieval(
+      {
+        ...simPayload,
+        nodes: [
+          keywordKitty,
+          kittyNeighbor,
+          looseBase,
+          looseBelongings,
+          fel,
+          calendar,
+          ...Array.from({ length: 24 }, (_, i) => makeEntry(`background-${i}`, `Background ${i}`)),
+        ],
+      },
+      {
+        queryText: "kitty",
+        activeCharacterIds: [],
+        tokenBudget: 4000,
+        maxOneHop: 10,
+        maxTextHits: 6,
+        bm25Strictness: "loose",
+        semanticScores: semanticOnly ? { [base.ref]: 0.99, [belongings.ref]: 0.99 } : undefined,
+      },
+    );
+    for (const textHit of [base, belongings]) {
+      const hit = loose.activated.find((item) => item.entry.ref === textHit.ref);
+      assert.ok(hit && (semanticOnly || hit.score >= 2.2), "fixture includes the expected loose text hit");
+      assert.ok(
+        hit.reasons.every(
+          (reason) => reason.kind !== "keyword" && reason.kind !== "location" && reason.kind !== "constant",
+        ),
+      );
+    }
+    assert.ok(!loose.activated.some((item) => item.entry.ref === fel.ref), "loose hits do not pull Fel by 1-hop");
+    assert.ok(
+      !loose.activated.some((item) => item.entry.ref === calendar.ref),
+      "loose hits do not pull Fel's Calendar by 2-hop",
+    );
+    assert.equal(
+      loose.activated.find((item) => item.entry.ref === kittyNeighbor.ref)?.tier,
+      "graph_1hop",
+      "keyword Kitty still pulls its own neighbor",
+    );
+  }
 
   // CR fixes [19, 27]: disabled stub must not seed inherited links; 2-hop skips if its 1-hop parent fails budget.
   const disabledStub = makeEntry("disabled-stub", "Disabled Card Stub", {

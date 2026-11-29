@@ -981,7 +981,10 @@ export function simulateLorebookRetrieval(
 
   const seedEntries = new Map<string, { viaCardName?: string; seedScore: number; matchedLocation: boolean }>();
   for (const [ref, direct] of directCandidates) {
-    if (direct.score >= 2.2) {
+    const isConfirmedSeed = direct.reasons.some(
+      (reason) => reason.kind === "keyword" || reason.kind === "location" || reason.kind === "constant",
+    );
+    if (isConfirmedSeed && direct.score >= 2.2) {
       seedEntries.set(ref, {
         viaCardName: cardInheritedSeeds.get(ref),
         seedScore: Math.min(1.5, Math.max(0.75, direct.score / 10)),

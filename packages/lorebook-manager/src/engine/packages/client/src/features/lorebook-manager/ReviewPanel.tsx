@@ -51,7 +51,7 @@ const STATUS_LABEL: Record<LmProposalStatus, string> = {
 };
 
 const FIELD_LABEL: Record<string, string> = {
-  name: "Name",
+  name: "Title",
   content: "Content",
   newFacts: "New facts",
   fieldEdits: "Field edits",
@@ -71,7 +71,7 @@ const FIELD_LABEL: Record<string, string> = {
 };
 
 /** Fields Review lets you trim or reword before Apply; the server takes only less, a relation or reworded text. */
-const TEXT_FIELDS = new Set(["description", "tag"]);
+const TEXT_FIELDS = new Set(["name", "description", "tag"]);
 const LIST_FIELDS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
 /** Review excludes stub bindings and user-only gates; `related_to` remains available by hand. */
 const EDIT_RELATIONS = LM_RELATIONS.filter((relation) => relation.value !== "represents" && relation.userOnly !== true);
@@ -554,17 +554,51 @@ function ProposalCard({
               {leftOut ? null : (
                 <dd className="space-y-0.5 whitespace-pre-wrap break-words">
                   {previous !== undefined && !isBlank(previous) && !Array.isArray(next) ? (
-                    <div className="text-[var(--muted-foreground)] line-through">{formatValue(previous)}</div>
-                  ) : null}
-                  <FieldValue
-                    field={field}
-                    value={next}
-                    editable={editable}
-                    onChange={(value) => setDraft((draftValue) => ({ ...draftValue, [field]: value }))}
-                    linkTargets={linkTargets}
-                    sourceRef={proposal.targetEntryId ? `lore:${proposal.targetEntryId}` : undefined}
-                    usedKeys={usedKeys}
-                  />
+                    field === "name" && editable && typeof next === "string" ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="shrink-0 text-[var(--muted-foreground)] line-through">
+                          {formatValue(previous)}
+                        </span>
+                        <span aria-hidden="true" className="shrink-0 text-[var(--muted-foreground)]">
+                          →
+                        </span>
+                        <div className="min-w-[10rem] flex-1">
+                          <FieldValue
+                            field={field}
+                            value={next}
+                            editable={editable}
+                            onChange={(value) => setDraft((draftValue) => ({ ...draftValue, [field]: value }))}
+                            linkTargets={linkTargets}
+                            sourceRef={proposal.targetEntryId ? `lore:${proposal.targetEntryId}` : undefined}
+                            usedKeys={usedKeys}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="contents">
+                        <div className="text-[var(--muted-foreground)] line-through">{formatValue(previous)}</div>
+                        <FieldValue
+                          field={field}
+                          value={next}
+                          editable={editable}
+                          onChange={(value) => setDraft((draftValue) => ({ ...draftValue, [field]: value }))}
+                          linkTargets={linkTargets}
+                          sourceRef={proposal.targetEntryId ? `lore:${proposal.targetEntryId}` : undefined}
+                          usedKeys={usedKeys}
+                        />
+                      </div>
+                    )
+                  ) : (
+                    <FieldValue
+                      field={field}
+                      value={next}
+                      editable={editable}
+                      onChange={(value) => setDraft((draftValue) => ({ ...draftValue, [field]: value }))}
+                      linkTargets={linkTargets}
+                      sourceRef={proposal.targetEntryId ? `lore:${proposal.targetEntryId}` : undefined}
+                      usedKeys={usedKeys}
+                    />
+                  )}
                 </dd>
               )}
             </div>

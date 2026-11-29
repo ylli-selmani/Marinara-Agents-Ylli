@@ -408,17 +408,28 @@ export interface LmConnectionSummary {
   id: string;
   name: string;
   provider: string;
+  model?: string | null;
+  embeddingModel?: string | null;
+  embeddingBaseUrl?: string | null;
 }
 
 /** Providers that can't answer a chat completion (the Librarian's picker leaves them out, like Saucelings'). */
-const NON_TEXT_PROVIDERS = new Set(["image_generation", "video_generation", "audio", "decision"]);
+const NON_TEXT_PROVIDERS = new Set(["image_generation", "video_generation", "audio", "audio_generation", "decision"]);
+
+function isEmbeddingOnlyConnection(row: LmConnectionSummary): boolean {
+  const hasEmbedding = Boolean(row.embeddingModel?.trim() || row.embeddingBaseUrl?.trim());
+  const hasChatModel = Boolean(row.model?.trim());
+  return hasEmbedding && !hasChatModel;
+}
 
 /** The user's text connections, for the Librarian's connection picker. */
 export async function fetchTextConnections(): Promise<LmConnectionSummary[]> {
   const response = await fetch("/api/connections", { credentials: "same-origin", headers: getAdminSecretHeader() });
   if (!response.ok) throw new Error(await readErrorMessage(response));
   const rows = (await response.json()) as LmConnectionSummary[];
-  return Array.isArray(rows) ? rows.filter((row) => !NON_TEXT_PROVIDERS.has(row.provider)) : [];
+  return Array.isArray(rows)
+    ? rows.filter((row) => !NON_TEXT_PROVIDERS.has(row.provider) && !isEmbeddingOnlyConnection(row))
+    : [];
 }
 
 export async function indexSemanticApi(lorebookIds: string[]): Promise<LmSemanticIndexStatus> {

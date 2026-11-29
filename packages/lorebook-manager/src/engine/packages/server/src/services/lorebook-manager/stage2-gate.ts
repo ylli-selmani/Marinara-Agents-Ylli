@@ -207,7 +207,7 @@ async function decisionRejects(
   if (!decisions) return "unavailable";
   const asked = candidates.slice(0, GATE_MAX_DECISION_QUESTIONS);
   const questions = asked.map((item, index) => {
-    const question = `Is the lore entry "${item.entry.name}" relevant to what is happening in the story right now? Entry: ${summaryOf(item)}`;
+    const question = `Would the lore entry "${item.entry.name}" meaningfully help write the next reply for what is happening right now? Entry: ${summaryOf(item)}`;
     return {
       id: `e${index + 1}`,
       question: question.length > MAX_QUESTION_CHARS ? `${question.slice(0, MAX_QUESTION_CHARS - 1)}…` : question,
@@ -265,13 +265,30 @@ async function librarianRejects(
         content: `<scene>\n${sceneText(context)}\n</scene>\n\n<candidates>\nid | name | tag | keys | summary\n${rows.join("\n")}\n</candidates>`,
       },
     ],
-    { temperature: 0, maxTokens: 300, signal },
+    { temperature: 0, maxTokens: 600, signal },
   );
+  if (completion.finishReason === "length") return "unreadable";
   const parsed = completion.content ? safeParse(completion.content) : null;
-  const keep =
-    parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { keep?: unknown }).keep : undefined;
-  if (!Array.isArray(keep)) return "unreadable";
-  const kept = new Set(keep.filter((id): id is string => typeof id === "string").map((id) => id.trim()));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unreadable";
+  const allowedIds = new Set(candidates.map((_item, index) => `e${index + 1}`));
+  const record = parsed as { drop?: unknown; keep?: unknown };
+  if (Array.isArray(record.drop)) {
+    const droppedIds = new Set(
+      record.drop
+        .filter((id): id is string => typeof id === "string")
+        .map((id) => id.trim())
+        .filter((id) => allowedIds.has(id)),
+    );
+    return {
+      rejected: candidates.filter((_item, index) => droppedIds.has(`e${index + 1}`)).map((item) => item.entry.ref),
+      model: model.model,
+    };
+  }
+  if (!Array.isArray(record.keep)) return "unreadable";
+  const rawKeep = record.keep.filter((id): id is string => typeof id === "string").map((id) => id.trim());
+  // Fail open if a custom keep-format response references unrecognized IDs rather than dropping every candidate.
+  if (rawKeep.some((id) => !allowedIds.has(id))) return "unreadable";
+  const kept = new Set(rawKeep);
   return {
     rejected: candidates.filter((_item, index) => !kept.has(`e${index + 1}`)).map((item) => item.entry.ref),
     model: model.model,
@@ -382,7 +399,8 @@ export async function runStage2Gate(
   const mode = settings.stage2Gate;
   if (mode === "instant") return { result, info: null };
   const candidates = gateCandidates(result);
-  const base = { mode, checked: candidates.length, dropped: [] as LmGateRunInfo["dropped"], ms: 0 };
+  const checked = mode === "decision" ? Math.min(candidates.length, GATE_MAX_DECISION_QUESTIONS) : candidates.length;
+  const base = { mode, checked, dropped: [] as LmGateRunInfo["dropped"], ms: 0 };
   if (candidates.length === 0) return { result, info: { ...base, status: "nothing_to_check" } };
 
   const connectionId = mode === "librarian" ? settings.librarianConnectionId : null;

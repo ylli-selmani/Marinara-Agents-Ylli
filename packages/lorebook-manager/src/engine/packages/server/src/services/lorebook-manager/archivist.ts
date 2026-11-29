@@ -3,13 +3,19 @@ import {
   representedCardIds,
   representedPersonaIds,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
-import { ENTITY_FAMILIES } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { ENTITY_FAMILIES, type EntityFamily } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
+  categoryMatchedTags,
+  resolveEntryPlacementGroup,
+} from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
+import {
+  applyFieldEdits,
   cardStateFields,
-  stubSheetFields,
   createSheetContent,
+  normalizeFieldEdits,
   sheetFields,
   sheetFieldEdits,
+  stubSheetFields,
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
@@ -22,6 +28,7 @@ import type {
   LmCompendium,
   LmEntryNode,
   LmGraphPayload,
+  LmPlacementSettings,
   LmProposal,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
@@ -87,8 +94,6 @@ export function backgroundModelSignal(signal?: AbortSignal): AbortSignal {
 
 export const ARCHIVIST_RUN_DOC_KIND = "archivist_run";
 export const ARCHIVIST_STATE_DOC_KIND = "archivist_state";
-
-type Category = (typeof ARCHIVIST_CATEGORIES)[number];
 
 // ── One background model call at a time for the whole package (the Crawler will queue here too). ──
 // The in-turn gate stays outside: it has its own short deadline and must never wait behind a long Archivist call.
@@ -515,6 +520,7 @@ export function archivistUserPrompt(
   window: readonly LorebookManagerMessageRecord[],
   sheets?: LmSheetOverrides,
   stubCardNames: ReadonlyMap<string, string> = new Map(),
+  options?: { backfill?: boolean; placement?: LmPlacementSettings },
 ): string {
   const entries = candidates
     .map((entry, index) => {
@@ -537,16 +543,52 @@ export function archivistUserPrompt(
   const templates = ENTITY_FAMILIES.map(
     (family) => `${family} sheet: ${sheetFields(family, sheets).join(", ") || "prose"}`,
   );
-  const entrySheets = candidates.map(
-    (entry, index) =>
-      `c${index + 1} sheet: ${(representedCardIds(entry.relationships).length ? stubSheetFields(sheets) : sheetFields(entry.inferredFamily ?? entry.family, sheets)).join(", ") || "prose"}`,
-  );
+  const customTemplates = (options?.placement?.groups ?? [])
+    .filter((group) => !ENTITY_FAMILIES.includes(group.id.trim().toLowerCase() as EntityFamily))
+    .map((group) => {
+      const id = group.id.trim().toLowerCase();
+      return `${id} sheet: ${sheetFields(id, sheets).join(", ") || "prose"}`;
+    });
+  const entrySheets = candidates.map((entry, index) => {
+    const familyOrGroup = options?.placement
+      ? resolveEntryPlacementGroup(entry, options.placement).id
+      : (entry.inferredFamily ?? entry.family);
+    const fields = isStubRelationships(entry.relationships)
+      ? stubSheetFields(sheets)
+      : sheetFields(familyOrGroup, sheets);
+    return `c${index + 1} sheet: ${fields.join(", ") || "prose"}`;
+  });
   return [
-    `<sheets>\n${[...templates, ...entrySheets].join("\n")}\n</sheets>`,
+    ...(options?.backfill
+      ? ["<mode>backfill: reading older messages — do not replace an existing Currently field with older state</mode>"]
+      : []),
+    `<sheets>\n${[...templates, ...customTemplates, ...entrySheets].join("\n")}\n</sheets>`,
     `<entries>\n${entries || "(none)"}\n</entries>`,
     `<directory>\nid | name | tag | keys\n${rows.join("\n") || "(none)"}\n</directory>`,
     `<messages>\n${messages}\n</messages>`,
   ].join("\n\n");
+}
+
+function configuredCategories(placement?: LmPlacementSettings): {
+  categories: string[];
+  tagToCategory: Map<string, string>;
+} {
+  const categories = [...ARCHIVIST_CATEGORIES] as string[];
+  const seen = new Set(categories.map((item) => item.toLowerCase()));
+  const tagToCategory = new Map<string, string>();
+  for (const cat of ARCHIVIST_CATEGORIES) tagToCategory.set(cat.toLowerCase(), cat);
+  for (const group of placement?.groups ?? []) {
+    const id = group.id.trim().toLowerCase();
+    if (!id || id === "lore") continue;
+    if (!seen.has(id)) {
+      seen.add(id);
+      categories.push(id);
+    }
+    for (const tag of categoryMatchedTags(group)) {
+      if (!tagToCategory.has(tag)) tagToCategory.set(tag, id);
+    }
+  }
+  return { categories, tagToCategory };
 }
 
 function safeParse(raw: string): unknown {
@@ -576,7 +618,7 @@ export function sameName(a: string, b: string): boolean {
 }
 
 /** The Compendium book a new entry lands in: one whose category fits, else the first. */
-function bookFor(category: Category, compendium: LmCompendium, payload: LmGraphPayload): string {
+function bookFor(category: string, compendium: LmCompendium, payload: LmGraphPayload): string {
   const books = compendium.lorebookIds
     .map((id) => payload.lorebooks.find((book) => book.id === id))
     .filter((book): book is NonNullable<typeof book> => Boolean(book));
@@ -729,6 +771,24 @@ export async function runArchivist(
     ...candidates.map((entry, index) => [`c${index + 1}`, entry] as const),
   ]);
 
+  const [pendingProposals, dismissedProposals] = await Promise.all([
+    listProposals(documents, "pending"),
+    listProposals(documents, "dismissed"),
+  ]);
+  const archivistPending = pendingProposals.filter((proposal) => proposal.source === "archivist");
+  const archivistDismissed = dismissedProposals.filter((proposal) => proposal.source === "archivist");
+  const { categories: allowedCategories, tagToCategory } = configuredCategories(settings.placement);
+  const hasCustomCategories = allowedCategories.length > ARCHIVIST_CATEGORIES.length;
+  // Overlay pending field edits for the prompt so backfill / consecutive runs don't re-suggest the same changes,
+  // while keeping `candidates` pointing at real stored content for `from` baseline diffs.
+  const promptCandidates = candidates.map((entry) => {
+    const open = archivistPending.find(
+      (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === entry.id,
+    );
+    const pendingEdits = open ? normalizeFieldEdits(open.patch.fieldEdits) : [];
+    return pendingEdits.length > 0 ? { ...entry, content: applyFieldEdits(entry.content, pendingEdits) } : entry;
+  });
+
   // Diff: one model call.
   const failed = async (detail: string, model: string | null): Promise<ArchivistOutcome> => {
     if (options.signal?.aborted) return aborted();
@@ -753,8 +813,21 @@ export async function runArchivist(
     modelName = model.model;
     const completion = await model.chatComplete(
       [
-        { role: "system", content: composePrompt("archivist", settings.prompts) },
-        { role: "user", content: archivistUserPrompt(candidates, directory, window, settings.sheets, stubCardNames) },
+        {
+          role: "system",
+          content: composePrompt(
+            "archivist",
+            settings.prompts,
+            hasCustomCategories ? { categories: allowedCategories } : undefined,
+          ),
+        },
+        {
+          role: "user",
+          content: archivistUserPrompt(promptCandidates, directory, window, settings.sheets, stubCardNames, {
+            backfill,
+            placement: settings.placement,
+          }),
+        },
       ],
       {
         ...(archivist.temperature === null ? {} : { temperature: archivist.temperature }),
@@ -785,12 +858,6 @@ export async function runArchivist(
   const proposalIds: string[] = [];
   let updates = 0;
   let creates = 0;
-  const [pendingProposals, dismissedProposals] = await Promise.all([
-    listProposals(documents, "pending"),
-    listProposals(documents, "dismissed"),
-  ]);
-  const archivistPending = pendingProposals.filter((proposal) => proposal.source === "archivist");
-  const archivistDismissed = dismissedProposals.filter((proposal) => proposal.source === "archivist");
   // Re-read after the model call: approval may have been enabled while it was thinking.
   const currentChat = typeof persistence.getChat === "function" ? await persistence.getChat(chatId) : null;
   const automatic =
@@ -824,16 +891,32 @@ export async function runArchivist(
     const open = archivistPending.find(
       (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === entry.id,
     );
-    const fresh = sheetFieldEdits(
+    const existingEdits = open ? normalizeFieldEdits(open.patch.fieldEdits) : [];
+    const entryFamilyOrGroup = resolveEntryPlacementGroup(entry, settings.placement).id;
+    const rawEdits = sheetFieldEdits(
       entry.content,
       isStubRelationships(entry.relationships)
         ? stubSheetFields(settings.sheets)
-        : sheetFields(entry.inferredFamily ?? entry.family, settings.sheets),
+        : sheetFields(entryFamilyOrGroup, settings.sheets),
       item.fields,
       Boolean(open),
     );
+    const fresh = rawEdits
+      .filter((edit) => {
+        if (backfill && edit.from !== null && edit.field.toLowerCase() === "currently") {
+          skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept newer Currently during backfill" });
+          return false;
+        }
+        return true;
+      })
+      .filter((edit) => {
+        const prior = existingEdits.find((existing) => existing.field.toLowerCase() === edit.field.toLowerCase());
+        return !prior || prior.to !== edit.to;
+      });
     if (fresh.length === 0) {
-      skipped.push({ name: entry.name, why: "already known" });
+      if (rawEdits.length === fresh.length || rawEdits.length === 0) {
+        skipped.push({ name: entry.name, why: "already known" });
+      }
       continue;
     }
     if (options.signal?.aborted) return aborted();
@@ -872,10 +955,8 @@ export async function runArchivist(
   for (const raw of (Array.isArray(parsed.creates) ? parsed.creates : []).slice(0, MAX_CREATES)) {
     const item = asRecord(raw);
     const name = cleanText(item.name, 80);
-    const rawCategory = cleanText(item.category, 20).toLowerCase();
-    const category: Category = (ARCHIVIST_CATEGORIES as readonly string[]).includes(rawCategory)
-      ? (rawCategory as Category)
-      : "concept";
+    const rawCategory = cleanText(item.category, 40).toLowerCase();
+    const category: string = tagToCategory.get(rawCategory) ?? "concept";
     const entity =
       category === "character" &&
       activeEntities.find((item) =>

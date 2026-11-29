@@ -167,7 +167,7 @@ function resolveCrawlerAdditions(
   return resolved;
 }
 
-const EDITABLE_TEXT = new Set(["description", "tag"]);
+const EDITABLE_TEXT = new Set(["name", "description", "tag"]);
 const EDITABLE_LISTS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
 const EDITABLE_RELATIONS = new Set(
   LM_RELATIONS.filter((relation) => relation.value !== "represents" && relation.userOnly !== true).map(
@@ -286,7 +286,10 @@ export function narrowPatch(
     const proposed = next[field];
     if (EDITABLE_TEXT.has(field)) {
       const text = typeof proposed === "string" ? proposed.replace(/\s+/gu, " ").trim() : "";
-      if (text) result[field] = field === "tag" ? text.toLowerCase().slice(0, 40) : text.slice(0, 400);
+      if (text) {
+        result[field] =
+          field === "tag" ? text.toLowerCase().slice(0, 40) : field === "name" ? text.slice(0, 80) : text.slice(0, 400);
+      }
       continue;
     }
     if (field === "fieldEdits") {
@@ -612,12 +615,43 @@ export async function applyProposal(
       fieldEdits: _fieldEdits,
       ...fields
     } = resolveCrawlerAdditions(proposal.patch, current, proposal.source);
+    if (typeof fields.name === "string" && proposal.source === "crawler") {
+      const currentName = typeof current.name === "string" ? current.name.trim() : "";
+      const expectedName = proposal.entryName.trim();
+      const nextName = fields.name.replace(/\s+/gu, " ").trim().slice(0, 80);
+      if (!nextName || (expectedName && comparableFact(currentName) !== comparableFact(expectedName))) {
+        delete fields.name;
+      } else {
+        const collision = (book?.entries ?? []).some((entry) => {
+          const rec = asRecord(entry);
+          return (
+            rec.id !== proposal.targetEntryId &&
+            typeof rec.name === "string" &&
+            comparableFact(rec.name) === comparableFact(nextName)
+          );
+        });
+        if (collision) throw new CompendiumStoreError("Another entry in this lorebook already has that title", 409);
+        fields.name = nextName;
+      }
+    }
     const facts = factsOf(proposal.patch);
     const content = typeof current.content === "string" ? current.content : "";
-    const present = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
+    const parsedLines = parseSheetLines(content);
+    const present = new Set(parsedLines.map((line) => line.field.toLowerCase()));
+    const currentLineValues = new Map(parsedLines.map((line) => [line.field.toLowerCase(), line.value]));
     const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
       (edit) => proposal.source !== "crawler" || !present.has(edit.field.toLowerCase()),
     );
+    if (appliedBy === "automatic" && proposal.source === "archivist") {
+      const stale = fieldEdits.some(
+        (edit) =>
+          edit.from !== null &&
+          comparableFact(currentLineValues.get(edit.field.toLowerCase()) ?? "") !== comparableFact(edit.from),
+      );
+      if (stale) {
+        throw new CompendiumStoreError("Field changed since this suggestion was made; review it before applying", 409);
+      }
+    }
     const patch =
       facts.length > 0 || fieldEdits.length > 0
         ? { ...fields, content: applyFieldEdits(mergeNewFacts(content, facts), fieldEdits) }
@@ -647,11 +681,15 @@ export async function applyProposal(
       throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
     const crawlerFill = proposal.source === "crawler" && fieldEdits.length > 0;
-    const sheets = crawlerFill ? (await getSettings(documents)).sheets : undefined;
+    const crawlerSettings = crawlerFill ? await getSettings(documents) : undefined;
     const hashOf = (data: Record<string, unknown>) =>
       crawlHash(
         {
+          id: proposal.targetEntryId ?? "",
           name: typeof data.name === "string" ? data.name : "",
+          tag: typeof data.tag === "string" ? data.tag : "",
+          ...(typeof data.outletName === "string" ? { outletName: data.outletName } : {}),
+          ...(typeof data.position === "number" ? { position: data.position } : {}),
           content: typeof data.content === "string" ? data.content : "",
           relationships: asRecord(data.relationships) as Record<string, string>,
           ...classifyEntryWithFallback(
@@ -659,7 +697,8 @@ export async function applyProposal(
             typeof book?.data.category === "string" ? book.data.category : "",
           ),
         },
-        sheets,
+        crawlerSettings?.sheets,
+        crawlerSettings?.placement,
       );
     const preApplyHash = crawlerFill ? hashOf(current) : "";
     let postApplyHash = "";

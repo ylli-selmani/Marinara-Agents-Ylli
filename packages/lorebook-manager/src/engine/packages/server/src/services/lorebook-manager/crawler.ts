@@ -15,8 +15,10 @@ import type {
   LmEntityNode,
   LmEntryNode,
   LmGraphPayload,
+  LmPlacementSettings,
   LmProposal,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { resolveEntryPlacementGroup } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   stubSheetFields,
   parseSheetLines,
@@ -105,34 +107,51 @@ const AFTER_ARCHIVIST_MAX_WAITS = 3;
 const stateDocId = (compendiumId: string) => `crawler_state:${compendiumId}`;
 const runDocId = (compendiumId: string) => `crawler_run:${compendiumId}`;
 
+const PLACEHOLDER_TITLE_RE = /^(?:(?:entry|untitled|item|note|lore|character|npc|location)\s*#?\d+|new entry)$/iu;
+const SPARSE_CONTENT_MIN_CHARS = 20;
+const TARGET_EXCERPT_CHARS = 120;
+
+export function isPlaceholderEntryTitle(name: string): boolean {
+  const trimmed = name.trim();
+  return trimmed.length > 0 && PLACEHOLDER_TITLE_RE.test(trimmed);
+}
+
 /**
  * Bumped when the Crawler's rules change enough to look again: every entry is untidied once (2: round 5's prompt, with
  * key removal, "always on" and no related_to; 3: round 6, summaries required, no part_of, key swaps; 4: tuning round 3,
  * links in their own call with target summaries, names never removed as keys; 5: grounded sheet fills, only for entries
  * with missing sheet lines; prose families and complete sheets stay at 4; 6: the same for stubs, now full character
- * sheets instead of state-only). Costs nothing until Tidy entries runs.
+ * sheets instead of state-only; 7: placeholder entry titles queued once for rename suggestions). Costs nothing until
+ * Tidy entries runs.
  */
 const CRAWLER_RULES_VERSION = 4;
 
 type CrawlEntry = Pick<LmEntryNode, "name" | "content"> &
-  Partial<Pick<LmEntryNode, "family" | "inferredFamily" | "relationships">>;
+  Partial<Pick<LmEntryNode, "id" | "tag" | "outletName" | "position" | "family" | "inferredFamily" | "relationships">>;
 
-function crawlerSheetFields(entry: CrawlEntry, sheets?: LmSheetOverrides): readonly string[] {
-  return isStubRelationships(entry.relationships ?? {})
-    ? stubSheetFields(sheets)
-    : sheetFields(entry.inferredFamily ?? entry.family, sheets);
+function crawlerSheetFields(
+  entry: CrawlEntry,
+  sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
+): readonly string[] {
+  if (isStubRelationships(entry.relationships ?? {})) return stubSheetFields(sheets);
+  if (placement && typeof entry.id === "string" && typeof entry.family === "string") {
+    const group = resolveEntryPlacementGroup(entry as LmEntryNode, placement);
+    return sheetFields(group.id, sheets);
+  }
+  return sheetFields(entry.inferredFamily ?? entry.family, sheets);
 }
-function crawlerMissingFields(entry: CrawlEntry, sheets?: LmSheetOverrides): string[] {
+function crawlerMissingFields(entry: CrawlEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string[] {
   if (!entry.content.trim()) return [];
   const present = new Set(parseSheetLines(entry.content).map((line) => line.field.toLowerCase()));
-  return crawlerSheetFields(entry, sheets).filter((field) => !present.has(field.toLowerCase()));
+  return crawlerSheetFields(entry, sheets, placement).filter((field) => !present.has(field.toLowerCase()));
 }
 
 /** What the model read of an entry: its name and content, under these rules. A change to either untidies it again. */
-export function crawlHash(entry: CrawlEntry, sheets?: LmSheetOverrides): string {
-  const missing = crawlerMissingFields(entry, sheets).length > 0;
+export function crawlHash(entry: CrawlEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string {
+  const missing = crawlerMissingFields(entry, sheets, placement).length > 0;
   const stub = isStubRelationships(entry.relationships ?? {});
-  const version = missing ? (stub ? 6 : 5) : CRAWLER_RULES_VERSION;
+  const version = isPlaceholderEntryTitle(entry.name) ? 7 : missing ? (stub ? 6 : 5) : CRAWLER_RULES_VERSION;
   const text = `${version}\n${entry.name}\n${entry.content}`;
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index++) {
@@ -152,9 +171,14 @@ interface CrawlerState {
 }
 
 /** Tries for the entry as it is now. */
-function triesOf(state: CrawlerState, entry: LmEntryNode, sheets?: LmSheetOverrides): number {
+function triesOf(
+  state: CrawlerState,
+  entry: LmEntryNode,
+  sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
+): number {
   const attempt = state.attempts[entry.id];
-  return attempt && attempt.hash === crawlHash(entry, sheets) ? attempt.count : 0;
+  return attempt && attempt.hash === crawlHash(entry, sheets, placement) ? attempt.count : 0;
 }
 
 /** The state with these entries untidied and their tries cleared (Redo, before its run is recorded). */
@@ -207,6 +231,7 @@ async function saveCrawlState(
     advance?: { entryId: string; from: string; to: string };
   },
   sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
 ): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { state: stored, revision } = await readState(documents, compendiumId);
@@ -219,11 +244,14 @@ async function saveCrawlState(
       state.crawled[entryId] = to;
     }
     for (const entry of change.tidied ?? []) {
-      state.crawled[entry.id] = crawlHash(entry, sheets);
+      state.crawled[entry.id] = crawlHash(entry, sheets, placement);
       delete state.attempts[entry.id];
     }
     for (const entry of change.tried ?? []) {
-      state.attempts[entry.id] = { hash: crawlHash(entry, sheets), count: triesOf(state, entry, sheets) + 1 };
+      state.attempts[entry.id] = {
+        hash: crawlHash(entry, sheets, placement),
+        count: triesOf(state, entry, sheets, placement) + 1,
+      };
     }
     const now = new Date().toISOString();
     const data = { compendiumId, crawled: state.crawled, attempts: state.attempts };
@@ -350,15 +378,19 @@ function untidied(
   state: CrawlerState,
   pending: readonly LmProposal[],
   sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
 ): LmEntryNode[] {
   const books = new Set(compendium.lorebookIds);
   const waiting = new Set(
     pending.filter((proposal) => proposal.source === "crawler").map((proposal) => proposal.targetEntryId),
   );
-  const tries = (entry: LmEntryNode) => triesOf(state, entry, sheets);
+  const tries = (entry: LmEntryNode) => triesOf(state, entry, sheets, placement);
   return payload.nodes
     .filter((node): node is LmEntryNode => node.nodeType === "lore" && books.has(node.lorebookId))
-    .filter((entry) => !entry.locked && !waiting.has(entry.id) && state.crawled[entry.id] !== crawlHash(entry, sheets))
+    .filter(
+      (entry) =>
+        !entry.locked && !waiting.has(entry.id) && state.crawled[entry.id] !== crawlHash(entry, sheets, placement),
+    )
     .map((entry, index) => ({ entry, index }))
     .sort((a, b) => tries(a.entry) - tries(b.entry) || gapScore(b.entry) - gapScore(a.entry) || a.index - b.index)
     .map((item) => item.entry);
@@ -375,7 +407,7 @@ export async function countUntidied(compendiumId: string): Promise<number> {
     listProposals(documents, "pending"),
     getSettings(documents),
   ]);
-  return untidied(payload, compendium, state, pending, settings.sheets).length;
+  return untidied(payload, compendium, state, pending, settings.sheets, settings.placement).length;
 }
 
 /**
@@ -410,7 +442,9 @@ export async function untidiedEntryIds(lorebookIds: readonly string[]): Promise<
     .filter((node): node is LmEntryNode => node.nodeType === "lore" && books.has(node.lorebookId))
     .filter(
       (entry) =>
-        !entry.locked && !waiting.has(entry.id) && !tidiedAs.get(entry.id)?.has(crawlHash(entry, settings.sheets)),
+        !entry.locked &&
+        !waiting.has(entry.id) &&
+        !tidiedAs.get(entry.id)?.has(crawlHash(entry, settings.sheets, settings.placement)),
     )
     .map((entry) => entry.id);
 }
@@ -421,8 +455,9 @@ export async function untidiedEntryIds(lorebookIds: readonly string[]): Promise<
 export const CRAWLER_SYSTEM = composePrompt("tidy");
 export const CRAWLER_LINKS_SYSTEM = composePrompt("links");
 
-function displayName(node: LmEntryNode | LmEntityNode): string {
-  return node.nodeType === "lore" ? node.name : `${node.name} (${node.nodeType === "persona" ? "persona" : "card"})`;
+function displayName(node: LmEntryNode | LmEntityNode, renamedName?: string): string {
+  if (node.nodeType === "lore") return renamedName ?? node.name;
+  return `${node.name} (${node.nodeType === "persona" ? "persona" : "card"})`;
 }
 
 /** The entry's links as the prompt shows them; related_to stays out, so the model doesn't copy round 5's. */
@@ -439,9 +474,10 @@ export function crawlerUserPrompt(
   /** How many entries in the Compendium have each key (compared loosely): a shared common word is a broad one. */
   keyUse: ReadonlyMap<string, number> = new Map(),
   sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
 ): string {
   const blocks = batch.map((entry, index) => {
-    const missing = crawlerMissingFields(entry, sheets);
+    const missing = crawlerMissingFields(entry, sheets, placement);
     const content = entry.content.length > CONTENT_CHARS ? `${entry.content.slice(0, CONTENT_CHARS)}…` : entry.content;
     const keys = entry.keys.map((key) => {
       const others = (keyUse.get(comparableFact(key)) ?? 1) - 1;
@@ -450,6 +486,7 @@ export function crawlerUserPrompt(
     });
     return [
       `[e${index + 1}] ${entry.name}`,
+      ...(isPlaceholderEntryTitle(entry.name) ? ["placeholder title: yes"] : []),
       `description: ${entry.description.trim() || "(none)"}`,
       `tag: ${entry.tag.trim() || "(none)"}`,
       ...(missing.length > 0 ? [`missing sheet lines: ${missing.join(", ")}`] : []),
@@ -469,13 +506,15 @@ export interface CrawlerLinkTarget {
 
 /**
  * The links call: each entry with targets, its summary (the one just suggested where it had none) and a shorter text;
- * each target with its own summary, so the model knows what it would link to.
+ * each target with its own summary (or a short content excerpt when unsummarized), so the model knows what it would link to.
  */
 export function crawlerLinksPrompt(
   batch: readonly LmEntryNode[],
   linkTargets: ReadonlyMap<string, readonly CrawlerLinkTarget[]>,
   nameOf: (ref: string) => string,
   summaryOf: (node: LmEntryNode | LmEntityNode) => string,
+  freshNames?: ReadonlyMap<string, string>,
+  draftSummaryIds?: ReadonlySet<string>,
 ): string {
   const blocks = batch.flatMap((entry, index) => {
     const targets = linkTargets.get(entry.ref) ?? [];
@@ -485,11 +524,23 @@ export function crawlerLinksPrompt(
     const targetLines = targets.map(({ shortId, node }) => {
       const tag = node.nodeType === "lore" ? node.tag.trim() : "";
       const summary = summaryOf(node);
-      return `- ${shortId} ${displayName(node)}${tag ? ` (${tag})` : ""}${summary ? `: ${summary}` : ""}`;
+      const renamed = node.nodeType === "lore" ? freshNames?.get(node.id) : undefined;
+      const isDraft = node.nodeType === "lore" && Boolean(draftSummaryIds?.has(node.id));
+      let detail = "";
+      if (summary) {
+        detail = isDraft ? `: (draft summary) ${summary}` : `: ${summary}`;
+      } else if (node.nodeType === "lore" && node.content.trim()) {
+        const cleanExcerpt = node.content.replace(/\s+/gu, " ").trim();
+        const excerpt =
+          cleanExcerpt.length > TARGET_EXCERPT_CHARS ? `${cleanExcerpt.slice(0, TARGET_EXCERPT_CHARS)}…` : cleanExcerpt;
+        if (excerpt) detail = `: (excerpt) ${excerpt}`;
+      }
+      return `- ${shortId} ${displayName(node, renamed)}${tag ? ` (${tag})` : ""}${detail}`;
     });
+    const entryName = freshNames?.get(entry.id) ?? entry.name;
     return [
       [
-        `[e${index + 1}] ${entry.name}`,
+        `[e${index + 1}] ${entryName}`,
         `description: ${summaryOf(entry) || "(none)"}`,
         `tag: ${entry.tag.trim() || "(none)"}`,
         `links: ${shownLinks(entry, nameOf) || "(none)"}`,
@@ -645,7 +696,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   // Redo asks again from scratch: its entries are untidied and their tries cleared (saved with the run).
   const redoIds = trigger === "redo" ? (options.entryIds ?? []) : [];
   const state = withoutEntries(stored, redoIds);
-  const everyUntidied = untidied(payload, compendium, state, pending, settings.sheets);
+  const everyUntidied = untidied(payload, compendium, state, pending, settings.sheets, settings.placement);
   let candidates = everyUntidied;
   if (options.entryIds) {
     const wanted = new Set(options.entryIds);
@@ -653,7 +704,9 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   }
   const batch = options.entryIds
     ? candidates.slice(0, crawler.batchSize)
-    : neighbourhoodBatch(candidates, payload, crawler.batchSize, (entry) => triesOf(state, entry, settings.sheets));
+    : neighbourhoodBatch(candidates, payload, crawler.batchSize, (entry) =>
+        triesOf(state, entry, settings.sheets, settings.placement),
+      );
   let remainingAfter = trigger === "after_archivist" ? 0 : Math.max(0, everyUntidied.length - batch.length);
   if (batch.length === 0) {
     // After an Archivist change there's nothing to say when the entry is already tidy: record only Tidy entries.
@@ -726,13 +779,22 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   const failed = (detail: string) =>
     finish({ ...base("failed", detail), entryCount: batch.length, model: modelName, remaining: candidates.length });
 
-  // ── Call 1: summary, tag, keys, always on. ──
+  // ── Call 1: summary, tag, keys, always on, placeholder renames. ──
   const tidyAnswer = await ask(
     composePrompt("tidy", settings.prompts),
-    crawlerUserPrompt(batch, nameOf, keyUse, settings.sheets),
+    crawlerUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement),
   );
   if (!tidyAnswer.ok) return tidyAnswer.aborted ? { status: "failed", run: null } : failed(tidyAnswer.detail);
 
+  const usedNamesByBook = new Map<string, Set<string>>();
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore") continue;
+    const fact = comparableFact(node.name);
+    if (!fact) continue;
+    let names = usedNamesByBook.get(node.lorebookId);
+    if (!names) usedNamesByBook.set(node.lorebookId, (names = new Set()));
+    names.add(fact);
+  }
   const skipped: LmCrawlerRunRecord["skipped"] = [];
   const byEntryId = new Map<string, LmEntryNode>(batch.map((entry, index) => [`e${index + 1}`, entry]));
   const answered = new Set<string>();
@@ -749,12 +811,31 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     }
     answered.add(entry.id);
     const patch: Record<string, unknown> = {};
+    const ownName = comparableFact(entry.name);
+    if (isPlaceholderEntryTitle(entry.name) && typeof item.name === "string") {
+      const suggestedName = cleanText(item.name, 80);
+      const comparableName = comparableFact(suggestedName);
+      if (suggestedName && comparableName && comparableName !== ownName && !isPlaceholderEntryTitle(suggestedName)) {
+        let bookNames = usedNamesByBook.get(entry.lorebookId);
+        if (!bookNames) usedNamesByBook.set(entry.lorebookId, (bookNames = new Set()));
+        if (bookNames.has(comparableName)) {
+          skipped.push({ name: `${entry.name} → ${suggestedName}`, why: "title already used in lorebook" });
+        } else {
+          bookNames.add(comparableName);
+          patch.name = suggestedName;
+        }
+      }
+    }
     const description = cleanText(item.description, DESCRIPTION_CHARS);
     if (description && !entry.description.trim()) patch.description = description;
     const tag = cleanText(item.tag, TAG_CHARS).toLowerCase();
     if (tag && !entry.tag.trim()) patch.tag = tag;
-    if (crawlerMissingFields(entry, settings.sheets).length > 0) {
-      const fieldEdits = sheetFieldEdits(entry.content, crawlerSheetFields(entry, settings.sheets), item.fields)
+    if (crawlerMissingFields(entry, settings.sheets, settings.placement).length > 0) {
+      const fieldEdits = sheetFieldEdits(
+        entry.content,
+        crawlerSheetFields(entry, settings.sheets, settings.placement),
+        item.fields,
+      )
         .filter((edit) => edit.from === null)
         .filter((edit) => {
           if (groundedSheetValue(edit.to, entry.content)) return true;
@@ -765,7 +846,6 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       if (fieldEdits.length > 0) patch.fieldEdits = fieldEdits;
     }
     // A too-broad key out: only one the entry has, never its own name, and at least one key stays (checked below).
-    const ownName = comparableFact(entry.name);
     const removeKeys: string[] = [];
     for (const key of Array.isArray(item.removeKeys) ? item.removeKeys : []) {
       const wanted = comparableFact(cleanText(key, 60));
@@ -793,9 +873,9 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     // Without a better key in addKeys, the last one stays.
     while (removeKeys.length > 0 && entry.keys.length - removeKeys.length + addKeys.length < 1) removeKeys.pop();
     if (removeKeys.length > 0) patch.removeKeys = removeKeys;
-    // A summary is required where the entry has none: without one the entry isn't tidied, up to MAX_SUMMARY_TRIES.
-    if (!entry.description.trim() && !patch.description) {
-      const tries = triesOf(state, entry, settings.sheets) + 1;
+    // A summary is required where the entry has none unless its content is too sparse to summarize without inventing.
+    if (!entry.description.trim() && !patch.description && entry.content.trim().length >= SPARSE_CONTENT_MIN_CHARS) {
+      const tries = triesOf(state, entry, settings.sheets, settings.placement) + 1;
       if (tries >= MAX_SUMMARY_TRIES) {
         tidied.push(entry);
         skipped.push({ name: entry.name, why: `no summary after ${tries} tries` });
@@ -811,8 +891,14 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
 
   // ── Call 2: links, with every target's summary (the fresh ones from call 1 too). ──
   const freshSummary = new Map<string, string>();
+  const freshName = new Map<string, string>();
+  const draftSummaryIds = new Set<string>();
   for (const [entryId, patch] of patches) {
-    if (typeof patch.description === "string") freshSummary.set(entryId, patch.description);
+    if (typeof patch.description === "string") {
+      freshSummary.set(entryId, patch.description);
+      draftSummaryIds.add(entryId);
+    }
+    if (typeof patch.name === "string") freshName.set(entryId, patch.name);
   }
   const summaryOf = (node: LmEntryNode | LmEntityNode) => {
     const text =
@@ -840,6 +926,15 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     for (const entityRef of representedEntityRefs(node.relationships)) {
       if (!stubRefByEntityRef.has(entityRef.ref)) stubRefByEntityRef.set(entityRef.ref, node.ref);
     }
+  }
+  const loreByName = new Map<string, LmEntryNode[]>();
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore" || !ownBooks.has(node.lorebookId)) continue;
+    const normalized = comparableFact(freshName.get(node.id) ?? node.name);
+    if (normalized.length < 3) continue;
+    let list = loreByName.get(normalized);
+    if (!list) loreByName.set(normalized, (list = []));
+    if (!list.includes(node)) list.push(node);
   }
   const shortIds = new Map<string, string>();
   const byShortId = new Map<string, LmEntryNode | LmEntityNode>();
@@ -872,9 +967,26 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       seen.add(ref);
       targets.push(target);
     };
-    // What the entry's text names (the Graph's mention lines), then what it is closest to in meaning.
+    // Outgoing mentions, place/faction rosters mentioning this entry, entries named by its keys, and semantic neighbors.
     for (const edge of payload.mentionEdges) {
       if (edge.sourceRef === entry.ref && seen.size < MAX_LINK_TARGETS) offer(edge.targetRef);
+    }
+    if (entry.family !== "location" && entry.family !== "faction") {
+      for (const edge of payload.mentionEdges) {
+        if (edge.targetRef !== entry.ref || seen.size >= MAX_LINK_TARGETS) continue;
+        const source = nodesByRef.get(edge.sourceRef);
+        if (source?.nodeType === "lore" && (source.family === "location" || source.family === "faction")) {
+          offer(edge.sourceRef);
+        }
+      }
+    }
+    for (const key of entry.keys) {
+      if (seen.size >= MAX_LINK_TARGETS) break;
+      const matches = loreByName.get(comparableFact(key)) ?? [];
+      for (const match of matches) {
+        if (seen.size >= MAX_LINK_TARGETS) break;
+        offer(match.ref);
+      }
     }
     const mentioned = seen.size;
     for (const item of similar.get(entry.id) ?? []) {
@@ -887,7 +999,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   if ([...linkTargets.values()].some((targets) => targets.length > 0)) {
     const linksAnswer = await ask(
       composePrompt("links", settings.prompts),
-      crawlerLinksPrompt(batch, linkTargets, nameOf, summaryOf),
+      crawlerLinksPrompt(batch, linkTargets, nameOf, summaryOf, freshName, draftSummaryIds),
     );
     if (linksAnswer.ok) {
       collectLinks(linksAnswer.parsed.entries as unknown[]);
@@ -937,6 +1049,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       const item = asRecord(raw);
       const entry = byEntryId.get(cleanText(item.id, 12));
       if (!entry || linksAnswered.has(entry.id) || !patches.has(entry.id)) continue;
+      if (item.links !== undefined && !Array.isArray(item.links)) continue;
       linksAnswered.add(entry.id);
       const allowed = new Map((linkTargets.get(entry.ref) ?? []).map((target) => [target.shortId, target.node]));
       const addLinks: Array<CrawlerLink & { ref: string }> = [];
@@ -955,7 +1068,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
         }
         const key = toRelationshipKey(node.ref);
         if (addLinks.some((existing) => existing.key === key) || addLinks.length >= MAX_LINKS_ADDED) continue;
-        addLinks.push({ key, relation, name: displayName(node), ref: node.ref });
+        addLinks.push({ key, relation, name: displayName(node, freshName.get(node.id)), ref: node.ref });
       }
       const links = addLinks.filter((link) => {
         if (!LADDER_RELATIONS.has(link.relation)) return true;
@@ -996,7 +1109,13 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   // it left out stays untidied and counts a try, so it moves behind the entries not tried yet.
   const leftOut = batch.filter((entry) => !answered.has(entry.id));
   tried.push(...leftOut);
-  await saveCrawlState(documents, compendiumId, { untidy: redoIds, tidied, tried }, settings.sheets);
+  await saveCrawlState(
+    documents,
+    compendiumId,
+    { untidy: redoIds, tidied, tried },
+    settings.sheets,
+    settings.placement,
+  );
   // Replaced suggestions go only now so a failed model call keeps existing cards intact; force only dismisses batched entries.
   const batchIds = new Set(batch.map((entry) => entry.id));
   const dismissIds = new Set([
@@ -1081,9 +1200,16 @@ export async function advanceCrawlerFill(proposal: LmProposal, from: string, to:
   const run = (await listCrawlerRuns()).find((run) => run.proposalIds.includes(proposal.id));
   const compendium = run ? await getCompendium(documents, run.compendiumId) : await compendiumOf(proposal);
   if (!compendium || !proposal.targetEntryId) return;
-  await saveCrawlState(documents, compendium.id, {
-    advance: { entryId: proposal.targetEntryId, from, to },
-  });
+  const settings = await getSettings(documents);
+  await saveCrawlState(
+    documents,
+    compendium.id,
+    {
+      advance: { entryId: proposal.targetEntryId, from, to },
+    },
+    settings.sheets,
+    settings.placement,
+  );
 }
 
 /** Applied Archivist changes waiting to be tidied together, per Compendium. */

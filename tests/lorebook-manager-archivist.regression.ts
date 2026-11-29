@@ -9,6 +9,7 @@ import {
   sheetFamily,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
 import { composePrompt } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
+import type { LmEntryNode } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 /**
  * B1a: the Archivist. Lookup-then-Diff over settled messages past the watermark, one model call, suggestions into
  * Review. A fake model host answers in the Engine's real shapes; no model is called for real.
@@ -17,6 +18,7 @@ import { composePrompt } from "../packages/lorebook-manager/src/engine/packages/
 import assert from "node:assert/strict";
 import {
   ARCHIVIST_SYSTEM,
+  archivistUserPrompt,
   getArchivistBackfillStatus,
   startArchivistBackfill,
   stopArchivistBackfill,
@@ -1481,6 +1483,143 @@ async function main() {
     armArchivist("chat-1");
     assert.equal(isArchivistArmed("chat-1"), false, "nothing arms after deactivation");
     resumeArchivist();
+
+    // Slice C1: Persona stub uses stubSheetFields; custom category & sheets work end-to-end;
+    // Review-mode backfill overlays pending fieldEdits + protects existing Currently; automatic rejects stale edits.
+    const personaStubEntry: LmEntryNode = {
+      nodeType: "lore",
+      ref: "lore:pstub",
+      id: "pstub",
+      lorebookId: "book",
+      name: "Player Persona",
+      tag: "",
+      family: "lore",
+      inferredFamily: "lore",
+      secondaryFamilies: [],
+      enabled: true,
+      constant: false,
+      keys: ["Player"],
+      secondaryKeys: [],
+      description: "",
+      content: "Role: Wanderer\nCurrently: At the gate",
+      relationships: { "persona:p1": "represents" },
+      position: 0,
+      order: 100,
+      depth: 4,
+      role: "system",
+      locked: false,
+      excludeRecursion: false,
+      preventRecursion: false,
+    };
+    const personaPrompt = archivistUserPrompt([personaStubEntry], [], [message("p1", "user", "Hi")]);
+    assert.match(personaPrompt, /c1 sheet: [^\n]*Aliases, Role, Affiliation/, "Persona stub uses full stubSheetFields");
+
+    await saveSettings(documents, {
+      placement: {
+        groups: [
+          {
+            id: "chronicle",
+            label: "Chronicle",
+            slot: "before",
+            wrapTag: "chronicles",
+            outletName: "chronicle",
+            masterEntryId: null,
+            tags: ["chronicle", "journal"],
+          },
+        ],
+      },
+      sheets: { chronicle: ["Era", "Recorder"] },
+      archivist: { mode: "suggest", everyNTurns: 1, readBehind: 0 },
+    });
+    await setChatCompendiumBinding(documents, "chat-c1", compendium.id);
+    await refreshLiveClaims();
+    const syl = books[0]!.entries.find((e) => e.id === "syliveera")!;
+    syl.content = "Role: Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
+    messages = [
+      message("c1-old-1", "assistant", "Long ago Syliveera swore a quiet oath at Dusk Harbor."),
+      message("c1-old-2", "assistant", "Wait, Syliveera used to scout Black Reef too."),
+      message("c1-live", "assistant", "Now she sails."),
+    ];
+    documents.docs.set("archivist_state:chat-c1", {
+      id: "archivist_state:chat-c1",
+      packageId: "lorebook-manager",
+      kind: "archivist_state",
+      name: "state",
+      description: "",
+      revision: 1,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      data: {
+        chatId: "chat-c1",
+        lastMessageId: "c1-live",
+        lastMessageAt: messages[2]!.createdAt,
+        failedAt: null,
+        processed: ["c1-live:0"],
+        forwardFrom: { id: "c1-live", at: messages[2]!.createdAt },
+        backfillCursor: null,
+      },
+    });
+    const pendingBackfillProp = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "syliveera",
+      entryName: "Syliveera",
+      patch: { fieldEdits: [{ field: "Role", from: "Knight", to: "Harbor Captain" }] },
+      source: "archivist",
+      chatId: "chat-c1",
+    });
+    let backfillSeenSystem = "";
+    let backfillSeenUser = "";
+    answer = (prompt) => {
+      backfillSeenSystem = modelCalls.at(-1)?.system ?? "";
+      backfillSeenUser = prompt;
+      return JSON.stringify({
+        updates: [
+          {
+            id: shortId(prompt, "Syliveera"),
+            fields: [
+              { field: "Currently", value: "At Dusk Harbor long ago" },
+              { field: "Affiliation", value: "Dusk Watch" },
+            ],
+          },
+        ],
+        creates: [
+          {
+            name: "First Tide Journal",
+            category: "journal",
+            fields: [
+              { field: "Era", value: "First Tide" },
+              { field: "Recorder", value: "Harbor Clerk" },
+            ],
+            keys: ["First Tide Journal"],
+          },
+        ],
+      });
+    };
+    const backfillRes = await runArchivist("chat-c1", { mode: "backfill" });
+    assert.equal(backfillRes.status, "done");
+    assert.match(backfillSeenSystem, /chronicle/, "custom category passed to prompt");
+    assert.match(backfillSeenUser, /<mode>backfill:/);
+    assert.match(backfillSeenUser, /Role: Harbor Captain/, "pending Review edit overlaid onto backfill prompt");
+    assert.match(backfillSeenUser, /chronicle sheet: Era, Recorder/);
+    assert.ok(
+      backfillRes.run!.skipped.some((item) => item.why === "kept newer Currently during backfill"),
+      "backfill rejects replacing existing Currently",
+    );
+    const updatedPending = (await listProposals(documents, "pending")).find((p) => p.id === pendingBackfillProp.id)!;
+    const foldedEdits = normalizeFieldEdits(updatedPending.patch.fieldEdits);
+    assert.ok(!foldedEdits.some((e) => e.field === "Currently"));
+    assert.ok(foldedEdits.some((e) => e.field === "Affiliation" && e.to === "Dusk Watch"));
+    const customCreate = (await listProposals(documents, "pending")).find((p) => p.entryName === "First Tide Journal")!;
+    assert.equal(customCreate.patch.tag, "chronicle");
+    assert.equal(customCreate.patch.content, "Era: First Tide\nRecorder: Harbor Clerk");
+
+    // Automatic mode refuses stale fieldEdits when stored line changed meanwhile.
+    syl.content = "Role: Retired Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
+    await assert.rejects(
+      () => applyProposal(runtime, pendingBackfillProp.id, undefined, undefined, "automatic"),
+      /Field changed since this suggestion was made/,
+    );
   } finally {
     await stopArchivist();
     resumeArchivist();

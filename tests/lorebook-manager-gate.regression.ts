@@ -381,7 +381,7 @@ async function unitCases() {
   resetGateVerdicts();
   const resolved: Array<Parameters<LorebookManagerLanguageModelHost["resolveForRequest"]>[0]> = [];
   const prompts: string[] = [];
-  let reply: string | null = '{"keep": ["e1", "e9"]}';
+  let reply: string | null = '{"drop": ["e2", "e9"]}';
   release = configureLorebookManagerRuntime(
     baseRuntime({
       languageModels: {
@@ -409,19 +409,74 @@ async function unitCases() {
     assert.deepEqual(
       out.info?.dropped.map((row) => row.name),
       ["Kraken"],
-      "e9 names nothing; Kraken (e2) not kept",
+      "e9 names nothing and is ignored; Kraken (e2) dropped, Gull (e1) kept",
     );
     assert.deepEqual(resolved[0], { connectionId: "lib-conn", chatConnectionId: "chat-conn" });
     assert.match(prompts[0]!, /e1 \| Gull \| lore \| gull \| Gull summary/u);
     assert.doesNotMatch(prompts[0]!, /Harbor \|/u, "trusted hits are not sent");
     assert.match(prompts[0]!, /Gulls cry over the boats\./u, "the scene is sent");
 
+    // Legacy keep format with an unknown ID fails open rather than dropping everything.
+    reply = '{"keep": ["e1", "e9"]}';
+    const legacyUnknown = await runStage2Gate(librarian, mixed, context({ chatId: "legacy-unknown" }));
+    assert.equal(legacyUnknown.info?.status, "error");
+    assert.equal(legacyUnknown.result.activated.length, 5);
+
     reply = "I think they are all fine!";
     const unreadable = await runStage2Gate(librarian, mixed, context({ chatId: "other" }));
     assert.equal(unreadable.info?.status, "error");
     assert.equal(unreadable.result.activated.length, 5, "an unreadable reply drops nothing");
+
+    // Truncated Librarian reply fails open instead of dropping entries.
+    const truncRelease = configureLorebookManagerRuntime(
+      baseRuntime({
+        languageModels: {
+          async resolveForRequest() {
+            return {
+              connectionId: "lib-conn",
+              model: "tiny-librarian",
+              async chatComplete() {
+                return { content: '{"keep": ["e1"]', finishReason: "length" };
+              },
+            };
+          },
+        },
+        json: { parseJsonish: (raw) => JSON.parse(raw) },
+      }),
+    );
+    try {
+      const truncated = await runStage2Gate(librarian, mixed, context({ chatId: "trunc" }));
+      assert.equal(truncated.info?.status, "error");
+      assert.equal(truncated.result.activated.length, 5);
+    } finally {
+      truncRelease();
+    }
   } finally {
     release();
+  }
+
+  // Decision mode reports exact checked count (<= GATE_MAX_DECISION_QUESTIONS = 16).
+  resetGateVerdicts();
+  const largeResult = stage1(Array.from({ length: 18 }, (_v, i) => item(`d${i}`, `Loose ${i}`, ["bm25"])));
+  const decisionCapRelease = configureLorebookManagerRuntime(
+    baseRuntime({
+      decisions: {
+        async evaluate(req) {
+          assert.equal(req.questions.length, GATE_MAX_DECISION_QUESTIONS);
+          return { answers: {}, threshold: 0.5, model: "sys1" };
+        },
+      },
+    }),
+  );
+  try {
+    const capped = await runStage2Gate(
+      { stage2Gate: "decision", librarianConnectionId: null },
+      largeResult,
+      context({ chatId: "cap16" }),
+    );
+    assert.equal(capped.info?.checked, GATE_MAX_DECISION_QUESTIONS);
+  } finally {
+    decisionCapRelease();
   }
 }
 
@@ -527,6 +582,11 @@ async function liveCase() {
     const lore = await provideLoreText(request);
     assert.equal(lore, peek);
     assert.equal(decisionCalls, 1, "no second call for the same scene");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const reusedRun = (documents.docs.get("live_run:sea")?.data as { runs?: Array<Record<string, any>> })?.runs?.[0];
+    assert.equal(reusedRun?.reused, true);
+    assert.equal(reusedRun?.gate?.ms, 0, "reused run reports 0 ms for gate");
+    assert.equal(reusedRun?.semantic?.embedMs, 0, "reused run reports 0 ms for semantic");
     // A swipe of that reply: the same messages before it, so the same lore and still no call (round 3: swipes differed).
     messages = [
       ...messages,

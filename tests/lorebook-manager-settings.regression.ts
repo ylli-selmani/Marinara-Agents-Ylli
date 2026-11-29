@@ -967,10 +967,49 @@ async function settingsNavigationCases() {
   }
 }
 
+async function clientConnectionFilterCase() {
+  const mod = { exports: {} as { fetchTextConnections: () => Promise<Array<{ id: string }>> } };
+  const { code } = transformSync(
+    readFileSync("packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/api.ts", "utf8"),
+    { loader: "tsx", format: "cjs" },
+  );
+  new Function("require", "module", "exports", code)(() => ({}), mod, mod.exports);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify([
+        { id: "c-chat", name: "Chat", provider: "openai", model: "gpt-4o-mini" },
+        { id: "c-both", name: "Dual", provider: "custom", model: "llama-3", embeddingModel: "nomic" },
+        { id: "c-embed-model", name: "EmbedOnly1", provider: "custom", model: "", embeddingModel: "nomic" },
+        {
+          id: "c-embed-url",
+          name: "EmbedOnly2",
+          provider: "custom",
+          model: null,
+          embeddingBaseUrl: "http://127.0.0.1:11434",
+        },
+        { id: "c-audio-gen", name: "Music", provider: "audio_generation", model: "music-1" },
+        { id: "c-decision", name: "Decider", provider: "decision", model: "d1" },
+      ]),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+  try {
+    const filtered = await mod.exports.fetchTextConnections();
+    assert.deepEqual(
+      filtered.map((c) => c.id),
+      ["c-chat", "c-both"],
+      "fetchTextConnections keeps chat/dual connections and filters out embedding-only and audio_generation",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
 async function main() {
   await settingsNavigationCases();
   pureHelpers();
   sharedWordKnobs();
+  await clientConnectionFilterCase();
   await storeAndLivePath();
 }
 

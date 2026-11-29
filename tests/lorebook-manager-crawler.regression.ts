@@ -18,6 +18,7 @@ import {
   crawlHash,
   crawlerUserPrompt,
   groundedSheetValue,
+  isPlaceholderEntryTitle,
   listCrawlerRuns,
   redoLastCrawl,
   resetCrawlerState,
@@ -214,7 +215,7 @@ async function main() {
     assert.match(prompt, /\[e1\] Syliveera\n[^[]*links: \(none\)/, "a related_to link isn't shown (round 3)");
     assert.match(
       links,
-      /targets:\n- t\d+ Unseelie Court \(faction\): The night court of the fae\./,
+      /targets:\n- t\d+ Unseelie Court \(faction\): \(draft summary\) The night court of the fae\./,
       "the entry's mentions are its link targets, each with its summary (a fresh one from the first call too)",
     );
     assert.match(links, /\[e1\] Syliveera\ndescription: A fae knight of the Unseelie Court\./, "the new summary");
@@ -1103,6 +1104,150 @@ ${content}`)
     release();
     assert.equal(await unbound, null);
     release = configureLorebookManagerRuntime(runtime);
+
+    // Slice C1: placeholder renames (re-qualify, collision, manual-rename preservation, Undo), sparse abstention,
+    // incoming location/faction & key-title target lookup, and malformed non-array links rejection.
+    assert.equal(isPlaceholderEntryTitle("Entry 27"), true);
+    assert.equal(isPlaceholderEntryTitle("Untitled #4"), true);
+    assert.equal(isPlaceholderEntryTitle("Syliveera"), false);
+    books.push({
+      id: "c1-book",
+      data: { name: "Harbor", category: "world" },
+      entries: [
+        {
+          id: "c1-placeholder",
+          name: "Entry 27",
+          keys: ["Harbor Gate"],
+          description: "Northern harbor gatehouse.",
+          tag: "location",
+          content: "Harbor Gatehouse watches incoming vessels from the north seawall.",
+        },
+        {
+          id: "c1-sparse",
+          name: "Tiny Note",
+          keys: ["Tiny Note"],
+          description: "",
+          tag: "lore",
+          content: "Brief.",
+        },
+        {
+          id: "c1-guard",
+          name: "Night Guard",
+          keys: ["Harbor Gatehouse", "Night Guard"],
+          description: "Watches the northern pier.",
+          tag: "character",
+          content: "Walks the seawall at dusk.",
+        },
+        {
+          id: "c1-visitor",
+          name: "Ferry Pilot",
+          keys: ["Ferry Pilot"],
+          description: "Steers the harbor ferry.",
+          tag: "character",
+          content: "Knows every shoal in the bay.",
+        },
+        {
+          id: "c1-cafeteria",
+          name: "Harbor Pier",
+          keys: ["Harbor Pier"],
+          description: "Busy ferry dock.",
+          tag: "location",
+          content: "Regular visitors include the Ferry Pilot and dockworkers.",
+        },
+      ],
+    });
+    const c1Compendium = await createCompendium(documents, { name: "C1 Harbor", lorebookIds: ["c1-book"] });
+    // Even if Entry 27 already had an older crawlHash stored without placeholder version 7, it re-qualifies.
+    assert.ok((await countUntidied(c1Compendium.id)) >= 4);
+    answer = (prompt) => {
+      if (!isLinks(prompt)) {
+        const entries: Array<Record<string, unknown>> = [];
+        for (const match of prompt.matchAll(/\[(e\d+)\] ([^\n]+)\n/g)) {
+          const [, id, entryTitle] = match;
+          if (entryTitle === "Entry 27") {
+            entries.push({ id, name: "Harbor Gatehouse" });
+          } else if (entryTitle === "Tiny Note") {
+            // Explicit sparse abstention returns ID only.
+            entries.push({ id });
+          } else {
+            entries.push({ id });
+          }
+        }
+        return JSON.stringify({ entries });
+      }
+      const guardId = shortId(prompt, "Night Guard");
+      const visitorId = shortId(prompt, "Ferry Pilot");
+      const pierId = shortId(prompt, "Harbor Pier");
+      const gateTarget = /- (t\d+) Harbor Gatehouse/.exec(prompt)?.[1];
+      const pierTarget = /- (t\d+) Harbor Pier/.exec(prompt)?.[1];
+      return JSON.stringify({
+        entries: [
+          ...(guardId !== "e?" && gateTarget
+            ? [{ id: guardId, links: [{ to: gateTarget, relation: "located_in" }] }]
+            : []),
+          ...(visitorId !== "e?" && pierTarget
+            ? [{ id: visitorId, links: [{ to: pierTarget, relation: "located_in" }] }]
+            : []),
+          ...(pierId !== "e?" ? [{ id: pierId, links: [] }] : []),
+        ],
+      });
+    };
+    const c1Run = await runCrawler(c1Compendium.id);
+    assert.equal(c1Run.status, "done");
+    const c1Tidy = tidyPrompt();
+    assert.match(c1Tidy, /\[e\d+\] Entry 27\nplaceholder title: yes/);
+    const c1Links = linksPrompt();
+    assert.match(
+      c1Links,
+      /\[e\d+\] Night Guard[\s\S]*?- t\d+ Harbor Gatehouse \(location\)/,
+      "key matches target name",
+    );
+    assert.match(c1Links, /\[e\d+\] Ferry Pilot[\s\S]*?- t\d+ Harbor Pier \(location\)/, "location roster offers Pier");
+    const c1Pending = (await listProposals(documents, "pending")).filter((p) => p.lorebookId === "c1-book");
+    const renameProp = c1Pending.find((p) => p.targetEntryId === "c1-placeholder")!;
+    assert.equal(renameProp.patch.name, "Harbor Gatehouse");
+    assert.equal(await countUntidied(c1Compendium.id), 0, "sparse abstention marks Tiny Note tidied without retries");
+    assert.deepEqual(narrowPatch(renameProp.patch, { name: "  North Gatehouse  " }), { name: "North Gatehouse" });
+    // Apply rename + undo back to Entry 27.
+    const appliedRename = await applyProposal(runtime, renameProp.id);
+    const placeholderEntry = books.at(-1)!.entries.find((e) => e.id === "c1-placeholder")!;
+    assert.equal(placeholderEntry.name, "Harbor Gatehouse");
+    await undoProposal(runtime, appliedRename.id);
+    assert.equal(placeholderEntry.name, "Entry 27");
+    // Collision & manual rename guards at Apply time.
+    const collisionProp = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "c1-book",
+      targetEntryId: "c1-placeholder",
+      entryName: "Entry 27",
+      patch: { name: "Night Guard" },
+      source: "crawler",
+    });
+    await assert.rejects(
+      () => applyProposal(runtime, collisionProp.id),
+      /Another entry in this lorebook already has that title/,
+    );
+    // Malformed non-array `links` leaves entry untidied rather than counting as answered.
+    const visitorPending = c1Pending.find((p) => p.targetEntryId === "c1-visitor");
+    if (visitorPending) await dismissProposal(documents, visitorPending.id);
+    const c1BadLinksEntry = books.at(-1)!.entries.find((e) => e.id === "c1-visitor")!;
+    delete c1BadLinksEntry.relationships;
+    await saveSettings(documents, {});
+    await resetCrawlerState(c1Compendium.id);
+    answer = (prompt) => {
+      if (!isLinks(prompt)) {
+        return JSON.stringify({
+          entries: [...prompt.matchAll(/\[(e\d+)\] ([^\n]+)\n/g)].map((m) => ({
+            id: m[1],
+            ...(m[2] === "Entry 27" ? { name: "North Gatehouse" } : {}),
+          })),
+        });
+      }
+      return JSON.stringify({ entries: [{ id: shortId(prompt, "Ferry Pilot"), links: "not-an-array" }] });
+    };
+    const badLinksRun = await runCrawler(c1Compendium.id, { entryIds: ["c1-visitor", "c1-cafeteria"] });
+    assert.equal(badLinksRun.status, "done");
+    assert.ok((await untidiedEntryIds(["c1-book"])).includes("c1-visitor"));
   } finally {
     stopCrawler();
     resetLiveClaims();

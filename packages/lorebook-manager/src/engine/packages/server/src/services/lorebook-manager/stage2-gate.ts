@@ -1,3 +1,7 @@
+import {
+  entryNeedsGates,
+  representedEntityRefs,
+} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { createHash } from "node:crypto";
 import type {
   LmCompendiumRetrievalSettings,
@@ -62,16 +66,53 @@ export function gateCandidates(result: LmRetrievalResult): LmRetrievalActivatedI
 function orphanedByRejection(result: LmRetrievalResult, rejected: ReadonlySet<string>): string[] {
   const dropped = new Set(rejected);
   const orphans: string[] = [];
+  const contextRefs = new Set([...(result.needsActiveRefs ?? []), ...result.cardInheritedSeedRefs]);
+  for (const item of result.activated) {
+    if (!item.reasons.some((reason) => reason.kind === "card_sheet" || reason.kind === "card_inherited")) continue;
+    if (item.reasons.some((reason) => reason.kind === "card_sheet")) {
+      contextRefs.add(item.entry.ref);
+      for (const entity of representedEntityRefs(item.entry.relationships)) contextRefs.add(entity.ref);
+    }
+    for (const reason of item.reasons)
+      if (reason.kind === "card_inherited" && reason.fromRef) contextRefs.add(reason.fromRef);
+  }
+  const entries = [
+    ...result.activated.map((item) => item.entry),
+    ...result.suppressed.filter((item) => item.reason !== "disabled").map((item) => item.entry),
+  ].filter((entry) => entry.enabled);
+  const equivalents = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    for (const entity of representedEntityRefs(entry.relationships)) {
+      if (!equivalents.has(entry.ref)) equivalents.set(entry.ref, new Set());
+      if (!equivalents.has(entity.ref)) equivalents.set(entity.ref, new Set());
+      equivalents.get(entry.ref)!.add(entity.ref);
+      equivalents.get(entity.ref)!.add(entry.ref);
+    }
+  }
   let changed = true;
   while (changed) {
+    const activeAfterDrop = new Set(contextRefs);
+    for (const item of result.activated) {
+      if (dropped.has(item.entry.ref)) continue;
+      activeAfterDrop.add(item.entry.ref);
+      for (const entity of representedEntityRefs(item.entry.relationships)) activeAfterDrop.add(entity.ref);
+    }
+    // Close over represented pairs, including stubs suppressed while their card/persona is active.
+    for (const ref of activeAfterDrop) {
+      for (const equivalent of equivalents.get(ref) ?? []) activeAfterDrop.add(equivalent);
+    }
     changed = false;
     for (const item of result.activated) {
       if (dropped.has(item.entry.ref)) continue;
+      const { targets, mode } = entryNeedsGates(item.entry.relationships);
+      const active = (ref: string) => ref !== item.entry.ref && activeAfterDrop.has(ref);
+      const blocked = targets.length > 0 && !(mode === "any" ? targets.some(active) : targets.every(active));
       if (
-        item.reasons.length > 0 &&
-        item.reasons.every((reason) => reason.kind === "graph_1hop") &&
-        item.viaRefs.length > 0 &&
-        item.viaRefs.every((ref) => dropped.has(ref))
+        blocked ||
+        (item.reasons.length > 0 &&
+          item.reasons.every((reason) => reason.kind === "graph_1hop") &&
+          item.viaRefs.length > 0 &&
+          item.viaRefs.every((ref) => dropped.has(ref)))
       ) {
         dropped.add(item.entry.ref);
         orphans.push(item.entry.ref);

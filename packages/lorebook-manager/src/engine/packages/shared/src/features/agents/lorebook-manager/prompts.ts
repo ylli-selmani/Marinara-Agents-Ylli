@@ -15,7 +15,7 @@ import type { LmPromptKey, LmPromptOverrides } from "./schema.js";
  * off the same subject; the model used it for "a form of" and "belongs to" (round 6), so only a person writes it.
  */
 export const CRAWLER_RELATION_DEFS: readonly LmRelationDefinition[] = LM_RELATIONS.filter(
-  (relation) => !["related_to", "represents", "part_of"].includes(relation.value),
+  (relation) => relation.userOnly !== true && !["related_to", "represents", "part_of"].includes(relation.value),
 );
 
 /** The categories an Archivist create may have; they route it to a book and name its kind. */

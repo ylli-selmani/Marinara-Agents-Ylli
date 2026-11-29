@@ -1,3 +1,4 @@
+import { CRAWLER_RELATION_DEFS } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
 import { buildUnifiedMentionGroups } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/inspector-mentions.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -15,6 +16,10 @@ import {
   LM_RELATION_VALUES,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/relations.js";
 import {
+  entryNeedsGates,
+  parseRelationshipValue,
+  formatRelationshipValue,
+  representedEntityRefs,
   formatEntityRef,
   isImpliedMutualLink,
   parseEntityRef,
@@ -91,6 +96,153 @@ assert.equal(formatEntityRef("persona", "p1"), "persona:p1");
 assert.equal(formatEntityRef("book", "b1"), "book:b1");
 assert.equal(toRelationshipKey("lore:entry-123"), "entry-123");
 assert.equal(toRelationshipKey("char:elara"), "char:elara");
+
+assert.ok(!CRAWLER_RELATION_DEFS.some((relation) => relation.userOnly || relation.value === "represents"));
+
+// D6 relationship encoding keeps the gate separate from the pulling relation.
+for (const [raw, relation, needs] of [
+  ["needs", null, "all"],
+  ["needs_any", null, "any"],
+  ["part_of, needs", "part_of", "all"],
+  ["part_of, needs_any", "part_of", "any"],
+  ["part_of", "part_of", null],
+  [" NEEDS, PART_OF, needs_any, , owns ", "part_of", "any"],
+  [" , ", null, null],
+] as const)
+  assert.deepEqual(parseRelationshipValue(raw), { relation, needs });
+assert.equal(formatRelationshipValue(" needs ", "all"), "needs");
+assert.equal(formatRelationshipValue("part_of", "any"), "part_of, needs_any");
+assert.equal(formatRelationshipValue(null, "any"), "needs_any");
+assert.equal(formatRelationshipValue(null, null), "");
+assert.deepEqual(entryNeedsGates({ a: "needs_any", "lore:a": "needs_any", b: "part_of, needs_any", " ": "needs" }), {
+  targets: ["lore:a", "lore:b"],
+  mode: "any",
+});
+assert.deepEqual(entryNeedsGates({ a: "needs_any", b: "needs" }), { targets: ["lore:a", "lore:b"], mode: "all" });
+assert.deepEqual(entryNeedsGates({ a: "part_of" }), { targets: [], mode: "all" });
+assert.ok(isImpliedMutualLink("char:fel", "ally_of, needs"));
+assert.deepEqual(representedEntityRefs({ "persona:fel": "represents, needs" }), [
+  { kind: "persona", id: "fel", ref: "persona:fel" },
+]);
+for (const direction of ["out", "in", "both"] as const) {
+  const [edge] = collapseBidirectionalEdges([
+    {
+      kind: "explicit",
+      sourceRef: "lore:a",
+      targetRef: "lore:b",
+      relation: "part_of",
+      ...(direction !== "in" ? { hasNeeds: true, needsMode: "all" as const, needsDirection: "out" as const } : {}),
+    },
+    {
+      kind: "explicit",
+      sourceRef: "lore:b",
+      targetRef: "lore:a",
+      relation: "ally_of",
+      ...(direction !== "out" ? { hasNeeds: true, needsMode: "any" as const, needsDirection: "out" as const } : {}),
+    },
+  ]);
+  assert.equal(edge?.hasNeeds, true);
+  assert.equal(edge?.needsDirection, direction);
+  assert.equal(edge?.needsMode, direction === "in" ? "any" : "all");
+}
+
+async function needsInspectorCases() {
+  const source = readFileSync(
+    "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/GraphInspector.tsx",
+    "utf8",
+  );
+  const saveHandler = source.slice(
+    source.indexOf("  const handleSaveEditedLink ="),
+    source.indexOf("  /** Close the link editor"),
+  );
+  const flipHandler = source.slice(
+    source.indexOf("  const handleFlipEditedLink ="),
+    source.indexOf("  const activeTags ="),
+  );
+  const template = nodes[0] as LmEntryNode;
+  for (const bothWays of [false, true]) {
+    const owner = { ...template, ref: "lore:a", relationships: { b: "part_of", c: "needs_any" } };
+    const target = {
+      ...template,
+      ref: "lore:b",
+      relationships: bothWays ? { a: "ally_of, needs" } : {},
+    } as LmEntryNode;
+    const updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }> = [];
+    const editingLink = {
+      sourceRef: owner.ref,
+      targetRef: target.ref,
+      relation: "part_of",
+      initialRelation: "part_of",
+      needs: true,
+      initialNeeds: false,
+      bothWays,
+      wasBothWays: bothWays,
+    };
+    const { code } = transformSync(
+      `${saveHandler}
+${flipHandler}
+export { handleSaveEditedLink, handleFlipEditedLink };`,
+      { loader: "ts", format: "cjs" },
+    );
+    const module = {
+      exports: {} as { handleSaveEditedLink: () => Promise<void>; handleFlipEditedLink: () => Promise<void> },
+    };
+    new Function(
+      "module",
+      "exports",
+      "editingLink",
+      "allNodesByRef",
+      "findRawRelationshipKey",
+      "entryNeedsGates",
+      "formatRelationshipValue",
+      "parseRelationshipValue",
+      "toRelationshipKey",
+      "onBatchSaveRelationships",
+      "onSaveRelationships",
+      "maybeAutoExcludeCardForRepresents",
+      "clearEditingLinkIfCurrent",
+      "toast",
+      code,
+    )(
+      module,
+      module.exports,
+      editingLink,
+      new Map([
+        [owner.ref, owner],
+        [target.ref, target],
+      ]),
+      (entry: LmEntryNode | null, ref: string) =>
+        Object.keys(entry?.relationships ?? {}).find((key) => parseEntityRef(key)?.ref === ref) ?? null,
+      entryNeedsGates,
+      formatRelationshipValue,
+      parseRelationshipValue,
+      toRelationshipKey,
+      async (batch: typeof updates) => {
+        updates.push(...batch);
+        return true;
+      },
+      async (entry: LmEntryNode, relationships: Record<string, string>) => {
+        updates.push({ entry, relationships });
+        return true;
+      },
+      async () => {},
+      () => {},
+      { error: assert.fail },
+    );
+    await module.exports.handleSaveEditedLink();
+    assert.equal(updates.length, 1, "gate-only edits save only the owning entry");
+    assert.equal(updates[0]?.relationships.b, "part_of, needs_any", "owner's OR mode survives");
+    owner.relationships.b = "part_of, needs_any";
+    updates.length = 0;
+    await module.exports.handleFlipEditedLink();
+    assert.equal(
+      updates[0]?.relationships.a,
+      bothWays ? "part_of, needs" : "part_of",
+      "flip keeps destination gate ownership",
+    );
+    assert.equal(updates[1]?.relationships.b, "needs_any", "flip leaves source gate with its owner");
+  }
+}
 
 // ── Family classification, explicit lore, creatures, abilities, multi-tags ────
 assert.equal(classifyEntryFamily("location", "world"), "location");
@@ -969,6 +1121,7 @@ assert.deepEqual(Object.fromEntries(LM_RELATIONS.map((r) => [r.value, r.weight])
   lover_of: 0.6,
   ally_of: 0.55,
   rival_of: 0.55,
+  needs: 0,
   represents: 0.4,
 });
 assert.deepEqual(
@@ -1317,37 +1470,16 @@ assert.ok(
   );
   assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "1-way part_of does not hitchhike");
 
-  // D5: loose "kitty" text/semantic hits cannot seed Fel's graph cascade.
-  const fel = makeEntry("fel", "Fel", {
-    relationships: { base: "part_of", belongings: "part_of", calendar: "part_of" },
-  });
-  const base = makeEntry("base", "Relationships Base", {
-    content: "kitty kitty kitty",
-    relationships: { fel: "part_of" },
-  });
+  // D6: loose seeds need 3.5; needs gates never pull their own prerequisites.
+  const fel = makeEntry("fel", "Fel");
   const belongings = makeEntry("belongings", "Fel's Belongings", {
+    keys: ["belongings"],
     content: "kitty kitty kitty",
-    relationships: { fel: "part_of" },
+    relationships: { fel: "part_of, needs" },
   });
-  const calendar = makeEntry("calendar", "Fel's Calendar", { relationships: { fel: "part_of" } });
-  const kittyNeighbor = makeEntry("kitty-neighbor", "Favorite Toy", { relationships: { kitty: "part_of" } });
-  const keywordKitty = { ...kitty, relationships: { "kitty-neighbor": "part_of" } };
-  for (const semanticOnly of [false, true]) {
-    const looseBase = semanticOnly ? { ...base, content: "Social records." } : base;
-    const looseBelongings = semanticOnly ? { ...belongings, content: "Personal possessions." } : belongings;
-    const loose = simulateLorebookRetrieval(
-      {
-        ...simPayload,
-        nodes: [
-          keywordKitty,
-          kittyNeighbor,
-          looseBase,
-          looseBelongings,
-          fel,
-          calendar,
-          ...Array.from({ length: 24 }, (_, i) => makeEntry(`background-${i}`, `Background ${i}`)),
-        ],
-      },
+  const runNeeds = (entries: LmEntryNode[], overrides: Partial<Parameters<typeof simulateLorebookRetrieval>[1]> = {}) =>
+    simulateLorebookRetrieval(
+      { ...simPayload, nodes: entries },
       {
         queryText: "kitty",
         activeCharacterIds: [],
@@ -1355,29 +1487,132 @@ assert.ok(
         maxOneHop: 10,
         maxTextHits: 6,
         bm25Strictness: "loose",
-        semanticScores: semanticOnly ? { [base.ref]: 0.99, [belongings.ref]: 0.99 } : undefined,
+        ...overrides,
       },
     );
-    for (const textHit of [base, belongings]) {
-      const hit = loose.activated.find((item) => item.entry.ref === textHit.ref);
-      assert.ok(hit && (semanticOnly || hit.score >= 2.2), "fixture includes the expected loose text hit");
+  const background = Array.from({ length: 24 }, (_, i) => makeEntry(`background-${i}`, `Background ${i}`));
+  const looseSeed = { ...belongings, relationships: { fel: "part_of" } };
+  const weak = runNeeds([looseSeed, fel, ...background.slice(0, 4)]);
+  const strong = runNeeds([looseSeed, fel, ...background]);
+  const weakHit = weak.activated.find((item) => item.entry.ref === belongings.ref)!;
+  const strongLooseHit = strong.activated.find((item) => item.entry.ref === belongings.ref)!;
+  assert.ok(weakHit && weakHit.score < 3.5, `weak BM25 fixture: ${weakHit?.score}`);
+  assert.ok(strongLooseHit && strongLooseHit.score >= 3.5, `strong BM25 fixture: ${strongLooseHit?.score}`);
+  assert.ok(!weak.activated.some((item) => item.entry.ref === fel.ref));
+  assert.equal(strong.activated.find((item) => item.entry.ref === fel.ref)?.tier, "graph_1hop");
+  const blocked = runNeeds([belongings, fel, ...background]);
+  assert.ok(!blocked.activated.some((item) => item.entry.ref === fel.ref), "blocked loose seed cannot leak Fel");
+  assert.equal(blocked.suppressed.find((item) => item.entry.ref === belongings.ref)?.detail, "Requires Fel");
+  const keywordOpen = runNeeds([belongings, fel], { queryText: "Fel belongings" });
+  assert.ok(keywordOpen.activated.some((item) => item.entry.ref === belongings.ref));
+  const personaStub = { ...fel, relationships: { "persona:fel": "represents" } };
+  const personaOpen = runNeeds([belongings, personaStub], { activePersonaId: "fel", queryText: "belongings" });
+  assert.ok(personaOpen.activated.some((item) => item.entry.ref === belongings.ref));
+  const standalone = { ...belongings, relationships: { fel: "needs" } };
+  assert.ok(
+    !runNeeds([standalone, fel], { queryText: "belongings" }).activated.some((item) => item.entry.ref === fel.ref),
+    "standalone gate never pulls",
+  );
+  assert.ok(
+    runNeeds([standalone, fel], { queryText: "Fel belongings" }).activated.some(
+      (item) => item.entry.ref === standalone.ref,
+    ),
+  );
+  const caller = makeEntry("caller", "Caller", { relationships: { fel: "part_of" } });
+  const hopOpen = runNeeds([standalone, fel, caller], { queryText: "Caller belongings" });
+  assert.equal(
+    hopOpen.activated.find((item) => item.entry.ref === standalone.ref)?.tier,
+    "direct",
+    "1-hop prerequisite re-admits original direct hit",
+  );
+  for (const kind of ["char", "persona"] as const) {
+    const cardGate = { ...standalone, relationships: { [`${kind}:fel`]: "needs" } };
+    const stub = { ...fel, relationships: { [`${kind}:fel`]: "represents" } };
+    const activeContext = kind === "char" ? { activeCharacterIds: ["fel"] } : { activePersonaId: "fel" };
+    for (const gated of [cardGate, standalone]) {
       assert.ok(
-        hit.reasons.every(
-          (reason) => reason.kind !== "keyword" && reason.kind !== "location" && reason.kind !== "constant",
+        runNeeds([gated, stub], { queryText: "belongings", ...activeContext }).activated.some(
+          (item) => item.entry.ref === gated.ref,
         ),
       );
     }
-    assert.ok(!loose.activated.some((item) => item.entry.ref === fel.ref), "loose hits do not pull Fel by 1-hop");
     assert.ok(
-      !loose.activated.some((item) => item.entry.ref === calendar.ref),
-      "loose hits do not pull Fel's Calendar by 2-hop",
+      !runNeeds([cardGate, stub], { queryText: "belongings" }).activated.some(
+        (item) => item.entry.ref === cardGate.ref,
+      ),
+      "mentioning an inactive entity is insufficient",
     );
-    assert.equal(
-      loose.activated.find((item) => item.entry.ref === kittyNeighbor.ref)?.tier,
-      "graph_1hop",
-      "keyword Kitty still pulls its own neighbor",
+    const disabledStub = { ...stub, enabled: false };
+    assert.ok(
+      !runNeeds([standalone, disabledStub], { queryText: "belongings", ...activeContext }).activated.some(
+        (item) => item.entry.ref === standalone.ref,
+      ),
     );
   }
+  const location = makeEntry("location-a", "Location A", { family: "location", tag: "location" });
+  const constant = makeEntry("constant-needs", "Constant Gate", {
+    constant: true,
+    relationships: { "location-a": "needs" },
+  });
+  assert.ok(
+    !runNeeds([constant, location], { queryText: "" }).activated.some((item) => item.entry.ref === constant.ref),
+  );
+  assert.ok(
+    runNeeds([constant, location], { queryText: "", currentLocationEntryRefs: [location.ref] }).activated.some(
+      (item) => item.entry.ref === constant.ref,
+    ),
+  );
+  const kittyTarget = makeEntry("kitty-target", "Kitty Target");
+  for (const mode of ["needs", "needs_any"] as const) {
+    const gate = { ...constant, relationships: { fel: mode, "kitty-target": mode } };
+    const res = runNeeds([gate, fel, kittyTarget], { queryText: "Fel" });
+    assert.equal(
+      res.activated.some((item) => item.entry.ref === gate.ref),
+      mode === "needs_any",
+    );
+    assert.ok(
+      runNeeds([gate, fel, kittyTarget], { queryText: "Fel Kitty Target" }).activated.some(
+        (item) => item.entry.ref === gate.ref,
+      ),
+    );
+    const neither = runNeeds([gate, fel, kittyTarget], { queryText: "" });
+    assert.equal(
+      neither.suppressed.find((item) => item.entry.ref === gate.ref)?.detail,
+      mode === "needs" ? "Requires Fel and Kitty Target" : "Requires any of: Fel, Kitty Target",
+    );
+  }
+  const overBudget = runNeeds([constant, { ...location, content: "enormous ".repeat(1000) }], {
+    queryText: "Location A",
+    tokenBudget: 100,
+  });
+  assert.ok(overBudget.suppressed.some((item) => item.entry.ref === location.ref && item.reason === "over_budget"));
+  assert.ok(overBudget.suppressed.some((item) => item.entry.ref === constant.ref && item.reason === "needs"));
+  assert.equal(
+    overBudget.totalTokens,
+    overBudget.activated.reduce((sum, item) => sum + item.tokens, 0),
+  );
+  const hopParent = makeEntry("hop-parent", "Hop Parent", {
+    keys: [],
+    relationships: { "location-a": "needs", "hop-child": "part_of" },
+  });
+  const hopChild = makeEntry("hop-child", "Hop Child", { keys: [], relationships: { "hop-parent": "part_of" } });
+  const hopCaller = { ...caller, relationships: { "hop-parent": "part_of" } };
+  const prunedHitch = runNeeds([hopCaller, hopParent, hopChild, { ...location, content: "enormous ".repeat(1000) }], {
+    queryText: "Caller Location A",
+    tokenBudget: 150,
+    maxTextHits: 0,
+  });
+  assert.ok(prunedHitch.suppressed.some((item) => item.entry.ref === hopParent.ref && item.reason === "needs"));
+  assert.ok(
+    prunedHitch.suppressed.some((item) => item.entry.ref === hopChild.ref && item.reason === "needs"),
+    "hitchhiker loses a parent pruned by needs",
+  );
+
+  const selfGate = { ...constant, relationships: { "constant-needs": "needs" } };
+  assert.ok(!runNeeds([selfGate]).activated.length, "self-needs never satisfies itself");
+  const cascade = makeEntry("cascade", "Cascade", { constant: true, relationships: { "constant-needs": "needs" } });
+  const chained = runNeeds([cascade, constant, location], { queryText: "" });
+  assert.ok(!chained.activated.length, "fixed-point removal closes prerequisite chains");
 
   // CR fixes [19, 27]: disabled stub must not seed inherited links; 2-hop skips if its 1-hop parent fails budget.
   const disabledStub = makeEntry("disabled-stub", "Disabled Card Stub", {
@@ -1678,7 +1913,7 @@ async function runMutationChecks() {
           patchEntryRelationships: request,
           patchLorebookEntry: request,
         };
-      if (name.endsWith("/entity-ref.js")) return { parseEntityRef, isImpliedMutualLink };
+      if (name.endsWith("/entity-ref.js")) return { parseEntityRef, parseRelationshipValue, isImpliedMutualLink };
       if (name.endsWith("/graph-model.js")) return { classifyEntryWithFallback };
       throw new Error(`Unexpected mutation import: ${name}`);
     },
@@ -1723,7 +1958,7 @@ async function runMutationChecks() {
   assert.ok(errors.includes("Saved, but Marinara Engine couldn't refresh its lorebook list."));
 }
 
-Promise.all([runStoreChecks(), runMutationChecks()])
+Promise.all([runStoreChecks(), runMutationChecks(), needsInspectorCases()])
   .then(() => {
     console.log("lorebook-manager-graph.regression: all assertions passed");
   })

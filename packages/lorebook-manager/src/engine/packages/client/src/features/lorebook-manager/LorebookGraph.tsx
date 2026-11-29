@@ -1,3 +1,4 @@
+import { entryNeedsGates } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { pushGraphHistory, pruneGraphHistory, type GraphNavState } from "./graph-navigation";
 import { LmSelect } from "./LmSelect";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -109,7 +110,10 @@ export function filterGraphRelations(edges: readonly LmGraphEdge[], selectedRela
   for (const edge of edges) {
     if (edge.kind !== "explicit") continue;
     // Opposite links with different relations share one drawn edge.
-    for (const relation of new Set(edge.relation.split(" / ").map((value) => value.trim()))) {
+    for (const relation of new Set([
+      ...edge.relation.split(" / ").map((value) => value.trim()),
+      ...(edge.hasNeeds ? ["needs"] : []),
+    ])) {
       counts.set(relation, (counts.get(relation) ?? 0) + 1);
     }
   }
@@ -120,7 +124,11 @@ export function filterGraphRelations(edges: readonly LmGraphEdge[], selectedRela
   const visibleEdges = refs
     ? edges.filter((edge) => {
         if (edge.kind !== "explicit") return true;
-        if (!edge.relation.split(" / ").some((value) => value.trim() === relation)) return false;
+        if (
+          !(relation === "needs" && edge.hasNeeds) &&
+          !edge.relation.split(" / ").some((value) => value.trim() === relation)
+        )
+          return false;
         refs.add(edge.sourceRef);
         refs.add(edge.targetRef);
         return true;
@@ -392,6 +400,7 @@ const GraphNodeView = memo(function GraphNodeView({
   const isPersona = node.nodeType === "persona";
   const inferred = node.nodeType === "lore" ? node.inferredFamily : null;
   const isConstant = node.nodeType === "lore" && node.constant;
+  const hasNeeds = node.nodeType === "lore" && entryNeedsGates(node.relationships).targets.length > 0;
   const isConditional = node.nodeType === "lore" && Boolean(node.selective) && node.secondaryKeys.length > 0;
   const secondaryColour =
     node.nodeType === "lore" && node.secondaryFamilies.length > 0 ? familyColour(node.secondaryFamilies[0]!) : null;
@@ -558,9 +567,16 @@ const GraphNodeView = memo(function GraphNodeView({
         />
       ) : null}
 
-      {isConditional && !seated ? (
+      {isConditional || hasNeeds ? (
         <g transform={`translate(${radius * 0.72}, ${radius * 0.72})`} data-lm-graph-conditional>
-          <title>Conditional entry: requires secondary keys (skipped by loose text match)</title>
+          <title>
+            {[
+              isConditional ? "Conditional entry: requires secondary keys (skipped by loose text match)" : "",
+              hasNeeds ? "Needs gate: requires linked targets active" : "",
+            ]
+              .filter(Boolean)
+              .join("; ")}
+          </title>
           <circle
             r={5.2}
             fill="var(--lm-graph-canvas)"
@@ -1243,17 +1259,21 @@ export function LorebookGraph({
           : lit
             ? ARROW_MENTION_LIT_ID
             : ARROW_MENTION_ID;
-        const stroke = lit
-          ? isExplicit
-            ? relationStroke(edge.relation)
-            : "var(--lm-graph-ink)"
-          : isDoubleBond
-            ? "color-mix(in srgb, #06b6d4 58%, var(--lm-graph-edge))"
-            : isExplicit
-              ? "var(--lm-graph-edge)"
-              : isMutual
-                ? "var(--lm-graph-mention-mutual)"
-                : "var(--lm-graph-mention)";
+        const standaloneNeeds = isExplicit && edge.relation === "needs";
+        const gateDirection = edge.needsDirection ?? "out";
+        const stroke = standaloneNeeds
+          ? "#f59e0b"
+          : lit
+            ? isExplicit
+              ? relationStroke(edge.relation)
+              : "var(--lm-graph-ink)"
+            : isDoubleBond
+              ? "color-mix(in srgb, #06b6d4 58%, var(--lm-graph-edge))"
+              : isExplicit
+                ? "var(--lm-graph-edge)"
+                : isMutual
+                  ? "var(--lm-graph-mention-mutual)"
+                  : "var(--lm-graph-mention)";
         const strokeWidth = isExplicit
           ? isMutual
             ? lit
@@ -1269,15 +1289,56 @@ export function LorebookGraph({
             : lit
               ? 1.5
               : 1.1;
-        const strokeDasharray = isExplicit ? undefined : isMutual ? "8 3" : "5 4";
-        const tooltip = isMutual
-          ? `${fromNode.name} ↔ ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}" / "${edge.reverseMatchedText ?? edge.matchedText}"` : ""})`
-          : `${fromNode.name} → ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}"` : ""})`;
+        const strokeDasharray = standaloneNeeds ? "3 2" : isExplicit ? undefined : isMutual ? "8 3" : "5 4";
+        const gateLabel = edge.hasNeeds
+          ? `; ${edge.needsMode === "any" ? "needs_any" : "needs"} (${gateDirection})`
+          : "";
+        const tooltip =
+          (isMutual
+            ? `${fromNode.name} ↔ ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}" / "${edge.reverseMatchedText ?? edge.matchedText}"` : ""})`
+            : `${fromNode.name} → ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}"` : ""})`) +
+          gateLabel;
 
         const x1 = from.x + (dx / length) * gapFrom;
         const y1 = from.y + (dy / length) * gapFrom;
         const x2 = to.x - (dx / length) * gapTo;
         const y2 = to.y - (dy / length) * gapTo;
+
+        if (isExplicit && edge.hasNeeds && !standaloneNeeds) {
+          const nx = -dy / length;
+          const ny = dx / length;
+          const off = 2.4 * edgeScale;
+          return (
+            <g key={`${edge.kind}|${edge.sourceRef}|${edge.targetRef}|${index}`} data-lm-graph-needs-parallel>
+              <title>{tooltip}</title>
+              <line
+                x1={x1 + nx * off}
+                y1={y1 + ny * off}
+                x2={x2 + nx * off}
+                y2={y2 + ny * off}
+                stroke={stroke}
+                strokeWidth={strokeWidth}
+                vectorEffect="non-scaling-stroke"
+                opacity={dimmed ? 0.12 : 1}
+                markerStart={hasRoom && isMutual ? `url(#${arrowId})` : undefined}
+                markerEnd={hasRoom ? `url(#${arrowId})` : undefined}
+              />
+              <line
+                x1={x1 - nx * off}
+                y1={y1 - ny * off}
+                x2={x2 - nx * off}
+                y2={y2 - ny * off}
+                stroke="#f59e0b"
+                strokeDasharray="3 2"
+                strokeWidth={lit ? 1.8 : 1.3}
+                vectorEffect="non-scaling-stroke"
+                opacity={dimmed ? 0.12 : 0.92}
+                markerStart={hasRoom && gateDirection !== "out" ? "url(#lm-graph-arrow-needs)" : undefined}
+                markerEnd={hasRoom && gateDirection !== "in" ? "url(#lm-graph-arrow-needs)" : undefined}
+              />
+            </g>
+          );
+        }
 
         if (isDoubleBond) {
           const nx = -dy / length;
@@ -1325,8 +1386,20 @@ export function LorebookGraph({
             strokeDasharray={strokeDasharray}
             vectorEffect="non-scaling-stroke"
             opacity={dimmed ? 0.12 : 1}
-            markerStart={hasRoom && isMutual ? `url(#${arrowId})` : undefined}
-            markerEnd={hasRoom ? `url(#${arrowId})` : undefined}
+            markerStart={
+              hasRoom && (standaloneNeeds ? gateDirection !== "out" : isMutual)
+                ? standaloneNeeds
+                  ? "url(#lm-graph-arrow-needs)"
+                  : `url(#${arrowId})`
+                : undefined
+            }
+            markerEnd={
+              hasRoom && (!standaloneNeeds || gateDirection !== "in")
+                ? standaloneNeeds
+                  ? "url(#lm-graph-arrow-needs)"
+                  : `url(#${arrowId})`
+                : undefined
+            }
           >
             <title>{tooltip}</title>
           </line>
@@ -1771,6 +1844,17 @@ export function LorebookGraph({
               }}
             >
               <defs>
+                <marker
+                  id="lm-graph-arrow-needs"
+                  viewBox="0 0 10 10"
+                  refX="8.5"
+                  refY="5"
+                  markerWidth="7.5"
+                  markerHeight="7.5"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 9 5 L 0 9 L 2.2 5 z" fill="#f59e0b" />
+                </marker>
                 <pattern
                   id="lm-hatch-character"
                   patternUnits="userSpaceOnUse"
@@ -2047,8 +2131,12 @@ export function LorebookGraph({
                     <strong className="text-[#f59e0b]">Amber ring &amp; dot:</strong> Always-on constant entry
                   </li>
                   <li>
-                    <strong className="text-[var(--foreground)]">Lock badge:</strong> Conditional entry (requires
-                    secondary keys; skipped by loose text match)
+                    <strong className="text-[var(--foreground)]">Lock badge:</strong> Requires secondary keys and/or
+                    active needs targets
+                  </li>
+                  <li>
+                    <strong className="text-[#f59e0b]">Amber dashed line:</strong> Needs gate; parallel to an ordinary
+                    link when combined.
                   </li>
                   <li>Drag nodes to pin · Double-click node to focus or expand</li>
                 </ul>

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   isImpliedMutualLink,
   parseEntityRef,
+  parseRelationshipValue,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
@@ -84,11 +85,15 @@ function applyOptimisticRelationships(
     for (const [rawTarget, relation] of Object.entries(rels)) {
       const parsed = parseEntityRef(rawTarget);
       if (!parsed || !nodeRefs.has(parsed.ref)) continue;
+      const relationship = parseRelationshipValue(relation);
       explicitEdges.push({
         kind: "explicit",
         sourceRef,
         targetRef: parsed.ref,
-        relation,
+        relation: relationship.relation ?? "needs",
+        ...(relationship.needs
+          ? { hasNeeds: true, needsMode: relationship.needs, needsDirection: "out" as const }
+          : {}),
         ...(isImpliedMutualLink(parsed.ref, relation) ? { bidirectional: true } : {}),
       });
     }

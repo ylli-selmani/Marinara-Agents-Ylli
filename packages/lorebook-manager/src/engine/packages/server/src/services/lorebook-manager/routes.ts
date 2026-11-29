@@ -3,6 +3,7 @@ import {
   formatEntityRef,
   isImpliedMutualLink,
   parseEntityRef,
+  parseRelationshipValue,
   representedCardIds,
   representedPersonaIds,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
@@ -361,11 +362,15 @@ export async function buildLorebookManagerGraphPayload(
         danglingRelationshipCount += 1;
         continue;
       }
+      const relationship = parseRelationshipValue(relation);
       explicitEdges.push({
         kind: "explicit",
         sourceRef: entry.ref,
         targetRef: parsed.ref,
-        relation,
+        relation: relationship.relation ?? "needs",
+        ...(relationship.needs
+          ? { hasNeeds: true, needsMode: relationship.needs, needsDirection: "out" as const }
+          : {}),
         ...(isImpliedMutualLink(parsed.ref, relation) ? { bidirectional: true } : {}),
       });
     }

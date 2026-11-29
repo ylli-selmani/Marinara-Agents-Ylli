@@ -300,6 +300,20 @@ export function collapseBidirectionalEdges(edges: readonly LmGraphEdge[]): LmGra
       relation: combinedRelation,
       bidirectional: true,
       reverseMatchedText: edge.matchedText ?? existing.reverseMatchedText,
+      ...(existing.kind === "explicit"
+        ? {
+            hasNeeds: Boolean(existing.hasNeeds || edge.hasNeeds),
+            needsDirection:
+              existing.hasNeeds && edge.hasNeeds
+                ? "both"
+                : edge.hasNeeds
+                  ? "in"
+                  : existing.hasNeeds
+                    ? (existing.needsDirection ?? "out")
+                    : undefined,
+            needsMode: existing.needsMode ?? edge.needsMode,
+          }
+        : {}),
     };
   }
 

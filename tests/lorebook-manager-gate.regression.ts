@@ -249,6 +249,35 @@ async function unitCases() {
     }),
   );
   try {
+    for (const kind of ["constant", "keyword"]) {
+      resetGateVerdicts();
+      const prerequisite = item("a", "Loose A", ["bm25"]);
+      const dependent = item("b", "Trusted B", [kind]);
+      dependent.entry.relationships = { a: "needs" };
+      const descendant = item("c", "Trusted C", ["constant"]);
+      descendant.entry.relationships = { b: "needs" };
+      const gated = await runStage2Gate(decision, stage1([descendant, dependent, prerequisite]), context());
+      assert.deepEqual(gated.result.activated, []);
+      assert.deepEqual(gated.info?.orphaned?.map((row) => row.ref).sort(), ["lore:b", "lore:c"]);
+      assert.equal(gated.result.totalTokens, 0);
+    }
+    resetGateVerdicts();
+    for (const contextKind of ["card_sheet", "card_inherited", "explicit"] as const) {
+      resetGateVerdicts();
+      const loose = item("a", "Loose A", ["bm25"]);
+      const gate = item("b", "Gate B", ["constant"]);
+      gate.entry.relationships = { a: "needs_any", "persona:fel": "needs_any" };
+      const stub = item("stub", "Fel Stub", [contextKind === "explicit" ? "keyword" : contextKind]);
+      stub.entry.relationships = { "persona:fel": "represents" };
+      const result = stage1(contextKind === "explicit" ? [loose, gate] : [loose, gate, stub]);
+      if (contextKind === "explicit") result.needsActiveRefs = ["persona:fel"];
+      const out = await runStage2Gate(decision, result, context());
+      assert.ok(
+        out.result.activated.some((row) => row.entry.ref === gate.entry.ref),
+        "OR gate retains active persona context",
+      );
+    }
+    resetGateVerdicts();
     const withHop = stage1([
       item("harbor", "Harbor", ["keyword"]),
       item("susanoo", "Susanoo", ["bm25"], 30),

@@ -1,3 +1,4 @@
+import type { LmNeedsMode } from "./entity-ref.js";
 import type { LmSheetOverrides } from "./sheets.js";
 
 export type EntityFamily =
@@ -90,6 +91,9 @@ export interface LmBookNode {
 export type LmGraphNode = LmEntryNode | LmEntityNode | LmBookNode;
 
 export interface LmGraphEdge {
+  hasNeeds?: boolean;
+  needsMode?: LmNeedsMode;
+  needsDirection?: "out" | "in" | "both";
   kind: "explicit" | "mention" | "book_link";
   sourceRef: string;
   targetRef: string;
@@ -148,7 +152,7 @@ export interface LmRetrievalActivatedItem {
 }
 
 export type LmRetrievalSuppressedReason =
-  "disabled" | "excluded_by_card" | "not_included_by_card" | "over_budget" | "hop_limit";
+  "disabled" | "excluded_by_card" | "not_included_by_card" | "over_budget" | "hop_limit" | "needs";
 
 export interface LmRetrievalSuppressedItem {
   entry: LmEntryNode;
@@ -195,6 +199,8 @@ export interface LmRetrievalResult {
   tokenBudget: number;
   durationMs: number;
   cardInheritedSeedRefs: string[];
+  /** Active card/persona context, including represented stubs, retained for Stage 2. */
+  needsActiveRefs?: string[];
 }
 
 /** Recall: what live retrieval and Simulate use. Defaults live in the Settings tab; a Compendium may override any field. */

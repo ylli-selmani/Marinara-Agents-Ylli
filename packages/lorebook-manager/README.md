@@ -23,7 +23,9 @@ To open the workbench, go to **Agents → Lorebook Manager**. It renders inside 
 
 When Review shows that every entry is tidied, **Force re-tidy** clears the Crawler's progress for the selected Compendium and runs a fresh batch after confirmation. Applied edits stay intact.
 
-Conditional entries with secondary keys show a lock badge in the graph. Loose text matches cannot activate conditional entries. Graph cascades require keyword, location or constant activation, or inherited card links.
+Conditional entries with secondary keys show a lock badge in the graph. Loose text matches cannot activate conditional entries. Keyword, location and constant hits can seed graph links, as can inherited card links. Loose text or meaning hits need a combined score of at least `3.5` to seed links.
+
+To require another entry or a card/persona's stub to be active, choose `needs` under **Add ID link**, or edit an outgoing or mutual link and check **Requires … active (needs)**. A standalone `needs` link only gates activation; it never pulls its target. A combined link such as `part_of, needs` keeps its ordinary relation but can activate only while its prerequisite is active. Under **ID links → Needs gate**, choose whether all targets (AND) or any target (OR) must be active. Gates apply to constants too and are checked again if token budgets or the decision gate remove a prerequisite. The graph shows gates as amber dashed lines, parallel to combined links, and marks gated entries with a lock badge. Crawler and Archivist suggestions leave needs gates to you.
 
 ## Tags and relationships
 

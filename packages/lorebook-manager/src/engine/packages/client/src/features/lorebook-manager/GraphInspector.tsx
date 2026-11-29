@@ -24,6 +24,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  entryNeedsGates,
+  formatRelationshipValue,
+  parseRelationshipValue,
   isImpliedMutualLink,
   parseEntityRef,
   representedCardIds,
@@ -119,6 +122,8 @@ type EditingLinkState = {
   relation: string;
   /** Relation when editing started; a mutual pair may hold a different relation on its reverse side. */
   initialRelation: string;
+  needs: boolean;
+  initialNeeds: boolean;
   bothWays: boolean;
   wasBothWays: boolean;
 };
@@ -244,7 +249,7 @@ export function GraphInspector({
         if (
           activeNode.nodeType !== "lore" &&
           parsed.ref === activeNode.ref &&
-          relation.trim().toLowerCase() === "represents"
+          parseRelationshipValue(relation).relation === "represents"
         ) {
           continue;
         }
@@ -298,12 +303,14 @@ export function GraphInspector({
       if (rev && rev.targetRef === effectiveOwner?.ref) {
         matchedIncoming.add(item.targetRef);
         const other = allNodesByRef.get(item.targetRef);
+        const reverseKey =
+          other?.nodeType === "lore" ? findRawRelationshipKey(other, effectiveOwner?.ref ?? activeNode.ref) : null;
         mutual.push({
           otherRef: item.targetRef,
           otherName: item.targetName,
           outKey: item.key,
           outRel: item.relation,
-          inRel: rev.edge.relation,
+          inRel: other?.nodeType === "lore" && reverseKey ? other.relationships[reverseKey]! : rev.edge.relation,
           otherEntry: other?.nodeType === "lore" ? other : null,
         });
       } else {
@@ -327,7 +334,7 @@ export function GraphInspector({
         sourceRef,
         sourceName: sourceNode?.name ?? sourceRef,
         targetRef,
-        relation: edge.relation,
+        relation: sourceEntry?.relationships[findRawRelationshipKey(sourceEntry, targetRef) ?? ""] ?? edge.relation,
         sourceEntry,
         keyOnSource: findRawRelationshipKey(sourceEntry, targetRef) ?? toRelationshipKey(targetRef),
       });
@@ -438,6 +445,35 @@ export function GraphInspector({
     linkRelation.trim() !== "represents" && (!addTargetNode || addTargetNode.nodeType === "lore");
   const addOwnerLabel = effectiveOwner ? effectiveOwner.name : activeNode.name;
 
+  const ownerNeeds = effectiveOwner
+    ? entryNeedsGates(effectiveOwner.relationships)
+    : { targets: [], mode: "all" as const };
+  const renderRelationship = (raw: string) => {
+    const parsed = parseRelationshipValue(raw);
+    return (
+      <>
+        {parsed.relation ?? "needs"}
+        {parsed.needs ? (
+          <span className="ml-1 rounded border border-amber-500/50 px-1 text-[0.6rem] text-amber-500">
+            {parsed.needs === "any" ? "needs (any)" : "needs"}
+          </span>
+        ) : null}
+      </>
+    );
+  };
+  const renderNeedsCheckbox = () =>
+    editingLink && editingLink.sourceRef === effectiveOwner?.ref && editingLink.relation.trim() !== "represents" ? (
+      <label className="flex w-full items-center gap-1 text-amber-500">
+        <input
+          type="checkbox"
+          checked={editingLink.needs || editingLink.relation.trim() === "needs"}
+          disabled={editingLink.relation.trim() === "needs"}
+          onChange={(event) => setEditingLink({ ...editingLink, needs: event.target.checked })}
+        />
+        Requires {allNodesByRef.get(editingLink.targetRef)?.name ?? editingLink.targetRef} active (needs)
+      </label>
+    ) : null;
+
   const isSectionOpen = (sectionKey: string, count: number) => {
     const stateKey = `${activeNode.ref}::${sectionKey}`;
     return sectionOpenOverrides[stateKey] ?? count <= SECTION_AUTO_COLLAPSE;
@@ -514,7 +550,7 @@ export function GraphInspector({
     }
 
     if (!srcEntry || !dstEntry) return;
-    if (linkDirection === "both") {
+    if (linkDirection === "both" && rel !== "needs") {
       if (findRawRelationshipKey(srcEntry, dstEntry.ref) || findRawRelationshipKey(dstEntry, srcEntry.ref)) {
         toast.error("Link already exists; edit it under ID links.");
         return;
@@ -530,14 +566,22 @@ export function GraphInspector({
         toast.error("Link already exists; edit it under ID links.");
         return;
       }
-      await onSaveRelationships(srcEntry, { ...srcEntry.relationships, [toRelationshipKey(dstEntry.ref)]: rel });
+      await onSaveRelationships(srcEntry, {
+        ...srcEntry.relationships,
+        [toRelationshipKey(dstEntry.ref)]:
+          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(srcEntry.relationships).mode) : rel,
+      });
       return;
     }
     if (findRawRelationshipKey(dstEntry, srcEntry.ref)) {
       toast.error("Link already exists; edit it under ID links.");
       return;
     }
-    await onSaveRelationships(dstEntry, { ...dstEntry.relationships, [toRelationshipKey(srcEntry.ref)]: rel });
+    await onSaveRelationships(dstEntry, {
+      ...dstEntry.relationships,
+      [toRelationshipKey(srcEntry.ref)]:
+        rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(dstEntry.relationships).mode) : rel,
+    });
   };
 
   const canPromoteForOther = (otherRef: string): { allowed: boolean; reason?: string } => {
@@ -619,7 +663,7 @@ export function GraphInspector({
     }
 
     let saved: boolean;
-    if (linkDirection === "both" && rel !== "represents") {
+    if (linkDirection === "both" && rel !== "represents" && rel !== "needs") {
       const reverseKey =
         findRawRelationshipKey(targetNode, effectiveOwner.ref) ?? toRelationshipKey(effectiveOwner.ref);
       saved = await onBatchSaveRelationships([
@@ -639,13 +683,14 @@ export function GraphInspector({
       }
       saved = await onSaveRelationships(targetNode, {
         ...targetNode.relationships,
-        [toRelationshipKey(effectiveOwner.ref)]: rel,
+        [toRelationshipKey(effectiveOwner.ref)]:
+          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(targetNode.relationships).mode) : rel,
       });
     } else {
       const relKey = findRawRelationshipKey(effectiveOwner, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
       saved = await onSaveRelationships(effectiveOwner, {
         ...effectiveOwner.relationships,
-        [relKey]: rel,
+        [relKey]: rel === "needs" ? formatRelationshipValue(null, ownerNeeds.mode) : rel,
       });
     }
     if (!saved) return;
@@ -657,7 +702,7 @@ export function GraphInspector({
 
   const handleSaveEditedLink = async () => {
     if (!editingLink) return;
-    const { sourceRef, targetRef, relation, initialRelation, bothWays, wasBothWays } = editingLink;
+    const { sourceRef, targetRef, relation, initialRelation, bothWays, wasBothWays, needs } = editingLink;
     const sourceNode = allNodesByRef.get(sourceRef);
     const targetNode = allNodesByRef.get(targetRef);
     const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
@@ -677,16 +722,29 @@ export function GraphInspector({
       return updates.get(entry.ref)!.relationships;
     };
 
-    ensure(sourceEntry)[sourceKey] = relation;
-    if (targetEntry) {
+    ensure(sourceEntry)[sourceKey] = formatRelationshipValue(
+      relation,
+      (needs || relation.trim() === "needs") && relation.trim() !== "represents"
+        ? entryNeedsGates(sourceEntry.relationships).mode
+        : null,
+    );
+    if (
+      targetEntry &&
+      (bothWays !== wasBothWays ||
+        (bothWays && relation !== initialRelation) ||
+        (wasBothWays && relation.trim() === "needs"))
+    ) {
       const targetRels = ensure(targetEntry);
       const revKey = findRawRelationshipKey(targetEntry, sourceRef);
       // An unchanged mutual pair keeps its own reverse relation (A owns B / B related_to A stays that way);
       // the reverse side is only rewritten when Both ways is newly applied or the relation was edited.
-      if (bothWays && (!wasBothWays || relation !== initialRelation)) {
-        targetRels[revKey ?? toRelationshipKey(sourceRef)] = relation;
-      } else if (!bothWays && wasBothWays && revKey) {
-        delete targetRels[revKey];
+      if (bothWays && relation.trim() !== "needs" && (!wasBothWays || relation !== initialRelation)) {
+        const reverseNeeds = revKey ? parseRelationshipValue(targetRels[revKey] ?? "").needs : null;
+        targetRels[revKey ?? toRelationshipKey(sourceRef)] = formatRelationshipValue(relation, reverseNeeds);
+      } else if ((!bothWays || relation.trim() === "needs") && wasBothWays && revKey) {
+        const reverseNeeds = parseRelationshipValue(targetRels[revKey] ?? "").needs;
+        if (reverseNeeds) targetRels[revKey] = formatRelationshipValue(null, reverseNeeds);
+        else delete targetRels[revKey];
       }
     }
     const saved = await onBatchSaveRelationships([...updates.values()]);
@@ -718,10 +776,19 @@ export function GraphInspector({
     // Two separate saves: write the new direction first and drop the old one only after that succeeded,
     // so a failure leaves a duplicate link at worst, never no link at all.
     const targetKey = findRawRelationshipKey(targetEntry, sourceRef) ?? toRelationshipKey(sourceRef);
-    const nextTarget = { ...targetEntry.relationships, [targetKey]: relation };
+    const targetNeeds = parseRelationshipValue(targetEntry.relationships[targetKey] ?? "").needs;
+    const nextTarget = {
+      ...targetEntry.relationships,
+      [targetKey]: formatRelationshipValue(
+        relation === "needs" ? parseRelationshipValue(targetEntry.relationships[targetKey] ?? "").relation : relation,
+        relation === "needs" ? entryNeedsGates(targetEntry.relationships).mode : targetNeeds,
+      ),
+    };
     if (!(await onSaveRelationships(targetEntry, nextTarget))) return;
     const nextSource = { ...sourceEntry.relationships };
-    delete nextSource[sourceKey];
+    const sourceNeeds = parseRelationshipValue(sourceEntry.relationships[sourceKey] ?? "").needs;
+    if (relation !== "needs" && sourceNeeds) nextSource[sourceKey] = formatRelationshipValue(null, sourceNeeds);
+    else delete nextSource[sourceKey];
     if (!(await onSaveRelationships(sourceEntry, nextSource))) return;
     clearEditingLinkIfCurrent(sourceRef, targetRef);
   };
@@ -1235,6 +1302,32 @@ export function GraphInspector({
           </span>
           <span className="text-[0.6875rem] text-[var(--muted-foreground)]">Solid · relation-colored</span>
         </div>
+        {effectiveOwner && ownerNeeds.targets.length > 0 ? (
+          <label className="flex items-center gap-1.5 text-[0.6875rem]">
+            Needs gate:
+            <LmSelect
+              label="Needs gate"
+              value={ownerNeeds.mode}
+              disabled={savingRefs.has(effectiveOwner.ref)}
+              options={[
+                { value: "all", label: "All targets active (AND)" },
+                { value: "any", label: "Any target active (OR)" },
+              ]}
+              onChange={(value) => {
+                const relationships = Object.fromEntries(
+                  Object.entries(effectiveOwner.relationships).map(([key, raw]) => {
+                    const parsed = parseRelationshipValue(raw);
+                    return [
+                      key,
+                      parsed.needs ? formatRelationshipValue(parsed.relation, value === "any" ? "any" : "all") : raw,
+                    ];
+                  }),
+                );
+                void onSaveRelationships(effectiveOwner, relationships);
+              }}
+            />
+          </label>
+        ) : null}
         {totalExplicitForActive === 0 ? (
           <p className="text-[0.6875rem] text-[var(--muted-foreground)]">No explicit ID links yet.</p>
         ) : (
@@ -1267,7 +1360,7 @@ export function GraphInspector({
                           <span className="font-medium">{item.otherName}</span>
                           <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
                             {" "}
-                            ({item.outRel} ↔ {item.inRel})
+                            ({renderRelationship(item.outRel)} ↔ {renderRelationship(item.inRel)})
                           </span>
                         </button>
                         {effectiveOwner ? (
@@ -1282,8 +1375,10 @@ export function GraphInspector({
                                   section: "mutual",
                                   sourceRef: effectiveOwner.ref,
                                   targetRef: item.otherRef,
-                                  relation: item.outRel,
-                                  initialRelation: item.outRel,
+                                  relation: parseRelationshipValue(item.outRel).relation ?? "needs",
+                                  initialRelation: parseRelationshipValue(item.outRel).relation ?? "needs",
+                                  needs: parseRelationshipValue(item.outRel).needs !== null,
+                                  initialNeeds: parseRelationshipValue(item.outRel).needs !== null,
                                   bothWays: true,
                                   wasBothWays: true,
                                 })
@@ -1308,14 +1403,23 @@ export function GraphInspector({
                           <RelationPicker
                             ariaLabel="Edit relation type"
                             value={editingLink.relation}
-                            onChange={(value) => setEditingLink({ ...editingLink, relation: value })}
+                            onChange={(value) =>
+                              setEditingLink({
+                                ...editingLink,
+                                relation: value,
+                                bothWays: value === "needs" ? false : editingLink.bothWays,
+                                needs: value === "needs" || editingLink.needs,
+                              })
+                            }
                             fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
                           />
+                          {renderNeedsCheckbox()}
                           {targetCanBeBidirect ? (
                             <label className="flex items-center gap-1">
                               <input
                                 type="checkbox"
                                 checked={editingLink.bothWays}
+                                disabled={editingLink.relation.trim() === "needs"}
                                 onChange={(event) => setEditingLink({ ...editingLink, bothWays: event.target.checked })}
                               />
                               <span>Both ways</span>
@@ -1370,7 +1474,8 @@ export function GraphInspector({
                           onClick={() => onNavigate(item.targetRef)}
                         >
                           <span className="text-[var(--muted-foreground)]">
-                            {item.relation} {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "→"}{" "}
+                            {renderRelationship(item.relation)}{" "}
+                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "→"}{" "}
                           </span>
                           <span className="font-medium">{item.targetName}</span>
                         </button>
@@ -1386,8 +1491,10 @@ export function GraphInspector({
                                   section: "outgoing",
                                   sourceRef: effectiveOwner.ref,
                                   targetRef: item.targetRef,
-                                  relation: item.relation,
-                                  initialRelation: item.relation,
+                                  relation: parseRelationshipValue(item.relation).relation ?? "needs",
+                                  initialRelation: parseRelationshipValue(item.relation).relation ?? "needs",
+                                  needs: parseRelationshipValue(item.relation).needs !== null,
+                                  initialNeeds: parseRelationshipValue(item.relation).needs !== null,
                                   bothWays: false,
                                   wasBothWays: false,
                                 })
@@ -1412,9 +1519,17 @@ export function GraphInspector({
                           <RelationPicker
                             ariaLabel="Edit relation type"
                             value={editingLink.relation}
-                            onChange={(value) => setEditingLink({ ...editingLink, relation: value })}
+                            onChange={(value) =>
+                              setEditingLink({
+                                ...editingLink,
+                                relation: value,
+                                bothWays: value === "needs" ? false : editingLink.bothWays,
+                                needs: value === "needs" || editingLink.needs,
+                              })
+                            }
                             fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
                           />
+                          {renderNeedsCheckbox()}
                           {targetCanBeBidirect ? (
                             <>
                               <button
@@ -1430,6 +1545,7 @@ export function GraphInspector({
                                 <input
                                   type="checkbox"
                                   checked={editingLink.bothWays}
+                                  disabled={editingLink.relation.trim() === "needs"}
                                   onChange={(event) =>
                                     setEditingLink({ ...editingLink, bothWays: event.target.checked })
                                   }
@@ -1489,7 +1605,8 @@ export function GraphInspector({
                           <span className="font-medium">{item.sourceName}</span>
                           <span className="text-[var(--muted-foreground)]">
                             {" "}
-                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "—"} {item.relation}{" "}
+                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "—"}{" "}
+                            {renderRelationship(item.relation)}{" "}
                             {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "→"} this
                           </span>
                         </button>
@@ -1505,8 +1622,10 @@ export function GraphInspector({
                                   section: "incoming",
                                   sourceRef: item.sourceRef,
                                   targetRef: item.targetRef,
-                                  relation: item.relation,
-                                  initialRelation: item.relation,
+                                  relation: parseRelationshipValue(item.relation).relation ?? "needs",
+                                  initialRelation: parseRelationshipValue(item.relation).relation ?? "needs",
+                                  needs: parseRelationshipValue(item.relation).needs !== null,
+                                  initialNeeds: parseRelationshipValue(item.relation).needs !== null,
                                   bothWays: false,
                                   wasBothWays: false,
                                 })
@@ -1531,9 +1650,17 @@ export function GraphInspector({
                           <RelationPicker
                             ariaLabel="Edit relation type"
                             value={editingLink.relation}
-                            onChange={(value) => setEditingLink({ ...editingLink, relation: value })}
+                            onChange={(value) =>
+                              setEditingLink({
+                                ...editingLink,
+                                relation: value,
+                                bothWays: value === "needs" ? false : editingLink.bothWays,
+                                needs: value === "needs" || editingLink.needs,
+                              })
+                            }
                             fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
                           />
+                          {renderNeedsCheckbox()}
                           {targetCanBeBidirect ? (
                             <>
                               <button
@@ -1549,6 +1676,7 @@ export function GraphInspector({
                                 <input
                                   type="checkbox"
                                   checked={editingLink.bothWays}
+                                  disabled={editingLink.relation.trim() === "needs"}
                                   onChange={(event) =>
                                     setEditingLink({ ...editingLink, bothWays: event.target.checked })
                                   }
@@ -1676,7 +1804,7 @@ export function GraphInspector({
             </button>
             <button
               type="button"
-              disabled={!canBidirectTarget}
+              disabled={!canBidirectTarget || linkRelation.trim() === "needs"}
               className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
               aria-pressed={canBidirectTarget && linkDirection === "both"}
               onClick={() => setLinkDirection("both")}
@@ -1746,7 +1874,10 @@ export function GraphInspector({
                     key={direction}
                     type="button"
                     className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
-                    disabled={linkRelation.trim() === "represents" && direction !== "incoming"}
+                    disabled={
+                      (linkRelation.trim() === "represents" && direction !== "incoming") ||
+                      (linkRelation.trim() === "needs" && direction === "both")
+                    }
                     aria-pressed={linkDirection === direction}
                     onClick={() => setLinkDirection(direction)}
                   >

@@ -11,6 +11,7 @@ export interface LmRelationDefinition {
   symmetric: boolean;
   weight: number;
   possessive?: boolean;
+  userOnly?: boolean;
 }
 
 export const LM_RELATIONS: readonly LmRelationDefinition[] = [
@@ -68,6 +69,13 @@ export const LM_RELATIONS: readonly LmRelationDefinition[] = [
   { value: "lover_of", weight: 0.6, hint: "Romantic partners, spouses, or lovers, both ways", symmetric: true },
   { value: "ally_of", weight: 0.55, hint: "Friends, companions, or allies, both ways", symmetric: true },
   { value: "rival_of", weight: 0.55, hint: "Enemies or rivals, both ways", symmetric: true },
+  {
+    value: "needs",
+    weight: 0,
+    hint: "Gate only: requires target active before this entry can trigger (never pulls)",
+    symmetric: false,
+    userOnly: true,
+  },
   {
     value: "represents",
     weight: 0.4,

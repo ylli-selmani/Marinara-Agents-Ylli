@@ -1,6 +1,14 @@
 import { LM_RELATIONS } from "./relations.js";
 import { stubSheetLines } from "./sheets.js";
-import { isImpliedMutualLink, parseEntityRef, representedCardIds, representedPersonaIds } from "./entity-ref.js";
+import {
+  entryNeedsGates,
+  isImpliedMutualLink,
+  parseEntityRef,
+  parseRelationshipValue,
+  representedCardIds,
+  representedPersonaIds,
+  representedEntityRefs,
+} from "./entity-ref.js";
 import type {
   LmBm25Strictness,
   LmEntryNode,
@@ -471,7 +479,8 @@ export function simulateLorebookRetrieval(
   const linkedToCurrentLocation = (entry: LmEntryNode): boolean => {
     if (locationEntryRefs.has(entry.ref)) return true;
     if (!currentLocationId) return false;
-    return Object.keys(entry.relationships).some((rawKey) => {
+    return Object.entries(entry.relationships).some(([rawKey, relation]) => {
+      if (!parseRelationshipValue(relation).relation) return false;
       const parsed = parseEntityRef(rawKey);
       return parsed?.kind === "loc" && parsed.id === currentLocationId;
     });
@@ -605,7 +614,7 @@ export function simulateLorebookRetrieval(
       if (disabledBookIds.has(entry.lorebookId) || !entry.enabled) continue;
       const matchedEntities: string[] = [];
       for (const [rawKey, rel] of Object.entries(entry.relationships)) {
-        if (rel.trim().toLowerCase() !== "represents") continue;
+        if (parseRelationshipValue(rel).relation !== "represents") continue;
         const parsed = parseEntityRef(rawKey);
         if (parsed?.kind === "char" && activeCharSet.has(parsed.id)) {
           matchedEntities.push(cardNamesById.get(parsed.id) ?? parsed.id);
@@ -618,6 +627,43 @@ export function simulateLorebookRetrieval(
       }
     }
   }
+
+  const stubToEntities = new Map<string, string[]>();
+  const entityToStubs = new Map<string, string[]>();
+  for (const entry of scopedEntries) {
+    if (!entry.enabled || disabledBookIds.has(entry.lorebookId)) continue;
+    const entities = representedEntityRefs(entry.relationships).map((entity) => entity.ref);
+    stubToEntities.set(entry.ref, entities);
+    for (const ref of entities) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), entry.ref]);
+  }
+  const expandActiveRefs = (refs: Iterable<string>): Set<string> => {
+    const active = new Set(refs);
+    for (const ref of active) {
+      for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
+        active.add(equivalent);
+      }
+    }
+    return active;
+  };
+  const baseActiveRefs = expandActiveRefs([
+    ...[...activeCharSet].map((id) => `char:${id}`),
+    ...(activePersonaId ? [`persona:${activePersonaId}`] : []),
+    ...cardInheritedSeeds.keys(),
+  ]);
+  const isNeedsSatisfied = (entry: LmEntryNode, activeRefs: ReadonlySet<string>): boolean => {
+    const { targets, mode } = entryNeedsGates(entry.relationships);
+    const active = (ref: string) => ref !== entry.ref && activeRefs.has(ref);
+    return targets.length === 0 || (mode === "any" ? targets.some(active) : targets.every(active));
+  };
+  const allNodesByRef = new Map(payload.nodes.map((node) => [node.ref, node]));
+  const suppressNeeds = (entry: LmEntryNode, activeRefs: ReadonlySet<string>, tokens = estimateEntryTokens(entry)) => {
+    const { targets, mode } = entryNeedsGates(entry.relationships);
+    const names = targets
+      .filter((ref) => ref === entry.ref || !activeRefs.has(ref))
+      .map((ref) => allNodesByRef.get(ref)?.name ?? ref);
+    const detail = mode === "any" ? `Requires any of: ${names.join(", ")}` : `Requires ${names.join(" and ")}`;
+    suppressed.push({ entry, tokens, reason: "needs", detail });
+  };
 
   const extraStopwords = input.extraStopwords?.length
     ? new Set(normalizeStopwordList(input.extraStopwords))
@@ -640,16 +686,14 @@ export function simulateLorebookRetrieval(
       : null;
   };
 
-  const directCandidates = new Map<
-    string,
-    {
-      entry: LmEntryNode;
-      tier: "constant" | "location" | "direct";
-      score: number;
-      reasons: LmRetrievalReason[];
-      matchedLocation: boolean;
-    }
-  >();
+  type DirectCandidate = {
+    entry: LmEntryNode;
+    tier: "constant" | "location" | "direct";
+    score: number;
+    reasons: LmRetrievalReason[];
+    matchedLocation: boolean;
+  };
+  const directCandidates = new Map<string, DirectCandidate>();
 
   for (const entry of eligibleEntries) {
     const reasons: LmRetrievalReason[] = [];
@@ -712,7 +756,7 @@ export function simulateLorebookRetrieval(
     };
   };
 
-  // A meaning match adds at most SEMANTIC_WEIGHT to the score: evidence, but below the 2.2 that seeds 1-hop links,
+  // A meaning match adds at most SEMANTIC_WEIGHT to the score: evidence, but below the 3.5 loose-hit seed threshold,
   // so an entry found by meaning alone never pulls its neighbours in.
   const SEMANTIC_WEIGHT = 2;
   const formatSemanticReason = (similarity: number): LmRetrievalReason => ({
@@ -755,6 +799,7 @@ export function simulateLorebookRetrieval(
   const stubRefsByCardId = new Map<string, string[]>();
   const stubRefsByPersonaId = new Map<string, string[]>();
   for (const entry of scopedEntries) {
+    if (!entry.enabled || disabledBookIds.has(entry.lorebookId)) continue;
     for (const cardId of representedCardIds(entry.relationships)) {
       const list = stubRefsByCardId.get(cardId);
       if (list) list.push(entry.ref);
@@ -768,8 +813,9 @@ export function simulateLorebookRetrieval(
   }
 
   for (const entry of scopedEntries) {
-    for (const [rawKey, rel] of Object.entries(entry.relationships)) {
-      if (rel.trim().toLowerCase() === "represents") continue;
+    for (const [rawKey, rawRelation] of Object.entries(entry.relationships)) {
+      const rel = parseRelationshipValue(rawRelation).relation;
+      if (!rel || rel === "represents") continue;
       const parsed = parseEntityRef(rawKey);
       if (!parsed) continue;
       if (parsed.kind === "lore") {
@@ -970,6 +1016,20 @@ export function simulateLorebookRetrieval(
     }
   }
 
+  // Remove blocked direct entries before they can pull their own prerequisites.
+  const deferredDirectByNeeds = new Map<string, DirectCandidate>();
+  let needsChanged = true;
+  while (needsChanged) {
+    needsChanged = false;
+    const active = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys()]);
+    for (const [ref, candidate] of directCandidates) {
+      if (isNeedsSatisfied(candidate.entry, active)) continue;
+      directCandidates.delete(ref);
+      deferredDirectByNeeds.set(ref, candidate);
+      needsChanged = true;
+    }
+  }
+
   type OneHopCandidate = {
     entry: LmEntryNode;
     score: number;
@@ -979,12 +1039,13 @@ export function simulateLorebookRetrieval(
   };
   const oneHopByRef = new Map<string, OneHopCandidate>();
 
+  const LOOSE_SEED_THRESHOLD = 3.5;
   const seedEntries = new Map<string, { viaCardName?: string; seedScore: number; matchedLocation: boolean }>();
   for (const [ref, direct] of directCandidates) {
     const isConfirmedSeed = direct.reasons.some(
       (reason) => reason.kind === "keyword" || reason.kind === "location" || reason.kind === "constant",
     );
-    if (isConfirmedSeed && direct.score >= 2.2) {
+    if (direct.score >= (isConfirmedSeed ? 2.2 : LOOSE_SEED_THRESHOLD)) {
       seedEntries.set(ref, {
         viaCardName: cardInheritedSeeds.get(ref),
         seedScore: Math.min(1.5, Math.max(0.75, direct.score / 10)),
@@ -1089,6 +1150,36 @@ export function simulateLorebookRetrieval(
       oneHopByRef.set(ref, candidate);
     }
   }
+
+  // Independent graph hits can open a deferred direct entry, without restarting graph expansion.
+  needsChanged = true;
+  while (needsChanged) {
+    needsChanged = false;
+    const active = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys(), ...oneHopByRef.keys()]);
+    for (const [ref, candidate] of deferredDirectByNeeds) {
+      if (!isNeedsSatisfied(candidate.entry, active)) continue;
+      oneHopByRef.delete(ref);
+      directCandidates.set(ref, candidate);
+      deferredDirectByNeeds.delete(ref);
+      needsChanged = true;
+    }
+  }
+  needsChanged = true;
+  while (needsChanged) {
+    needsChanged = false;
+    const active = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys(), ...oneHopByRef.keys()]);
+    for (const candidates of [directCandidates, oneHopByRef]) {
+      for (const [ref, candidate] of candidates) {
+        if (isNeedsSatisfied(candidate.entry, active)) continue;
+        candidates.delete(ref);
+        suppressNeeds(candidate.entry, active);
+        deferredDirectByNeeds.delete(ref);
+        needsChanged = true;
+      }
+    }
+  }
+  const remainingActive = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys(), ...oneHopByRef.keys()]);
+  for (const candidate of deferredDirectByNeeds.values()) suppressNeeds(candidate.entry, remainingActive);
 
   const rankedConstants = [...directCandidates.values()]
     .filter((item) => item.tier === "constant")
@@ -1195,6 +1286,30 @@ export function simulateLorebookRetrieval(
     if (candidate.tier === "graph_1hop") oneHopCount += 1;
   }
 
+  needsChanged = true;
+  while (needsChanged) {
+    needsChanged = false;
+    const active = expandActiveRefs([...baseActiveRefs, ...activated.map((item) => item.entry.ref)]);
+    for (let index = activated.length - 1; index >= 0; index -= 1) {
+      const item = activated[index]!;
+      const lostParent =
+        oneHopByRef.get(item.entry.ref)?.requiresActiveVia && !item.viaRefs.some((ref) => activatedRefs.has(ref));
+      if (isNeedsSatisfied(item.entry, active) && !lostParent) continue;
+      activated.splice(index, 1);
+      activatedRefs.delete(item.entry.ref);
+      if (lostParent)
+        suppressed.push({
+          entry: item.entry,
+          tokens: item.tokens,
+          reason: "needs",
+          detail: "Parent 1-hop entry no longer active",
+        });
+      else suppressNeeds(item.entry, active, item.tokens);
+      needsChanged = true;
+    }
+  }
+  totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
+
   return {
     activated,
     suppressed,
@@ -1202,5 +1317,6 @@ export function simulateLorebookRetrieval(
     tokenBudget: budget,
     durationMs: Math.max(0, nowMs() - startedAt),
     cardInheritedSeedRefs: [...cardInheritedSeeds.keys()],
+    needsActiveRefs: [...baseActiveRefs],
   };
 }

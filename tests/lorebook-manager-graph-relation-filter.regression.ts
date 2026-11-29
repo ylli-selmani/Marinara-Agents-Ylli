@@ -84,4 +84,30 @@ assert.deepEqual(empty.options, []);
 assert.equal(empty.relation, "all");
 assert.equal(empty.refs, null);
 
+const needsEdges: LmGraphEdge[] = [
+  {
+    kind: "explicit",
+    sourceRef: "lore:a",
+    targetRef: "lore:b",
+    relation: "needs",
+    hasNeeds: true,
+    needsMode: "all",
+    needsDirection: "out",
+  },
+  {
+    kind: "explicit",
+    sourceRef: "lore:c",
+    targetRef: "lore:d",
+    relation: "part_of",
+    hasNeeds: true,
+    needsMode: "any",
+    needsDirection: "out",
+  },
+  { kind: "explicit", sourceRef: "lore:e", targetRef: "lore:f", relation: "part_of" },
+];
+const gates = filterGraphRelations(needsEdges, "needs");
+assert.equal(gates.options.find((item) => item.relation === "needs")?.count, 2);
+assert.deepEqual(gates.edges, needsEdges.slice(0, 2));
+assert.deepEqual([...gates.refs!].sort(), ["lore:a", "lore:b", "lore:c", "lore:d"]);
+
 console.log("lorebook-manager-graph-relation-filter.regression: all assertions passed");

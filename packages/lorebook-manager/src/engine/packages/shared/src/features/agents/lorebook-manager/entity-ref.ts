@@ -29,6 +29,42 @@ export function parseEntityRef(raw: string): ParsedEntityRef | null {
   return { kind: "lore", id: trimmed, ref: `lore:${trimmed}` };
 }
 
+export type LmNeedsMode = "all" | "any";
+
+export function parseRelationshipValue(raw: string): { relation: string | null; needs: LmNeedsMode | null } {
+  const tokens = raw
+    .split(",")
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean);
+  return {
+    relation: tokens.find((token) => token !== "needs" && token !== "needs_any") ?? null,
+    needs: tokens.includes("needs_any") ? "any" : tokens.includes("needs") ? "all" : null,
+  };
+}
+
+export function formatRelationshipValue(relation: string | null, needs: LmNeedsMode | null): string {
+  let rel = relation?.trim() || null;
+  if (rel === "needs" && needs) rel = null;
+  const suffix = needs ? (needs === "any" ? "needs_any" : "needs") : null;
+  return [rel, suffix].filter(Boolean).join(", ");
+}
+
+export function entryNeedsGates(relationships: Readonly<Record<string, string>>): {
+  targets: string[];
+  mode: LmNeedsMode;
+} {
+  const targets = new Set<string>();
+  let allAny = true;
+  for (const [key, value] of Object.entries(relationships)) {
+    const needs = parseRelationshipValue(value).needs;
+    const target = parseEntityRef(key);
+    if (!needs || !target) continue;
+    targets.add(target.ref);
+    if (needs !== "any") allAny = false;
+  }
+  return { targets: [...targets], mode: targets.size > 0 && allAny ? "any" : "all" };
+}
+
 /** Build a canonical typed entity reference string. */
 export function formatEntityRef(kind: EntityRefKind, id: string): string {
   const cleanId = id.trim();
@@ -64,7 +100,7 @@ export function isCardOrPersonaRef(ref: string): boolean {
  * the card side cannot store the reverse link, so the single entry-side link stands for both.
  */
 export function isImpliedMutualLink(targetRef: string, relation: string): boolean {
-  return isCardOrPersonaRef(targetRef) && SYMMETRIC_RELATIONS.has(relation.trim().toLowerCase());
+  return isCardOrPersonaRef(targetRef) && SYMMETRIC_RELATIONS.has(parseRelationshipValue(relation).relation ?? "");
 }
 
 /** Character Cards represented by an entry; Personas use `representedPersonaIds`. */
@@ -73,7 +109,9 @@ export function representedCardIds(relationships: Readonly<Record<string, string
     ...new Set(
       Object.entries(relationships).flatMap(([ref, relation]) => {
         const parsed = parseEntityRef(ref);
-        return relation.trim().toLowerCase() === "represents" && parsed?.kind === "char" ? [parsed.id] : [];
+        return (parseRelationshipValue(relation).relation ?? "") === "represents" && parsed?.kind === "char"
+          ? [parsed.id]
+          : [];
       }),
     ),
   ];
@@ -85,7 +123,9 @@ export function representedPersonaIds(relationships: Readonly<Record<string, str
     ...new Set(
       Object.entries(relationships).flatMap(([ref, relation]) => {
         const parsed = parseEntityRef(ref);
-        return relation.trim().toLowerCase() === "represents" && parsed?.kind === "persona" ? [parsed.id] : [];
+        return (parseRelationshipValue(relation).relation ?? "") === "represents" && parsed?.kind === "persona"
+          ? [parsed.id]
+          : [];
       }),
     ),
   ];
@@ -98,7 +138,7 @@ export function representedEntityRefs(
   const seen = new Set<string>();
   const result: Array<{ kind: "char" | "persona"; id: string; ref: string }> = [];
   for (const [rawRef, relation] of Object.entries(relationships)) {
-    if (relation.trim().toLowerCase() !== "represents") continue;
+    if ((parseRelationshipValue(relation).relation ?? "") !== "represents") continue;
     const parsed = parseEntityRef(rawRef);
     if (!parsed || (parsed.kind !== "char" && parsed.kind !== "persona")) continue;
     if (seen.has(parsed.ref)) continue;

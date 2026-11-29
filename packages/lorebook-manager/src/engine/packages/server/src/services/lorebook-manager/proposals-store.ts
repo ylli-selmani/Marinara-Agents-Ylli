@@ -12,7 +12,7 @@ import {
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
-import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
+import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
   LmProposal,
   LmProposalInput,
@@ -169,7 +169,11 @@ function resolveCrawlerAdditions(
 
 const EDITABLE_TEXT = new Set(["description", "tag"]);
 const EDITABLE_LISTS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
-const EDITABLE_RELATIONS = new Set(LM_RELATION_VALUES.filter((value) => value !== "represents"));
+const EDITABLE_RELATIONS = new Set(
+  LM_RELATIONS.filter((relation) => relation.value !== "represents" && relation.userOnly !== true).map(
+    (relation) => relation.value,
+  ),
+);
 const LINK_DIRECTIONS = new Set(["out", "in", "both"]);
 
 function sanitizeReviewLinks(

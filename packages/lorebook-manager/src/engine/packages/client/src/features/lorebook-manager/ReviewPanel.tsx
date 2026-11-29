@@ -72,8 +72,8 @@ const FIELD_LABEL: Record<string, string> = {
 /** Fields Review lets you trim or reword before Apply; the server takes only less, a relation or reworded text. */
 const TEXT_FIELDS = new Set(["description", "tag"]);
 const LIST_FIELDS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
-/** Every relation but `represents` (it hides an entry while its card is active): `related_to` is fine by hand. */
-const EDIT_RELATIONS = LM_RELATIONS.filter((relation) => relation.value !== "represents");
+/** Review excludes stub bindings and user-only gates; `related_to` remains available by hand. */
+const EDIT_RELATIONS = LM_RELATIONS.filter((relation) => relation.value !== "represents" && relation.userOnly !== true);
 
 const LINK_DIRECTION_OPTIONS = [
   { value: "out", label: "→ Outgoing", description: "This entry → target" },

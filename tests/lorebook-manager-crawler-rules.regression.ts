@@ -23,6 +23,7 @@ import {
 import { resetLiveClaims } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
 import {
   applyProposal,
+  createProposal,
   dismissProposal,
   listProposals,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
@@ -292,14 +293,9 @@ async function main() {
     assert.ok(!pending.some((proposal) => proposal.targetEntryId === "sharingan"), "never the own name");
     assert.ok(!pending.some((proposal) => proposal.targetEntryId === "rasengan"), "the last key stays without a swap");
 
-    // Whole words: one card for the book, without the model; not for a CJK key, a regex key or an entry that has it.
-    const book = pending.find((proposal) => proposal.kind === "update_book")!;
-    assert.equal(book.entryName, "Ninja World");
-    assert.deepEqual(
-      (book.patch.wholeWords as Array<{ id: string }>).map((item) => item.id),
-      ["jutsu", "ninjutsu", "clone", "step"],
-    );
-    assert.match(first.run!.detail ?? "", /Whole words: a suggestion for 4 entries waits in Review/);
+    // Whole words auto-suggestion is removed: Tidy entries emits zero update_book cards even when matchWholeWords is false.
+    assert.equal(pending.filter((proposal) => proposal.kind === "update_book").length, 0);
+    assert.doesNotMatch(first.run!.detail ?? "", /Whole words:/);
 
     // ── Dismissed, the clone comes back (no summary yet); the second try without one gives up. ──
     assert.equal(await countUntidied(compendium.id), 0, "the clone waits on its suggestion");
@@ -322,7 +318,7 @@ async function main() {
     assert.ok(second.run!.skipped.some((item) => item.why === "no summary after 2 tries"));
     assert.equal(await countUntidied(compendium.id), 0, "given up after two tries");
     pending = await listProposals(documents, "pending");
-    assert.equal(pending.filter((proposal) => proposal.kind === "update_book").length, 1, "whole words asked once");
+    assert.equal(pending.filter((proposal) => proposal.kind === "update_book").length, 0);
 
     // ── Redo last batch: asks again about the clone, and this time it answers. ──
     answer = (p) =>
@@ -380,7 +376,15 @@ async function main() {
       "Third.",
     );
 
-    // ── The whole-words card, trimmed in Review: only the kept entries change. ──
+    // ── Legacy whole-words card trimmed in Review: existing update_book cards still apply cleanly. ──
+    const book = await createProposal(documents, {
+      kind: "update_book",
+      lorebookId: "ninja",
+      entryName: "Ninja World",
+      patch: { wholeWords: [{ id: "jutsu" }, { id: "ninjutsu" }, { id: "clone" }, { id: "step" }] },
+      reason: "Legacy whole-words test",
+      source: "crawler",
+    });
     const applied = await applyProposal(runtime, book.id, {
       wholeWords: [{ id: "jutsu" }, { id: "ninjutsu" }, { id: "nope" }],
     });
@@ -402,7 +406,7 @@ async function main() {
     assert.equal(
       (await listProposals(documents)).filter((proposal) => proposal.kind === "update_book").length,
       1,
-      "an entry on an earlier card isn't listed again",
+      "Crawler does not emit new whole-words cards",
     );
 
     // ── Meaning targets: an entry close in meaning is offered though the text never names it. ──

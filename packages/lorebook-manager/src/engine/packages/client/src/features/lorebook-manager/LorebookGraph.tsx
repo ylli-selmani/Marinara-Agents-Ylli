@@ -60,6 +60,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   computeGroupFrames,
+  defaultWrapTagForGroup,
   isPlacementGroupFramed,
   normalizePlacementSettings,
   PLACEMENT_GROUP_COLORS,
@@ -1059,7 +1060,7 @@ export function LorebookGraph({
         label,
         outletName: id,
         slot: nextPlacement.defaultSlot,
-        wrapTag: "",
+        wrapTag: defaultWrapTagForGroup(id, id),
         masterEntryId: null,
         custom: true,
         color: PLACEMENT_GROUP_COLORS[nextPlacement.groups.length % PLACEMENT_GROUP_COLORS.length],

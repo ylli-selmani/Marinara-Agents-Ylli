@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   applyEntryHeading,
   computeGroupFrames,
+  defaultWrapTagForGroup,
   isPlacementGroupFramed,
   placementGroupColor,
   PLACEMENT_GROUP_COLORS,
@@ -122,6 +123,34 @@ for (const extra of [
   assert.equal(planLorebookPlacement([item(assigned)], grouped).items[0]!.group!.id, "Party");
 }
 const plainPlacement = normalizePlacementSettings(undefined);
+assert.deepEqual(
+  Object.fromEntries(plainPlacement.groups.map((g) => [g.id, g.wrapTag])),
+  {
+    character: "characters",
+    location: "locations",
+    faction: "factions",
+    item: "items",
+    creature: "creatures",
+    species: "species",
+    ability: "abilities",
+    quest: "quests",
+    lore: "lore",
+  },
+  "built-in placement groups default to plural XML wrapper tags",
+);
+assert.equal(defaultWrapTagForGroup("tag:Relationships!!", "Relationships"), "relationships");
+assert.equal(
+  normalizePlacementSettings({ groups: [{ id: "character", wrapTag: "" }] }).groups.find((g) => g.id === "character")
+    ?.wrapTag,
+  "",
+  "explicit empty wrapTag clears default wrapper opt-out",
+);
+assert.equal(
+  normalizePlacementSettings({ groups: [{ id: "custom-1", outletName: "Memory Fragments" }] }).groups.find(
+    (g) => g.id === "custom-1",
+  )?.wrapTag,
+  "memory_fragments",
+);
 assert.equal(
   planLorebookPlacement([item(entry("assigned", { outletName: "native" }))], grouped, ["native"]).contributions[0]!
     .position,
@@ -138,10 +167,10 @@ assert.equal(isPlacementGroupFramed(family, plainPlacement), false);
 for (const patch of [
   { custom: true },
   { color: "#10b981" },
-  { wrapTag: " abilities " },
   { slot: "after" as const },
   { slot: "outlet_only" as const },
   { id: "outlet:abilities" },
+  { id: "tag:memories" },
 ])
   assert.equal(isPlacementGroupFramed({ ...family, ...patch }, plainPlacement), true);
 const remappedPlacement = remapPlacementEntryId(
@@ -278,7 +307,26 @@ const custom = planLorebookPlacement(
   [],
 );
 assert.equal(custom.items[0]?.group?.id, "tag:memories");
+assert.equal(custom.items[0]?.group?.wrapTag, "memories");
 assert.equal(custom.items[1]?.group?.id, "outlet:journal");
+assert.equal(custom.items[1]?.group?.wrapTag, "journal");
+assert.equal(
+  retrieve([entry("school", { keys: ["school"], matchWholeWords: undefined })], { queryText: "highschool" })
+    .activated[0]?.entry.id,
+  "school",
+  "unset matchWholeWords follows Engine opt-in substring matching",
+);
+assert.equal(
+  retrieve([entry("school", { keys: ["school"], matchWholeWords: false })], { queryText: "highschool" }).activated[0]
+    ?.entry.id,
+  "school",
+);
+assert.equal(
+  retrieve([entry("school", { keys: ["school"], matchWholeWords: true })], { queryText: "highschool" }).activated
+    .length,
+  0,
+  "explicit matchWholeWords keeps word-boundary matching",
+);
 assert.equal(
   planLorebookPlacement([item(entry("untagged", { tag: "", family: "ability" }))], placement).items[0]?.group?.id,
   "ability",

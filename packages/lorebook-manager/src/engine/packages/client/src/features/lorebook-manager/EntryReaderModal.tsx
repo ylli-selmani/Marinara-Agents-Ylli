@@ -401,7 +401,7 @@ export function EntryReaderModal({
 
   const modalBody =
     isLore && mode === "edit" ? (
-      <div className="flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
+      <div className={HostModal ? "space-y-3 text-xs" : "min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs"}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1">
             <span className="block font-medium text-[var(--muted-foreground)]">Name</span>
@@ -618,7 +618,7 @@ export function EntryReaderModal({
         </div>
       </div>
     ) : (
-      <div className="flex-1 space-y-3 overflow-y-auto pr-1 text-sm">
+      <div className={HostModal ? "space-y-3 text-sm" : "min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-sm"}>
         {isLore && (node.constant || !node.enabled || (node.selective && node.secondaryKeys.length > 0)) ? (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {node.constant ? (

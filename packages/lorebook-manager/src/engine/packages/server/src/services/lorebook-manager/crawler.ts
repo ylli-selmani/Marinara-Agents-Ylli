@@ -524,54 +524,6 @@ export interface CrawlerLink {
   name: string;
 }
 
-/**
- * Whole words on, one card per lorebook listing its entries that have it off (the Engine's default). No model: "Ame"
- * matching inside "game" is a setting, not a judgement (Ylli's round 6). An entry listed on an earlier card (applied,
- * dismissed or waiting) isn't listed again, nor one with regex keys or a key in a script without spaces.
- */
-async function suggestWholeWords(
-  documents: LorebookManagerDocumentStore,
-  payload: LmGraphPayload,
-  compendium: LmCompendium,
-): Promise<number> {
-  const listed = new Set(
-    (await listProposals(documents))
-      .filter((proposal) => proposal.kind === "update_book")
-      .flatMap((proposal) =>
-        [proposal.patch.wholeWords, proposal.patch.leftOut].flatMap((list) => (Array.isArray(list) ? list : [])),
-      )
-      .map((item) => asRecord(item).id)
-      .filter((id): id is string => typeof id === "string"),
-  );
-  let count = 0;
-  for (const lorebookId of compendium.lorebookIds) {
-    const entries = payload.nodes.filter(
-      (node): node is LmEntryNode =>
-        node.nodeType === "lore" &&
-        node.lorebookId === lorebookId &&
-        !node.matchWholeWords &&
-        !node.useRegex &&
-        !node.locked &&
-        node.keys.length > 0 &&
-        !node.keys.some((key) => NO_WORD_GAPS.test(key)) &&
-        !listed.has(node.id),
-    );
-    if (entries.length === 0) continue;
-    await createProposal(documents, {
-      kind: "update_book",
-      lorebookId,
-      entryName: payload.lorebooks.find((book) => book.id === lorebookId)?.name ?? "Lorebook",
-      patch: { wholeWords: entries.map((entry) => ({ id: entry.id, name: entry.name })) },
-      reason:
-        'Whole words is off, so a key also matches inside longer words ("Ame" in "game"). On, a key matches only as a ' +
-        "word of its own; a plural then needs its own key.",
-      source: "crawler",
-    });
-    count += entries.length;
-  }
-  return count;
-}
-
 // ── The run ──
 
 export interface CrawlerOutcome {
@@ -703,11 +655,6 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     ? candidates.slice(0, crawler.batchSize)
     : neighbourhoodBatch(candidates, payload, crawler.batchSize, (entry) => triesOf(state, entry, settings.sheets));
   let remainingAfter = trigger === "after_archivist" ? 0 : Math.max(0, everyUntidied.length - batch.length);
-  const wholeWords = trigger === "manual" ? await suggestWholeWords(documents, payload, compendium) : 0;
-  const wholeWordsNote =
-    wholeWords > 0
-      ? `Whole words: a suggestion for ${wholeWords} ${wholeWords === 1 ? "entry" : "entries"} waits in Review`
-      : undefined;
   if (batch.length === 0) {
     // After an Archivist change there's nothing to say when the entry is already tidy: record only Tidy entries.
     if (trigger === "after_archivist") return { status: "nothing_to_do", run: null };
@@ -717,7 +664,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     ).length;
     const nothing =
       waiting > 0 ? `Nothing left to tidy; ${waiting} Crawler suggestions wait in Review` : "Every entry is tidied";
-    return finish(base("nothing_to_do", wholeWordsNote ? `${nothing}. ${wholeWordsNote}` : nothing));
+    return finish(base("nothing_to_do", nothing));
   }
   const languageModels = runtime.languageModels;
   if (!languageModels) return finish(base("unavailable", "This Engine has no language model host"));
@@ -1068,7 +1015,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   }
   remainingAfter += batch.length - tidied.length;
   const run: LmCrawlerRunRecord = {
-    ...base("done", wholeWordsNote),
+    ...base("done"),
     entryCount: batch.length,
     entryIds: batch.map((entry) => entry.id),
     proposals: proposalIds.length,

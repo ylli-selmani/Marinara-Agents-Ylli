@@ -1,4 +1,4 @@
-import { ENTITY_FAMILIES } from "./schema.js";
+import { ENTITY_FAMILIES, type EntityFamily } from "./schema.js";
 import type {
   LiveLorebookProviderContribution,
   LmEntryHeadingMode,
@@ -9,11 +9,37 @@ import type {
   LmRetrievalActivatedItem,
 } from "./schema.js";
 
+export const DEFAULT_FAMILY_WRAP_TAGS: Record<EntityFamily, string> = {
+  character: "characters",
+  location: "locations",
+  faction: "factions",
+  item: "items",
+  creature: "creatures",
+  species: "species",
+  ability: "abilities",
+  quest: "quests",
+  lore: "lore",
+};
+
+const key = (value: string) => value.trim().toLowerCase();
+
+export function defaultWrapTagForGroup(id: string, outletName?: string): string {
+  const familyTag = DEFAULT_FAMILY_WRAP_TAGS[key(id) as EntityFamily];
+  if (familyTag) return familyTag;
+  const source = (outletName || id)
+    .trim()
+    .replace(/^(?:outlet|tag):/iu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/gu, "_")
+    .replace(/^_+|_+$/gu, "");
+  return source;
+}
+
 export const DEFAULT_PLACEMENT_GROUPS: LmPlacementGroupConfig[] = ENTITY_FAMILIES.map((id) => ({
   id,
   label: id[0]!.toUpperCase() + id.slice(1),
   slot: "before",
-  wrapTag: "",
+  wrapTag: DEFAULT_FAMILY_WRAP_TAGS[id],
   outletName: id,
   masterEntryId: null,
 }));
@@ -22,8 +48,6 @@ export const DEFAULT_PLACEMENT_SETTINGS: LmPlacementSettings = {
   defaultSlot: "before",
   groups: DEFAULT_PLACEMENT_GROUPS,
 };
-
-const key = (value: string) => value.trim().toLowerCase();
 
 export const PLACEMENT_GROUP_COLORS = [
   "#d97706",
@@ -55,12 +79,17 @@ export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
     if (!id || seen.has(key(id))) continue;
     seen.add(key(id));
     const builtin = DEFAULT_PLACEMENT_GROUPS.find((group) => group.id === key(id));
+    const outletName = text(item.outletName, id);
+    const wrapTag =
+      typeof item.wrapTag === "string"
+        ? item.wrapTag.trim()
+        : (builtin?.wrapTag ?? defaultWrapTagForGroup(id, outletName));
     groups.push({
       id: builtin?.id ?? id,
       label: text(item.label, builtin?.label ?? id),
       slot: item.slot === "after" || item.slot === "outlet_only" ? item.slot : "before",
-      wrapTag: text(item.wrapTag),
-      outletName: text(item.outletName, id),
+      wrapTag,
+      outletName,
       masterEntryId: text(item.masterEntryId) || null,
       ...(!builtin ? { custom: true } : {}),
       ...(/^#[0-9a-f]{6}$/iu.test(text(item.color)) ? { color: text(item.color) } : {}),
@@ -100,7 +129,7 @@ export function resolveEntryPlacementGroup(entry: LmEntryNode, placement: LmPlac
     label,
     outletName: label,
     slot: placement.defaultSlot,
-    wrapTag: "",
+    wrapTag: defaultWrapTagForGroup(id, label),
     masterEntryId: null,
     custom: true,
   });
@@ -146,10 +175,10 @@ export function isPlacementGroupFramed(
   return (
     group.custom === true ||
     Boolean(group.color?.trim()) ||
-    group.wrapTag.trim().length > 0 ||
     group.slot !== "before" ||
     assignedMemberCount > 0 ||
-    group.id.startsWith("outlet:")
+    group.id.startsWith("outlet:") ||
+    group.id.startsWith("tag:")
   );
 }
 

@@ -305,7 +305,7 @@ export async function buildLorebookManagerGraphPayload(
         selective: entry.selective === true,
         selectiveLogic: parseSelectiveLogic(entry.selectiveLogic),
         useRegex: entry.useRegex === true,
-        matchWholeWords: entry.matchWholeWords !== false,
+        matchWholeWords: entry.matchWholeWords === true,
         caseSensitive: entry.caseSensitive === true,
         position: typeof entry.position === "number" ? entry.position : 0,
         depth: typeof entry.depth === "number" ? entry.depth : 4,
@@ -525,7 +525,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         tag: asString(body.tag).trim(),
         enabled: body.enabled !== false,
         constant: body.constant === true,
-        matchWholeWords: true,
+        matchWholeWords: body.matchWholeWords === true,
         selective: body.selective === true,
       };
       if (typeof body.selectiveLogic === "string" && body.selectiveLogic.trim()) {
@@ -603,7 +603,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
             tag: "character",
             description: `Stub for the ${target.name} ${entityKind === "persona" ? "persona" : "card"}`,
             content: "",
-            matchWholeWords: true,
+            matchWholeWords: false,
             relationships: { [target.ref]: "represents" },
             ...(entityKind === "character" ? { characterFilterMode: "exclude", characterFilterIds: [entityId] } : {}),
           });

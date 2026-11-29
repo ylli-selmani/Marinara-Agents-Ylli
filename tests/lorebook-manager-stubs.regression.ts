@@ -589,7 +589,7 @@ async function main() {
       tag: "character",
       description: "Stub for the Aster card",
       content: "",
-      matchWholeWords: true,
+      matchWholeWords: false,
       relationships: { "char:aster": "represents" },
       characterFilterMode: "exclude",
       characterFilterIds: ["aster"],

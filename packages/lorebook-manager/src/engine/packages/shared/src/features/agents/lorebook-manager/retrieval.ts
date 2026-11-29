@@ -280,7 +280,7 @@ function tokenMatchesText(
     }
   }
 
-  if (options.matchWholeWords !== false) {
+  if (options.matchWholeWords === true) {
     const escaped = escapeRegExp(token);
     const prefix = /^[\p{L}\p{N}_]/u.test(token) ? "(?<![\\p{L}\\p{N}_])" : "";
     const suffix = /[\p{L}\p{N}_]$/u.test(token) ? "(?![\\p{L}\\p{N}_])" : "";

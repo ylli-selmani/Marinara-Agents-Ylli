@@ -679,6 +679,10 @@ async function settingsNavigationCases() {
     },
   });
   tree = board(boardProps());
+  assert.equal(find(tree, "aria-label", "Expand Memories").props["aria-expanded"], false, "rows start collapsed");
+  assert.ok(!all(tree).some((element) => element.props.label === "Master entry for Memories"));
+  click(find(tree, "aria-label", "Expand Memories"));
+  tree = board(boardProps());
   const master = find(tree, "label", "Master entry for Memories");
   assert.ok(
     (master.props.options as Array<{ value: string }>).some((o) => o.value === "memory"),
@@ -711,7 +715,7 @@ async function settingsNavigationCases() {
   (find(tree, "label", "Assign entry to Memories").props.onChange as (id: string) => void)("memory");
   assert.deepEqual(boardValue.entryGroups, { memory: "memories" });
   tree = board(boardProps());
-  click(find(tree, "aria-label", "Remove assignment for Memory"));
+  click(find(tree, "aria-label", "Remove override for Memory"));
   assert.ok(!boardValue.entryGroups, "removing the last chip omits the assignment map");
   tree = board(boardProps());
   (find(tree, "label", "Assign entry to Memories").props.onChange as (id: string) => void)("memory");

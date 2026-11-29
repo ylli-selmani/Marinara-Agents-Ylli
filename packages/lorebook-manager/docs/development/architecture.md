@@ -23,7 +23,7 @@ Because Engine Character Cards and Personas have no `relationships` map of their
 
 When a Compendium includes a Character Card whose lore entry links via `represents -> char:<id>` (and excludes that card from direct triggering), Stage 1 strips the full stub while the card is active in chat, emits only populated card-state lines configured in `Settings -> Sheets -> Character -> Sent while the card is active`, and lets the active card inherit the stub's 1-hop links. When the character is only mentioned without an active card, the full stub entry triggers as usual.
 
-Most client calls use `/api/packages/lorebook-manager/*`, while entry edits and relationship patches in `api.ts` call Engine REST entry routes directly outside package store locks.
+Most client calls use `/api/lorebook-manager/*`, while entry edits and relationship patches in `api.ts` call Engine REST entry routes directly outside package store locks.
 
 ## Persistence documents and runtime state
 
@@ -46,7 +46,7 @@ Transient state stays in memory and resets on server restart or package deactiva
 
 ## Server API routes
 
-`routes.ts` mounts these endpoints under the host package prefix:
+`routes.ts` mounts these endpoints under `/api/lorebook-manager`:
 
 | Area | Routes |
 | --- | --- |

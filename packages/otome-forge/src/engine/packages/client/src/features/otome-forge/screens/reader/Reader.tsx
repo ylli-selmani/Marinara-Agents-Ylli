@@ -15,7 +15,9 @@
 // answered in the player's own words (OwnAnswerDialog.tsx); the draft outlives the dialog until it is sent. A big
 // moment's side (#2155) is announced at the chapter's end, waiting in Routes. A recurring side character (0.20.0, Side
 // character sprites) stands in their one neutral sprite while they speak, in the speaker's figure slot; one whose
-// sprite waits for a tap (Ask before painting, a failure) offers Paint beside the place, with its cost.
+// sprite waits for a tap (Ask before painting, a failure) offers Paint beside the place, with its cost. A main chapter
+// whose plan asked about the protagonist (#2503) asks it in Before this chapter (QuestionsDialog.tsx) before its first
+// scene is written.
 // ──────────────────────────────────────────────
 import {
   useCallback,
@@ -82,6 +84,7 @@ import { ContentTagsCard } from "./ContentTagsCard";
 import { DialogueBox } from "./DialogueBox";
 import { EaseOffDialog } from "./EaseOffDialog";
 import { OwnAnswerDialog, type OwnAnswer } from "./OwnAnswerDialog";
+import { QuestionsDialog } from "./QuestionsDialog";
 import { FACE_LABEL_KEYS, FacePlate, QuietCg } from "./FacePlate";
 import { ReaderControls, chapterTitle } from "./ReaderControls";
 import { SpeakerPlate, useSpeakerSprite } from "./SpeakerPlate";
@@ -190,7 +193,7 @@ function ReaderScene({ runKey, chapterKey, view, startNode, onExit, exitLabel, o
   // pan holds focus on the picture while the faded UI is inert, then hands it back to the story.
   useEffect(() => {
     const root = rootRef.current;
-    if (!focusInside.current || dialog || !root) return;
+    if (!focusInside.current || dialog || reader.askQuestions || !root) return;
     const active = document.activeElement;
     // Focus stays on a control in the reader, unless that control is faded (inert) or is the CG once its pan ended.
     const stays =
@@ -220,7 +223,7 @@ function ReaderScene({ runKey, chapterKey, view, startNode, onExit, exitLabel, o
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || dialog) return;
+    if (event.defaultPrevented || dialog || reader.askQuestions) return;
     if (event.key === "Escape" && !showUi) {
       event.preventDefault();
       setHidden(false);
@@ -292,9 +295,9 @@ function ReaderScene({ runKey, chapterKey, view, startNode, onExit, exitLabel, o
   // look's first-wear scene stands him in that look, with its own faces and cut-outs, whatever he wears now. Until that
   // look is painted there is no picture of him in it: his worn look stands in, and the scene's art polls (lookComing)
   // until the new one lands; a look left waiting for Paint keeps the worn look for the whole scene.
-  // ponytail: until the scene's art read answers (made only with an image connection), he stands in his worn look; the
-  // upgrade path is the first-wear look on the chapter view.
-  const stageLi = reader.onStage.li && { ...reader.onStage.li, ...reader.sceneArt?.looks?.[reader.onStage.li.id] };
+  // #2509: every scene stands him in the look it dresses him in the same way (reader.looks, kept from the chapter's last
+  // scene until this one's read answers; see lib/reader-state.ts stageLooks for its ponytail).
+  const stageLi = reader.onStage.li && { ...reader.onStage.li, ...reader.looks?.[reader.onStage.li.id] };
   const onStageLi = stageLi
     ? {
         ...stageLi,
@@ -485,9 +488,19 @@ function ReaderScene({ runKey, chapterKey, view, startNode, onExit, exitLabel, o
           place={reading ? place : undefined}
           imageDescription={
             // It stands in for a picture that isn't there: the place's tags without a background on screen (a key image
-            // on screen covers it too), a key image's brief until its picture shows. Art that failed to load is none.
+            // on screen covers it too), a key image's brief (since 0.50.0 its written prompt, else its line) until its
+            // picture shows.
+            // Art that failed to load is none.
             reading && !usesCharacterSprite
-              ? [!placeOnScreen && !cgOnScreen ? placeInfo?.tags : "", cg && !cgOnScreen ? cg.brief : ""]
+              ? [
+                  !placeOnScreen && !cgOnScreen ? placeInfo?.tags : "",
+                  // Until its prompt is written, the line it opens on says what it shows.
+                  cg && !cgOnScreen
+                    ? cg.brief ||
+                      cg.prompt?.text ||
+                      reader.timeline?.lines.find((line) => line.main >= cg.at)?.segment.text
+                    : "",
+                ]
                   .filter(Boolean)
                   .join("\n")
               : undefined
@@ -669,6 +682,9 @@ function ReaderScene({ runKey, chapterKey, view, startNode, onExit, exitLabel, o
           onClose={() => setDialog(null)}
         />
       ) : null}
+      {reader.askQuestions ? (
+        <QuestionsDialog questions={reader.questions} onAnswer={reader.answerQuestions} onLeave={onExit} />
+      ) : null}
       {reader.review ? (
         <PromptReviewDialog
           subject={
@@ -789,6 +805,8 @@ function BottomPanel(props: BottomPanelProps) {
   if (reader.askTags) {
     return <ContentTagsCard tags={reader.tags} onBegin={reader.beginChapter} onLeave={props.onExit} />;
   }
+  // #2503: Before this chapter is open over the stage; nothing is written until it is answered.
+  if (reader.askQuestions) return null;
   if (reader.showOutcome && reader.outcomeKind) {
     return <ConfrontationEnd outcome={reader.outcomeKind} li={props.facing} onGoOn={props.onAdvance} />;
   }

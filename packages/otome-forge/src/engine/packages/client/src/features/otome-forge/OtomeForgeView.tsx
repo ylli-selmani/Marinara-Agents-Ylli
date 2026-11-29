@@ -28,7 +28,7 @@ import { accentOf } from "./lib/accent";
 import { dropStaleCareNotes } from "./lib/cycle-storage";
 import { localDay } from "./lib/tap-mood";
 import { OtomePropsContext, readOtomeProps } from "./props";
-import { BibleView } from "./screens/BibleView";
+import { BibleView, FriendBibleView } from "./screens/BibleView";
 import { ClawMachine } from "./screens/dates/ClawMachine";
 import { DateNight, type DateOpen } from "./screens/dates/DateNight";
 import type { HangoutInvite } from "./screens/album/Hangouts";
@@ -40,6 +40,7 @@ import { ReadMe } from "./screens/dates/ReadMe";
 import { TarotNight } from "./screens/dates/TarotNight";
 import { ForgeProgress } from "./screens/ForgeProgress";
 import { HomeScreen, useHomeLi } from "./screens/home/HomeScreen";
+import { ClosesLanding } from "./screens/phone/CloseAndRemember";
 import { PhoneScreen, useDailyMessages, type PhoneOpen } from "./screens/phone/PhoneScreen";
 import { StickerNotice } from "./screens/phone/StickerPicker";
 import { Placeholder } from "./screens/Placeholder";
@@ -273,6 +274,8 @@ function OtomeForgeScreens({ lookPreference, onLookPreference }: ScreensProps) {
     openReader("home")("prologue");
   };
   const bibleOf = view?.lis.find((li) => li.id === bibleLi) ?? null;
+  // #2475: Your cast opens a friend's bible too.
+  const friendBibleOf = bibleOf ? null : (view?.friends?.find((friend) => friend.id === bibleLi) ?? null);
   const datesOf = view?.lis.find((li) => li.id === (datesLi ?? homeLi?.id)) ?? view?.lis[0] ?? null;
 
   // Where Back leads. The opening screen and the dock's screens have none.
@@ -318,6 +321,8 @@ function OtomeForgeScreens({ lookPreference, onLookPreference }: ScreensProps) {
       />
     ) : screen === "bible" && activeRun && bibleOf && view ? (
       <BibleView runKey={activeRun} li={bibleOf} lis={view.lis} />
+    ) : screen === "bible" && activeRun && friendBibleOf && view ? (
+      <FriendBibleView runKey={activeRun} friend={friendBibleOf} lis={view.lis} friends={view.friends ?? []} />
     ) : screen === "settings" ? (
       <Settings
         run={view}
@@ -493,6 +498,10 @@ function OtomeForgeScreens({ lookPreference, onLookPreference }: ScreensProps) {
         </div>
         {/* "You unlocked a new sticker" (#2044), over whichever screen is open. */}
         {view && activeRun ? <StickerNotice view={view} /> : null}
+        {/* 0.47.1: a close remembered while the player is away from Messages reads the run view again as it lands. */}
+        {activeRun ? (
+          <ClosesLanding key={`closes:${activeRun}`} runKey={activeRun} listShown={screen === "phone" && !phoneOpen} />
+        ) : null}
         {/* 0.34.0: Stop the toys, over whichever screen is open while they play. */}
         <HapticsStop />
         {DOCKED.has(screen) ? (

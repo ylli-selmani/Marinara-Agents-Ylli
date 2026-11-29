@@ -8,6 +8,9 @@
 // - The reply goes through the kit's forgeNormalizeChoiceBeat around Otome's own normalizeBeatBody (segments, five
 //   faces, thoughts, places, music, a CG brief); each option's `effects` are read from the raw reply by the indexes the
 //   kit numbers choices and options with (`choice-<c+1>`, `option-<o+1>`), because its normalizer drops unknown fields.
+// - #2503: while a main chapter's plan has a question about the protagonist the player has not answered, no beat of it
+//   is written (409 `needs-answer`, and the lookahead waits) nor eased off unwritten; a Rewrite or an Ease off of a
+//   beat already written is not held.
 // - Rewrite: only the beat being read, before any of its choices is canon; the beats after it are removed (they
 //   followed the old one). It costs a call, and the client says so. The new beat replaces the old one only if that is
 //   still as the rewrite found it: a pick, a read to its end or an Ease off made while it was written keeps it (409).
@@ -120,7 +123,9 @@ import {
   explicitCgAllowed,
   prologueEnding,
   type FriendCard,
+  type SceneLooks,
 } from "../prompts.js";
+import { wornLookUrl } from "../schemas/common.js";
 import { OtomeForgeError } from "../http.js";
 import { PROLOGUE_KEY, beatId, chapterId, mainChapterKey, runDocTarget, stateId, unitId, worldId } from "../ids.js";
 import { normalizeState, readRun, type RunDocuments } from "../schemas/state.js";
@@ -147,6 +152,18 @@ import {
   recallText,
 } from "./canon.js";
 import { prologueProblem } from "./prologue.js";
+import {
+  EVERYDAY,
+  ME,
+  anyChange,
+  beatLooks,
+  chapterWardrobe,
+  dressRun,
+  dressed,
+  lookOf,
+  offeredNames,
+  withOutfits,
+} from "./scene-looks.js";
 import { redoUndo, revertUndo, rewriteBlock, stateUndo, type RewriteBlock } from "./rewrite-undo.js";
 import {
   afterRound,
@@ -195,7 +212,6 @@ export interface PaintMode {
 
 const SEGMENT_TEXT_MAX = 4000;
 const NAME_MAX = 120;
-const CG_BRIEF_MAX = 1200;
 const CG_CAST_MAX = 3;
 const EFFECT_TEXT_MAX = 300;
 
@@ -204,6 +220,9 @@ const chapterNotFound = () => new OtomeForgeError(404, "No such chapter.", "not-
 const beatNotFound = () => new OtomeForgeError(404, "No such beat.", "not-found");
 const conflict = (message: string) => new OtomeForgeError(409, message, "conflict");
 const locked = (message: string) => new OtomeForgeError(409, message, "locked");
+const needsAnswer = () => new OtomeForgeError(409, "Answer this chapter's questions first.", "needs-answer");
+/** #2503: the chapter's plan asked something about the protagonist the player has not answered yet. */
+const unanswered = (chapter: Chapter) => !!chapter.questions?.some((entry) => !entry.answer);
 const ROUTE_LOCKED = "A rupture stands between you: this route chapter waits until it is repaired.";
 
 const str = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -522,20 +541,18 @@ export function normalizeBeatBody(raw: unknown, options: NormalizeOptions): Beat
       : "tender";
   const body: BeatBody = { segments, places: [...used.values()], musicMood: mood };
   const cg = reply.cg as Record<string, unknown> | undefined;
-  if (options.cgOpen && cg && typeof cg === "object") {
-    const brief = str(cg.brief, CG_BRIEF_MAX);
-    const at = Number(cg.at);
-    if (brief) {
-      body.cg = {
-        at: Number.isInteger(at) ? Math.max(0, Math.min(segments.length - 1, at)) : 0,
-        brief,
-        cast: (Array.isArray(cg.cast) ? cg.cast : [])
-          .map((name) => str(name, NAME_MAX))
-          .filter(Boolean)
-          .slice(0, CG_CAST_MAX),
-        ...(options.context.cgExplicit && cg.explicit === true ? { explicit: true as const } : {}),
-      };
-    }
+  // 0.50.0: the scene writer only marks the key image; its prompt is written from the scene (S/art/cg-writer.ts).
+  // Only a mark with the segment it opens on is one: an empty {} or [] is no key image, and pays for nothing.
+  const at = Number(cg && typeof cg === "object" && !Array.isArray(cg) ? cg.at : Number.NaN);
+  if (options.cgOpen && cg && Number.isInteger(at)) {
+    body.cg = {
+      at: Math.max(0, Math.min(segments.length - 1, at)),
+      cast: (Array.isArray(cg.cast) ? cg.cast : [])
+        .map((name) => str(name, NAME_MAX))
+        .filter(Boolean)
+        .slice(0, CG_CAST_MAX),
+      ...(options.context.cgExplicit && cg.explicit === true ? { explicit: true as const } : {}),
+    };
   }
   return body;
 }
@@ -621,12 +638,13 @@ function unmasked(reply: BeatReply, context: BeatContext): BeatReply {
         return { ...choice, at: main.at(choice.at), options };
       })
     : reply.choices;
-  const cg = record(reply.cg);
+  // An array is no mark, and a mark without a segment index keeps none (normalizeBeatBody then drops it).
+  const cg = Array.isArray(reply.cg) ? null : record(reply.cg);
   return {
     ...reply,
     segments: main.segments as unknown[],
     choices,
-    ...(cg ? { cg: { ...cg, at: main.at(cg.at) } } : {}),
+    ...(cg ? { cg: { ...cg, at: Number.isInteger(Number(cg.at)) ? main.at(cg.at) : undefined } } : {}),
   };
 }
 
@@ -718,6 +736,27 @@ export function normalizeBeatReply(written: BeatReply, context: BeatContext): No
   if (typeof sideWith === "string") return sideWith;
   const normalized: NormalizedBeat = { ...beat, choices, ...(sideWith ? { sideWith } : {}) };
   return context.riddle ? riddleOf(reply, normalized) : normalized;
+}
+
+/**
+ * #2509: the reply's `wear` as the beat keeps it: who changes into which of their offered looks, by look id. Names are
+ * matched as the riddle's answer is (case, accents and punctuation never count); an unknown person or look, someone not
+ * in the node, or a look they already wear is dropped. Never a reason to refuse the scene.
+ */
+function wearOf(
+  raw: unknown,
+  wearers: ReadonlyArray<{ who: string; name: string; looks: ReadonlyArray<{ id: string; name: string }> }>,
+  now: Readonly<Record<string, string>>,
+): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const wear: Record<string, string> = {};
+  for (const [name, look] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof look !== "string" || !riddleKey(look)) continue;
+    const wearer = wearers.find((entry) => riddleKey(entry.name) === riddleKey(name));
+    const id = wearer?.looks.find((entry) => riddleKey(entry.name) === riddleKey(look))?.id;
+    if (wearer && id && id !== lookOf(now, wearer.who)) wear[wearer.who] = id;
+  }
+  return Object.keys(wear).length ? wear : undefined;
 }
 
 /** P6's segment rules, lent to P12 (S/story/confrontation.ts normalizes each of its lists with them). */
@@ -1145,6 +1184,39 @@ async function generateBeat(
     // chapter opened on a connection already at its limit. Upgrade path: on `capacity`, retry once with `live`.
     if (saved) memory = frozenContext(saved, live);
   }
+  // #2509: what everyone wears in this node, from the chapter's wardrobe (picked and saved by its first scene, S/story/
+  // scene-looks.ts): the scene writer sees them dressed in it, and the looks they may change into, by name.
+  const picking = !chapter.wardrobe;
+  const wardrobe = await chapterWardrobe(deps, runId, chapter, run, {
+    ...(memory.previous ? { previous: memory.previous } : {}),
+    underway: i > 0 || !!replacing,
+  });
+  const looksNow = (i > 0 && (await beatLooks(deps.store, runId, { key, wardrobe }, i - 1))) || wardrobe.start;
+  const dressedRun = dressRun(withOutfits(run, picking ? await readRun(deps.store, runId) : null), looksNow);
+  const wearers = [
+    { who: ME, name: run.player.name || "the protagonist", person: dressedRun.player },
+    ...present.map((unit) => ({
+      who: unit.id,
+      name: unit.name,
+      person: dressedRun.units.find((entry) => entry.id === unit.id) ?? unit,
+    })),
+  ].map((wearer) => ({ ...wearer, looks: offeredNames(wardrobe, wearer.who, wearer.person) }));
+  const changing = wearers.filter((wearer) => wearer.looks.length > 1);
+  // His side tells a scene again as it was: nobody changes in it.
+  const looks: SceneLooks | undefined = pov
+    ? undefined
+    : {
+        change: anyChange(wardrobe),
+        people: changing.map(({ who, name, looks: own }) => ({
+          name,
+          now: own.find((look) => look.id === lookOf(looksNow, who))?.name ?? EVERYDAY,
+          can: own.map((look) => look.name),
+        })),
+        // A date's love interests choose what they wear for it, in its first scene.
+        ...(chapter.kind === "date"
+          ? { choosing: changing.filter(({ who }) => who !== ME).map(({ name }) => name) }
+          : {}),
+      };
   const last = i === chapter.nodes.length - 1;
   const mustChoose =
     chapter.kind === "route" && !!node.gate && !!chapter.stage && stageRow(chapter.stage).gate === "confrontation";
@@ -1176,8 +1248,9 @@ async function generateBeat(
       : "";
   const input = {
     world: run.world,
-    player: run.player,
-    units,
+    player: dressedRun.player,
+    units: castUnits(dressedRun),
+    ...(looks ? { looks } : {}),
     state: pov && chapter.hisSide ? stateAtMoment(run.state, pov, chapter.hisSide) : run.state,
     chapter,
     node,
@@ -1273,6 +1346,10 @@ async function generateBeat(
       ...(context.date ? { scores: scoresOf(value, scene.choices) } : {}),
       ...(scene.sideWith ? { sideWith: scene.sideWith } : {}),
       ...(scene.riddle ? { riddle: scene.riddle } : {}),
+      ...(() => {
+        const wear = looks ? wearOf(value.wear, wearers, looksNow) : undefined;
+        return wear ? { wear } : {};
+      })(),
       musicMood: scene.musicMood,
       ...(scene.cg ? { cg: scene.cg } : {}),
     };
@@ -1382,12 +1459,28 @@ async function prepareCg(deps: BeatDeps, runId: string, beat: Beat, mode: PaintM
   }
 }
 
-/** The faces of the love interests who speak in a beat served (a stance game's every line counts). */
+/**
+ * The faces of the love interests who speak in a beat served (a stance game's every line counts), for the look each of
+ * them wears in it (#2509): a look a scene puts him in gets its faces as Wear at home's does.
+ */
 function queueFaces(deps: BeatDeps, runId: string, beat: Beat, debugMode: boolean): void {
   const art = deps.art;
   if (!art) return;
   const lines = beat.confrontation ? { segments: confrontationLines(beat), choices: [] } : beat;
-  inBackground(deps, beat, "expressions", () => art.queueExpressions(runId, lines, { debugMode }));
+  inBackground(deps, beat, "expressions", async () => {
+    const chapter = await readChapter(deps.store, runId, beat.key);
+    const looks = chapter && (await beatLooks(deps.store, runId, chapter, beat.i));
+    const run = looks ? await readRun(deps.store, runId) : null;
+    const bases = run
+      ? Object.fromEntries(
+          run.units.flatMap((unit) => {
+            const url = wornLookUrl(dressed(unit, lookOf(looks!, unit.id)));
+            return url ? [[unit.id, url]] : [];
+          }),
+        )
+      : undefined;
+    art.queueExpressions(runId, lines, { debugMode, ...(bases ? { bases } : {}) });
+  });
 }
 
 /** A beat that is replaced or removed lets its CG's gallery image go (unless the album keeps it). */
@@ -1422,6 +1515,7 @@ function queueLookahead(deps: BeatDeps, runId: string, chapter: Chapter, beat: B
           if (!current || current.written.at !== beat.written.at || cutShort(current)) return null;
           // A route chapter waits while a rupture stands (no beat of it opens), so nothing is paid for meanwhile.
           if (await routeLocked(deps, runId, chapter)) return null;
+          if (unanswered(chapter)) return null;
           return generateBeat(deps, runId, chapter.key, next, { ...mode, signal });
         },
       ),
@@ -1529,6 +1623,7 @@ export async function serveBeat(
       // #2459: an ended story only replays what was written.
       if (run.state.ended) throw locked("This story has ended. It still opens to look at.");
       if (!writable(run, chapter, i)) throw conflict("This beat cannot be written yet.");
+      if (unanswered(chapter)) throw needsAnswer();
       beat = await cancellable(deps, runId, (signal) =>
         readOrGenerate(
           runId,
@@ -2098,6 +2193,8 @@ export async function easeOff(
   // A beat on screen can be eased off. One never written or never shown cannot be skipped past a rupture's lock, nor
   // his gate counted while it stands: refused here before anything is cut (and again in finishBeat's write).
   if (await ruptureHolds(deps, runId, chapter, run.state, i, current)) throw locked(ROUTE_LOCKED);
+  // #2503: nor can one never written be read past the chapter's questions, as serveBeat writes none while they wait.
+  if (!current && unanswered(chapter)) throw needsAnswer();
   const at = Math.max(0, Math.min((current ? confrontationMainline(current) : 0) - 1, Math.trunc(segment)));
   // At once, never behind the queue: a lookahead still being written from the uncut scene is not saved (generateBeat
   // checks the beat it follows before saving), and one already saved is removed here. A node the model declined has

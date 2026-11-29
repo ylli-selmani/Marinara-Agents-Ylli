@@ -51,6 +51,8 @@
 //   arcPlanMessages: the arc planner, #1980 (S/story/arc.ts)
 //   chapterPlanMessages: P5 chapter plan (S/story/chapters.ts)
 //   thoughtsLines: Your thoughts… from Home (#2127), in P5 and in its main chapter's P6, P12 and P12c, with the task
+//   answersLines: #2503, the player's answers to P5's questions about the protagonist, in the P6, P12 or P12c of the
+//     node each was asked for, with the task
 //   beatMessages: P6 scene (beat) narrator, also for dates, Character Stories (P22, P23), extra stories, his side
 //     (#2155) and the prologue (S/story/beats.ts). Its NO_CHOICES_SENTENCE must stay the kit's sentence word for word
 //     (Elsewhere)
@@ -86,7 +88,7 @@
 //   quizScoreMessages, quizRefillMessages: the personality quiz's love-interest answers and its new statements, in the
 //     quiz's own line format, #2174 (S/minigames/quiz.ts)
 // (i) Stickers
-//   stickerSetMessages: a love interest's nine sticker designs, #2044 (S/art/stickers.ts)
+//   stickerSetMessages: a love interest's nine sticker designs, #2044, or a friend's five, #2477 (S/art/stickers.ts)
 // (j) Wish banners
 //   bannerPlanMessages: P20 banner plan, with its Snapshot illustration briefs (S/wish/banners.ts)
 // (k) Items
@@ -100,6 +102,7 @@
 //   placePrompt: a place, scenery only (S/art/places.ts)
 //   cgPrompt: a story CG, and Memory, Moment, Snapshot and pair art (S/art/cg.ts, S/art/outfits.ts, S/wish/banners.ts)
 //   keepsakePrompt: a date's keepsake (S/minigames/date-night.ts)
+//   selfiePrompt: his selfie in his Messages thread, #2504 (S/phone/selfie.ts)
 //   expressionPrompt: a face edit, the kit's instruction (S/art/expressions.ts)
 //   stickerPrompt: a chat sticker (S/art/stickers.ts)
 //   figurinePrompt: a love interest's Shop figurine, painted once it is bought, #2138 (S/art/figurine.ts)
@@ -157,8 +160,10 @@ import type {
   ArcJudgment,
   ArcStageKey,
   Beat,
+  CgWrittenPrompt,
   Chapter,
   ChapterNode,
+  CharacterCaption,
   ClawCheat,
   Grievance,
   LiId,
@@ -179,6 +184,7 @@ import {
   CONFRONTATION_ROUNDS,
   type ClimaxKind,
   LAST_STAGE,
+  QUESTIONS_MAX,
   REPAIR_NODES_MAX,
   REPAIR_NODES_MIN,
   ROUTE_NODES_MAX,
@@ -277,7 +283,7 @@ import {
   type TarotPosition,
   type TarotQuestion,
 } from "../../../../client/src/features/otome-forge/shared/tarot.js";
-import { STICKERS_PER_LI } from "../../../../client/src/features/otome-forge/shared/stickers.js";
+import { STICKERS_PER_FRIEND, STICKERS_PER_LI } from "../../../../client/src/features/otome-forge/shared/stickers.js";
 import { NOTICED_WORDS_MAX, SHOW_WORDS_MAX } from "../../../../client/src/features/otome-forge/shared/wardrobe.js";
 import {
   BANNER_ITEM_KINDS,
@@ -290,7 +296,7 @@ import {
   type ItemLook,
   type Season,
 } from "../../../../client/src/features/otome-forge/shared/wish.js";
-import type { StyleProfile } from "./art/image-client.js";
+import { imageConnectionFor, type StyleProfile } from "./art/image-client.js";
 import { PLUSH_ATTRIBUTES, PLUSH_ELEMENTS, PLUSH_SVG_MAX } from "./art/plush-svg.js";
 import type { StickerLookup } from "./art/stickers.js";
 import { CARE_NOTE_SENTENCES_MAX, CARE_NOTE_WORDS_MAX } from "./care/care-line.js";
@@ -301,6 +307,7 @@ import type { SummaryJob, SummaryRequest } from "./memory/memory.js";
 import {
   GROUP_REPLY_MAX,
   GROUP_SQUABBLE_MAX,
+  HIS_NOTES_KEPT,
   REPLY_MESSAGES_MAX,
   type ReplySticker,
   type ReplyStickers,
@@ -410,9 +417,21 @@ export const WRITING_RULES = [
   // was: the maintainer found "the reader always knows where they are…" would make models say too much. The voice line
   // gained "and anyone may joke when it fits them", so jokes are allowed, behind a mask too.
   "Now and then a face may contradict the words it speaks, but most of what people say, behind a mask or not, means what it says.",
-  "Write in plain, everyday words and whole sentences, in the order things happen: say what happens and what it means without ornate metaphors, stacked adjectives or vocabulary a reader would have to stop at, and let a character stay ordinary if they are ordinary.",
-  "People speak the way their life taught them: a common man sounds like one, a scholar like one, a sharper like one, each with their own words, rhythm and education, never the same polished voice for all of them, and anyone may joke when it fits them. The protagonist is just as human: they can be silly, clumsy with words, flustered or plain wrong, and the choices they are offered are plain too, not riddles, and not always the sensible one.",
-  "A love interest's tells, tics and habits are a few possible signs among many, never all they do: show one only now and then, among other, fresh reactions, and never reuse the same one, or a sentence already written, within a chapter.",
+  // #2513: "whole sentences, in the order things happen" was always narration's (2026-11-23); read as written it bound
+  // speech too, and nobody talks in whole sentences.
+  "Write in plain, everyday words: say what happens and what it means without ornate metaphors, stacked adjectives or vocabulary a reader would have to stop at, and let a character stay ordinary if they are ordinary. Narration runs in whole sentences, in the order things happen.",
+  // 0.49.3 (#2521) put the maintainer's own paragraph here in place of "People speak the way their life taught them…"
+  // (two scholars' bibles both got "numbers his points"). 0.49.4: in play it made the protagonist, the friends, the
+  // minor characters and the narration sound technical and robotic, the love interests too, so the old first sentence
+  // is back and the paragraph keeps only its chatter sentence. Gone: "They assume shared context…" (lines and narration
+  // ran on the story's own unexplained terms), "react selectively, interrupt, hesitate…" (close to the list 0.36.4
+  // removed for fragmentary one-liners), "Let what they notice… affect what they say" and "Smart shows in what they
+  // notice" (everyone reported exact observations), and the sentence on syntax, clarity, volume and composure. The
+  // clever-person sentence keeps a scholar's knowledge in what they talk about. The protagonist's sentence is the old
+  // line's.
+  "People speak the way their life taught them: a common man sounds like one, a scholar like one, a sharper like one, each with their own words, rhythm and education, never the same polished voice for all of them, and anyone may joke when it fits them. Leave room for ordinary chatter, affection, small complaints, and imperfect jokes; every line needn’t convey information, advance the scene, or sound clever. A clever person still talks like anyone else, in everyday words: what they know shows in what they talk about, not in how they say it. The protagonist is just as human: they can be silly, clumsy with words, flustered or plain wrong, and the choices they are offered are plain too, not riddles, and not always the sensible one.",
+  // #2513: "and flourishes of speech": a grand manner in the bible's voice was performed in every line.
+  "A love interest's tells, tics, habits and flourishes of speech are a few possible signs among many, never all they do: show one only now and then, among other, fresh reactions, and never reuse the same one, or a sentence already written, within a chapter.",
   // 0.36.3: the maintainer removed "Write what the protagonist feels in their body when something happens to them, not
   // only the action." (0.6.6, #1978). With the rule on thought lines, it made the protagonist's thoughts open with a
   // bodily sensation every time ("My stomach knots…", "My heart is pounding in my chest.").
@@ -440,8 +459,9 @@ export const STORY_PACING_INSTRUCTION =
   'If everything is special, nothing is. Depth, real or fake, is a "sometimes" ingredient. Introduce emotional payoffs and twists only if they have proper build-ups between more mundane scenes; the plot always makes sense to an ordinary reader.';
 
 /**
- * The banned-phrases line: the built-in list, then the player's own (Settings → Content), each quoted as typed, and last
- * the sentence patterns banned in narration only (2026-11-23), so speech may use them as people do.
+ * The banned-phrases line: the built-in list (#2513: counted points and mirrored pairs among it), then the player's own
+ * (Settings → Content), each quoted as typed, and last the sentence patterns banned in narration only (2026-11-23), so
+ * speech may use them as people do.
  */
 export function bannedPhrasesRule(own?: string): string {
   const theirs = parseBannedPhrases(own).map((phrase) => JSON.stringify(phrase));
@@ -1080,7 +1100,7 @@ export function bibleMessages({
     "- wound: the old hurt. ghost: the event behind it. lie: the false belief they live by. want: what they chase. need: what would heal them. fear: what they dread.",
     "- mask.presents: the face they show, which may hide something kinder or something worse; mask.tells: 3 to 5 small behaviours that betray what is under it. trueSelf.is and showsWhen: who they are, and the moments it shows.",
     "- moralCode: the code they live by, true to who they are: firm for a good person, far looser for a bad one, or none at all. redLines: what that code forbids them, if anything ([] when nothing does). darkness.kinds: the kinds of darkness in them, as dark as the card or archetype makes them within this story's Darkness, never softened: what they are (cruelty, a hunger for control), never a secret's events, which belong in secrets.",
-    "- voice.register: how they speak. tics: verbal habits. never: what they never say or do. careLanguage: how they show care. angerStyle, jealousyStyle: how anger and jealousy come out. samples: one line each, guarded, tender and angry, in their voice.",
+    "- voice.register: how they speak. tics: small verbal habits of word or sound, never a way of building a line. never: what they never say or do. careLanguage: how they show care. angerStyle, jealousyStyle: how anger and jealousy come out. samples: one line each, guarded, tender and angry, in their voice, said on the spot.",
     "- web: one entry for each other love interest, keyed by that love interest's exact id: shared history, stance, what is owed, and optionally a secret (omit it when there is none).",
     `- secrets: 2 to 4, each with a short unique id, the truth, 2 to 4 tells (behaviour that hints at it without stating it), and revealAt.stage from 2 to 6. At least one secret has revealAt.stage 4 (the Wound), and one of them carries the piece of the mystery they hold.`,
     '- arc: one entry for each stage "1" to "6" (Mask, Crack, Pull, Wound, Reckoning, Bond): wantsFromHer is what they want from the protagonist at that stage, whatever the protagonist\'s gender; seed is a story seed for that stage.',
@@ -1176,7 +1196,7 @@ export function friendBibleMessages({
     "FIELDS",
     "- howWeMet: how they and the protagonist know each other. publicFace: how the world sees them. personality: who they are, in two or three sentences.",
     "- wound, want, need, fear: the old hurt, what they chase, what would heal them, what they dread; their own growth comes from these.",
-    "- voice.register: how they speak. tics: verbal habits. samples: one line each, warm, teasing and worried, in their voice.",
+    "- voice.register: how they speak. tics: small verbal habits of word or sound, never a way of building a line. samples: one line each, warm, teasing and worried, in their voice, said on the spot.",
     '- growth: one entry for each rank "1" to "5" of the friendship: what that rank of it explores, about them and between the two of them. "5" is the finale of their story with her.',
     "- onLis: one entry for each love interest, keyed by that love interest's exact id: stance is ships (wants her with them), supports, wary or against; why is their reason, in one sentence. onHer: how they feel about her love life as a whole, for example worried, cheering her on or protective.",
     "- arcana: the Major Arcana card that fits them. look: English only, visual-only comma-separated tags. identityLine: face, hair, eyes, build, skin, marks, with adult features. outfitLine: their everyday clothing in this world. presentation: how to draw them, man, woman or person.",
@@ -1466,7 +1486,7 @@ const briefRule = (world: Pick<World, "content" | "images">) => {
 
 /** The cg field of P6's and P12's shape: "explicit" only when the world allows an explicit key image. */
 const cgShape = (world: Pick<World, "content" | "images">) =>
-  `, "cg": {"at": 0, "brief": "...", "cast": ["..."]${explicitCgAllowed(world) ? ', "explicit": false' : ""}}`;
+  `, "cg": {"at": 0, "cast": ["..."]${explicitCgAllowed(world) ? ', "explicit": false' : ""}}`;
 
 const PLACE_REUSE_RULE =
   '- Reuse a saved background only for the same physical location: add optional "reuse":"<saved key>" to its places entry, with the name used by this scene. Omit reuse for a new location. Never invent a key or add a scene/chapter number to a returning location. Real numbered rooms, wings and floors are distinct unless the scene explicitly establishes that they are the same place. Saved backgrounds are visual lookup records, not evidence of events or character knowledge.';
@@ -1691,10 +1711,18 @@ export const KNOWN_TOKENS = 500;
  * ponytail: the newest entry is always kept whole. At the notebook's limits (a 300-character guess and 200 characters
  * of words) it is about 375 tokens even in Han, so it fits unless the name runs past about 90 characters; the upgrade
  * path is shortening that entry's words.
+ * #2504: his notes from Messages (notesLine) follow it on a line of their own; without notes it is as it was.
  */
-export function knowsAboutYou(unit: Pick<Unit, "name">, liState: Pick<LiState, "known">): string {
+export function knowsAboutYou(unit: Pick<Unit, "name">, liState: Pick<LiState, "known" | "notes">): string {
   const known = (liState.known ?? []).slice(-KNOWN_SHOWN);
-  return known.length ? knownLine(unit, known.slice(-knownShown(unit, known))) : "";
+  const notebook = known.length ? knownLine(unit, known.slice(-knownShown(unit, known))) : "";
+  return [notebook, notesLine(unit, liState)].filter(Boolean).join("\n");
+}
+
+/** #2504: what he wrote down in Messages ([note: …]), word for word and JSON-quoted as the player's words are, or "". */
+export function notesLine(unit: Pick<Unit, "name">, { notes = [] }: Pick<LiState, "notes">): string {
+  const quoted = notes.map((note) => JSON.stringify(note.text)).join("; ");
+  return quoted ? `What ${unit.name} wrote down to remember about the protagonist, word for word: ${quoted}` : "";
 }
 
 /** A notebook entry as the prompts give it: the guess, how right it was, and the protagonist's own words. */
@@ -1724,11 +1752,25 @@ function knownShown(unit: Pick<Unit, "name">, known: readonly NotebookEntry[]): 
 }
 
 /**
- * Who the protagonist is (name, pronouns, traits, goal, the persona) and what they wear now, for every story prompt.
- * The outfit is a love interest's appearanceLine with the outfit alone: a worn Wardrobe look. Their base look is the
- * persona's Appearance, in aboutLine already (no current code writes player.look.outfitLine), and an image-only
- * appearance is not a story fact.
- * `wearing: false` leaves it out where a prompt names the look itself (P19, P24).
+ * What the protagonist wears now: a love interest's appearanceLine with the outfit alone, a worn Wardrobe look (#2509:
+ * in the story, the look a scene dresses her in, S/story/scene-looks.ts). Their base look is the persona's Appearance,
+ * in aboutLine already (no current code writes player.look.outfitLine), and an image-only appearance is not a story
+ * fact. "" in it.
+ */
+export const protagonistLook = (player: Player) =>
+  appearanceLine({
+    ...player,
+    name: player.name || "the protagonist",
+    identityLine: "",
+    outfitLine: player.look.outfitLine,
+    bible: null,
+  });
+
+/**
+ * Who the protagonist is (name, pronouns, traits, goal, the persona) and what they wear now (protagonistLook).
+ * `wearing: false` leaves the look out where a prompt names the look itself (P19, P24), and (#2509) in the story's
+ * cached context: the story dresses her scene by scene (S/story/scene-looks.ts), never in the look she wears at home,
+ * so each scene says what she wears in its own part. The planners give her everyday look, as bibleBlock does his.
  */
 export function protagonistBlock(player: Player, { wearing = true } = {}): string {
   return [
@@ -1736,15 +1778,7 @@ export function protagonistBlock(player: Player, { wearing = true } = {}): strin
     player.traits.length ? `Traits: ${player.traits.join("; ")}` : "",
     player.goal.trim() ? `Their own goal: ${player.goal.trim()}` : "",
     aboutLine(player),
-    wearing
-      ? appearanceLine({
-          ...player,
-          name: player.name || "the protagonist",
-          identityLine: "",
-          outfitLine: player.look.outfitLine,
-          bible: null,
-        })
-      : "",
+    wearing ? protagonistLook(player) : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -1820,7 +1854,8 @@ export function bibleBlock(unit: Unit, state: RunState, knows: readonly LiId[], 
   return [
     `id ${unit.id}: ${unit.name} (${pronounText(unit.pronouns)}), stage ${liState.stage}.`,
     `BIBLE: ${JSON.stringify(bond?.length ? { ...bible, bond } : bible)}`,
-    ...[appearanceLine(unit), intimacyLine(world, unit)].filter(Boolean),
+    // #2509: planners see the everyday look: the scenes choose what they wear, never Wear at home.
+    ...[appearanceLine({ ...unit, wornOutfit: undefined }), intimacyLine(world, unit)].filter(Boolean),
     // Every unresolved grievance, so a node may resolve any of them. ponytail: the ceiling is GRIEVANCES_MAX (60) at
     // up to 300 characters each; the upgrade path is clipping those older than the newest three to an id and excerpt.
     // The affection line names the rank he stands at, as every other prompt's does (0.23.0).
@@ -1929,7 +1964,7 @@ export function storyContext({ world, player, units, number, arc, memory, friend
     world.mystery.question ? `The central mystery: ${world.mystery.question}` : "",
     "",
     "PROTAGONIST",
-    protagonistBlock(player),
+    protagonistBlock(player, { wearing: false }),
     ...(friends.length ? ["", friendsBlock(friends, units)] : []),
     ...(arc && purpose
       ? [
@@ -2113,7 +2148,7 @@ export function arcPlanMessages(
       .join("\n") || "(none)",
     "",
     "PROTAGONIST",
-    protagonistBlock(player),
+    protagonistBlock({ ...player, wornOutfit: undefined }),
     "",
     "THE CAST (their drives, not their prose)",
     units
@@ -2174,6 +2209,23 @@ function thoughtsLines(player: Pick<Player, "name">, text: string | undefined, u
         ? `Give these thoughts a real place in this chapter where the story allows, in its own way: what ${name} means to do, they set out to do; what weighs on them shows; what they wish for (to be held, say) the story can answer.`
         : `Where this scene touches them, let them colour ${name}'s thought lines, words and choices; never force them in.`,
       `They never undo or contradict what was already played, and they are not events: nothing in them has happened unless the story so far shows it. They are ${name}'s private inner thoughts: a love interest knows only what ${name} says or does on the page.`,
+    ].join("\n"),
+  ];
+}
+
+/**
+ * #2503: what the player answered to the chapter plan's questions about the protagonist, in the scene (node `i`) each
+ * was asked for (P6, P12, P12c), with the task, after the cached part; without an answer for it there are no lines,
+ * and the prompt is as it was.
+ */
+function answersLines(player: Pick<Player, "name">, chapter: Pick<Chapter, "questions">, i: number): string[] {
+  const answered = (chapter.questions ?? []).filter((entry) => entry.node === i && entry.answer);
+  if (!answered.length) return [];
+  return [
+    "",
+    [
+      `Details about ${player.name || "the protagonist"} you'll need for this scene:`,
+      ...answered.map((entry) => `Question: ${entry.question}\nAnswer: ${entry.answer}`),
     ].join("\n"),
   ];
 }
@@ -2264,7 +2316,7 @@ export function chapterPlanMessages({
     "You are the chapter planner of an otome visual novel: a character-driven romance mystery. The love interests are flawed and dynamic, with real conflicts and angst; each is a human, even if a monster, capable of earned, character-consistent change.",
     `Plan main chapter ${number}: one Lead love interest (given) and one Foil you pick from the others. The chapter is told as ${NODES_MIN} to ${NODES_MAX} nodes in play order; a narrator writes each node later as one scene the player reads.`,
     "Reply with ONLY a JSON object of this shape:",
-    '{"title": "...", "tags": ["..."], "foil": "<love interest id>", "summary": "...", "nodes": [{"kind": "beat|moment|confrontation|closer", "moment": "read-him|call|date", "guide": "...", "cast": ["<love interest id>"], "place": "...", "cg": true, "resolves": ["<grievance id>"]}], "ledger": {"relationship": [{"li": "<id>", "line": "..."}], "conflict": [{"id": "<conflict id>", "li": "<id>", "type": "...", "action": "plant|escalate|complicate|resolve"}], "offscreen": [{"li": "<id>", "line": "..."}]}}',
+    '{"title": "...", "tags": ["..."], "foil": "<love interest id>", "summary": "...", "nodes": [{"kind": "beat|moment|confrontation|closer", "moment": "read-him|call|date", "guide": "...", "cast": ["<love interest id>"], "place": "...", "cg": true, "resolves": ["<grievance id>"]}], "ledger": {"relationship": [{"li": "<id>", "line": "..."}], "conflict": [{"id": "<conflict id>", "li": "<id>", "type": "...", "action": "plant|escalate|complicate|resolve"}], "offscreen": [{"li": "<id>", "line": "..."}]}, "ask": [{"node": <node index>, "question": "..."}]}',
     "FIELDS",
     "- title: the chapter's name, 2 to 6 words. summary: one or two lines on what the chapter is about, without giving away its turns (the player reads it).",
     `- tags: content tags a reader should see before it starts, from: ${CHAPTER_TAGS.join(", ")}. Only what the chapter really holds; [] when none apply.`,
@@ -2273,6 +2325,7 @@ export function chapterPlanMessages({
     "- ledger.relationship: one line per love interest present on what moved between them and the protagonist. ledger.conflict: conflict seeds: plant a new one (type from: " +
       ANGST_TYPES.join(", ") +
       "), or escalate, complicate or resolve an open one by its id. ledger.offscreen: one line for every love interest NOT in this chapter: what they were doing meanwhile.",
+    `- ask (optional, usually omitted): at most ${QUESTIONS_MAX} questions for the player about the protagonist, each with the index of the first node that needs the answer, only when a node needs something about the protagonist that nothing given shows (their past, what they like, how they would act) and you would otherwise guess, or when a memory reveal or twist rests on the player's input. Write that node's guide so any answer works.`,
     "RULES",
     `- ${NODES_MIN} to ${NODES_MAX} nodes; 1 or 2 moment nodes; at most one climax node, a confrontation or a closer, as the second-to-last or last node; at most 2 nodes with cg.`,
     "- A climax only when the chapter builds to one; a chapter may go without, and end on an ordinary scene or a moment.",
@@ -2409,10 +2462,14 @@ export const BEAT_WORDS_MAX = 950;
  * "witty" one-liners that made no sense in the scene ("Jules. The piano. I hear it's sharp."), so a line says what the
  * person would really say, about what is happening, at the length it needs. "Speech uses everyday words." is the
  * maintainer's, kept from the dialogue rule they removed from the writing rules. 0.38.2 (the maintainer's pick): a line
- * may also be a single word, as people really react, so a surprise need not be wrapped in a sentence.
+ * may also be a single word, as people really react, so a surprise need not be wrapped in a sentence. #2513: "said on
+ * the spot, never composed": on Mythos 5.2 lines still read written, with mirrored pairs and counted points. It names no
+ * fragments or stutters, which 0.36.4 removed for making every line a one-liner. 0.49.3 (#2521) moved "a conversation
+ * runs as it does between real people…" out to the writing rules' voice paragraph; 0.49.4 puts it back, since that
+ * paragraph no longer says it.
  */
 export const SPOKEN_LINE_RULE =
-  "A spoken line is what that person would really say at that moment, to the people there, about what is happening, so the reader always understands what they mean; it can be a single word or a few sentences, whatever they would really say. Speech uses everyday words, and a conversation runs as it does between real people: they react to what was just said, chat about small things or say something silly, and lines may follow one another with no narration between them.";
+  "A spoken line is what that person would really say at that moment, to the people there, about what is happening, so the reader always understands what they mean; it can be a single word or a few sentences, whatever they would really say. Speech uses everyday words and is said on the spot, never composed like a speech or an argument, and a conversation runs as it does between real people: they react to what was just said, chat about small things or say something silly, and lines may follow one another with no narration between them.";
 
 // Under NSFW: Explicit, sex is never rushed (HEAT_TEXT, Shared blocks), so a node or a Closer's opened ending that
 // reaches it gets more room (CLOSER_INTIMATE_ENDING_MAX is in S/story/replies.ts). Each fits the reply's budget
@@ -2574,6 +2631,7 @@ export interface BeatMessagesInput {
     | "prestige"
     | "bond"
     | "thoughts"
+    | "questions"
     | "hisSide"
     | "friendStory"
     | "ending"
@@ -2597,7 +2655,23 @@ export interface BeatMessagesInput {
   handOff?: string;
   /** 0.34.0: the protagonist's connected toys as S/haptics.ts devicesText lists them, or "" (with haptics on). */
   toys?: string;
+  /** #2509: what the people in the node wear and may change into (S/story/scene-looks.ts); absent: no one may. */
+  looks?: SceneLooks;
 }
+
+/** #2509: the looks of a node's people as the scene writer sees them: names only, never what they look like. */
+export interface SceneLooks {
+  /** Someone in the chapter may change looks: the writer gets the `wear` rule, the same for each of its scenes. */
+  change: boolean;
+  /** The protagonist and the node's love interests with more than one look: the one worn now, and all of theirs. */
+  people: Array<{ name: string; now: string; can: string[] }>;
+  /** A date's love interests who choose what to wear for it, in its first scene. */
+  choosing?: string[];
+}
+
+/** #2509: P6's `wear` (S/story/beats.ts wearOf). */
+const WEAR_RULE =
+  '- wear: everyone in this node who is in other clothes than they wear now, changing on the page or coming in already changed: {"<exact name>": "<a look from their list under WHAT THEY WEAR>"}, else {}. Only "wear" dresses them and changes their picture, for this whole node and the ones after, so never write a change of clothes without it. Change clothes only when it makes sense.';
 
 export function beatMessages({
   world,
@@ -2616,6 +2690,7 @@ export function beatMessages({
   hisSide = "",
   handOff = "",
   toys = "",
+  looks,
 }: BeatMessagesInput): OtomeMessage[] {
   const backgrounds = savedBackgrounds(world);
   // #2155: his side tells one scene again from his point of view: only he thinks, and it offers no choice. Only his
@@ -2642,8 +2717,9 @@ export function beatMessages({
   // the task, so a chapter's scenes share one cached prompt (#2066, #2091).
   // 0.28.0: the shape is repeated at the very end of the task turn (BEAT_SHAPE_TRAILER). Everything between the shape
   // above and that line is instruction, so a model reading only the tail of a long prompt had nothing to copy; the two
-  // say the same thing from one constant, so they cannot drift.
-  const beatShape = `{"musicMood": "${MUSIC_MOODS.join("|")}", "places": [{"name": "...", "tags": "..."}], "segments": [{"speaker": "", "text": "...", "thought": false, "expression": "", "place": "..."}]}`;
+  // say the same thing from one constant, so they cannot drift. #2509: `wear` is in the shape when anyone may change, so
+  // a model that copies the shape never leaves a change of clothes off the stage.
+  const beatShape = `{"musicMood": "${MUSIC_MOODS.join("|")}", "places": [{"name": "...", "tags": "..."}], "segments": [{"speaker": "", "text": "...", "thought": false, "expression": "", "place": "..."}]${looks?.change ? ', "wear": {}' : ""}}`;
   const instructions = [
     "You are the narrator of an otome visual novel: a character-driven romance mystery. Narrate ONE node of the chapter as a scene the player taps through, one segment at a time.",
     NO_CHOICES_SENTENCE,
@@ -2658,12 +2734,13 @@ export function beatMessages({
       : `- thought: true for an inner line, in the thinker's own words, with "speaker" set to the thinker. The protagonist may think freely. ${PROTAGONIST_THOUGHTS} A love interest gets at most ONE thought line in this node, and only one the task names as far enough along.`,
     `- expression: on a love interest's dialogue or thought line, or a dialogue line of one of her friends, only: ${FACES.join(", ")}, when the face shows it. Now and then a face may contradict the words. Omit it for a neutral line and for narration.`,
     EXITS_RULE,
+    ...(looks?.change ? [WEAR_RULE] : []),
     ...hapticRules(world),
     `- musicMood: the soundtrack cue for this node, one of ${MUSIC_MOODS.join(", ")}.`,
     `- places: every place the node happens in, in order (at most ${BEAT_PLACES_MAX}). A place is a room, a street, a garden: never the time of day or the mood. tags: the same place as 4-8 short comma-separated English tags for an image model, with "no humans". place on a segment: which place it happens in; omit it while the scene has not moved.`,
     "- Honour the story so far: keep established names, facts and open threads; never contradict them, and never undo a choice already made.",
     "- Stay within this node's guide; do not skip ahead to later nodes.",
-    `- Write every segment's text and every place name in ${world.language}; tags and any cg brief in English.`,
+    `- Write every segment's text and every place name in ${world.language}; tags in English.`,
   ].join("\n");
   const choices = pov ? { shared: instructions, own: [] } : choiceRules(instructions, last && !date);
   const framing =
@@ -2710,12 +2787,14 @@ export function beatMessages({
           .join("\n"),
       )
       .join("\n\n"),
+    ...wearingLines(player, looks),
     "",
     groupIntimacyFor(world, present, state),
     "",
     recalls.trim(),
     // A main chapter's own (#2127): no other chapter's scenes ever carry them.
     ...thoughtsLines(player, chapter.kind === "main" ? chapter.thoughts : undefined, "scene"),
+    ...answersLines(player, chapter, node.i),
     ...(pov && hisSide.trim()
       ? ["", `THE SCENE AS THE PROTAGONIST LIVED IT ("${chapter.title}"):\n${hisSide.trim()}`]
       : []),
@@ -2726,6 +2805,9 @@ export function beatMessages({
     framing,
     ...arcLines,
     dateFraming,
+    looks?.choosing?.length && node.i === 0
+      ? `${listNames(looks.choosing)} chose what to wear for this date: dress ${looks.choosing.length > 1 ? "each of them" : looks.choosing[0]} with "wear" in this scene.`
+      : "",
     node.resolves?.length ? `Grievances this node may resolve: ${node.resolves.join(", ")}.` : "",
     pov
       ? `- Thought lines: ${pov.name} only.`
@@ -2747,7 +2829,7 @@ export function beatMessages({
         : []),
     ...(node.cg
       ? [
-          `- cg: this node MAY carry one key image, only when it holds a story-defining moment: add ${cgShape(world).slice(2)} to the JSON object. at: the index of the segment it opens on. brief: one to four plain English sentences on where and how the moment is shot (place, light, framing, what the bodies do), never anyone's looks. ${BRIEF_STAGING} cast: the exact names of at most ${CG_PEOPLE_MAX} people in the frame. Omit "cg" when the node has no such moment.`,
+          `- cg: this node MAY carry one key image, only when it holds a story-defining moment: add ${cgShape(world).slice(2)} to the JSON object. at: the index of the segment it opens on. cast: the exact names of at most ${CG_PEOPLE_MAX} people in the frame. Omit "cg" when the node has no such moment.`,
           ...briefRule(world),
         ]
       : []),
@@ -2777,6 +2859,23 @@ export function beatMessages({
     // Only a Rewrite of his side shares its instructions, so they are no cache write of their own (#2091).
     { ...(pov ? { marks: "context" as const } : {}), pool },
   );
+}
+
+/** "A", "A and B", "A, B and C". */
+const listNames = (names: readonly string[]) =>
+  names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
+
+/**
+ * #2509: what the protagonist wears now (her look left the cached story context, since a scene may change it), and the
+ * looks each person in the node may change into, by name. Nothing when there is neither.
+ */
+function wearingLines(player: Player, looks: SceneLooks | undefined): string[] {
+  const hers = protagonistLook(player);
+  const lists = (looks?.people ?? []).map(
+    ({ name, now, can }) =>
+      `- ${name}, in ${JSON.stringify(now)} now; their looks: ${can.map((look) => JSON.stringify(look)).join(", ")}.`,
+  );
+  return hers || lists.length ? ["", "WHAT THEY WEAR", ...(hers ? [hers] : []), ...lists] : [];
 }
 
 /**
@@ -3191,7 +3290,8 @@ function othersBlock(units: readonly Unit[], state: RunState, li: LiId): string 
     .filter((unit) => unit.id !== li)
     .map((unit) =>
       sceneCardBlock(
-        unit,
+        // #2509: in their everyday looks, as bibleBlock gives his: Wear at home never reaches a planner.
+        { ...unit, wornOutfit: undefined },
         {
           ...seenBy(liStateOf(state, unit.id), unit.id, [li]),
           bondPlayed: bondStoriesPlayed(state.chapters, unit.id),
@@ -3409,7 +3509,7 @@ export function confrontationMessages(input: ConfrontationMessagesInput): OtomeM
     ...(backgrounds ? [PLACE_REUSE_RULE] : []),
     ...(node.cg
       ? [
-          `- cg: one key image of the opening, only when it holds a story-defining moment. at: the index of the opening segment it opens on. brief: one to four plain English sentences on where and how the moment is shot, never anyone's looks. ${BRIEF_STAGING} cast: the exact names of at most ${CG_PEOPLE_MAX} people in the frame. Omit "cg" otherwise.`,
+          `- cg: one key image of the opening, only when it holds a story-defining moment. at: the index of the opening segment it opens on. cast: the exact names of at most ${CG_PEOPLE_MAX} people in the frame. Omit "cg" otherwise.`,
           ...briefRule(world),
         ]
       : []),
@@ -3420,7 +3520,7 @@ export function confrontationMessages(input: ConfrontationMessagesInput): OtomeM
         : `- Dark romance: in every round at least one stance lets the protagonist refuse ${name} outright, and the story honours it.`
       : "",
     "- Honour the story so far; never contradict it or undo a choice already made. Stay within this node's guide.",
-    `- Write every segment's text, label, selection, grievance and disclosure in ${world.language}; tags${node.cg ? " and the cg brief" : ""} in English.`,
+    `- Write every segment's text, label, selection, grievance and disclosure in ${world.language}; tags in English.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -3439,11 +3539,14 @@ export function confrontationMessages(input: ConfrontationMessagesInput): OtomeM
           .join("\n"),
       )
       .join("\n\n"),
+    // #2509: what she wears now (no look changes in a climax: everyone stays as the scene before left them).
+    ...wearingLines(player, undefined),
     "",
     groupIntimacyFor(world, present, state),
     "",
     recalls.trim(),
     ...thoughtsLines(player, chapter.kind === "main" ? chapter.thoughts : undefined, "scene"),
+    ...answersLines(player, chapter, node.i),
     "",
     `Write the confrontation of node ${node.i + 1} of ${chapter.nodes.length}, between ${protagonist} and ${name} (id ${li}):`,
     `What happens: ${node.guide}`,
@@ -3524,13 +3627,13 @@ export function closerMessages(input: ConfrontationMessagesInput): OtomeMessage[
     ...(backgrounds ? [PLACE_REUSE_RULE] : []),
     ...(node.cg
       ? [
-          `- cg: one key image of the opening, only when it holds a story-defining moment. at: the index of the opening segment it opens on. brief: one to four plain English sentences on where and how the moment is shot, never anyone's looks. ${BRIEF_STAGING} cast: the exact names of at most ${CG_PEOPLE_MAX} people in the frame. Omit "cg" otherwise.`,
+          `- cg: one key image of the opening, only when it holds a story-defining moment. at: the index of the opening segment it opens on. cast: the exact names of at most ${CG_PEOPLE_MAX} people in the frame. Omit "cg" otherwise.`,
           ...briefRule(world),
         ]
       : []),
     `- ${name} keeps their own voice, red lines and mask; letting someone in costs ${name} something, and nothing is fixed in one night.`,
     "- Honour the story so far; never contradict it or undo a choice already made. Stay within this node's guide.",
-    `- Write every segment's text, label, selection, grievance and disclosure in ${world.language}; tags${node.cg ? " and the cg brief" : ""} in English.`,
+    `- Write every segment's text, label, selection, grievance and disclosure in ${world.language}; tags in English.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -3550,11 +3653,14 @@ export function closerMessages(input: ConfrontationMessagesInput): OtomeMessage[
           .join("\n"),
       )
       .join("\n\n"),
+    // #2509: what she wears now (no look changes in a climax: everyone stays as the scene before left them).
+    ...wearingLines(player, undefined),
     "",
     groupIntimacyFor(world, present, state),
     "",
     recalls.trim(),
     ...thoughtsLines(player, chapter.kind === "main" ? chapter.thoughts : undefined, "scene"),
+    ...answersLines(player, chapter, node.i),
     "",
     `Write the closer of node ${node.i + 1} of ${chapter.nodes.length}, between ${protagonist} and ${name} (id ${li}):`,
     `What happens: ${node.guide}`,
@@ -3782,6 +3888,11 @@ export function renderThread(
       if (message.quote) parts.push(`(replying to ${own} note: "${message.quote}")`);
       if (message.text) parts.push(message.text);
       if (message.sticker) parts.push(stickerText(message, own, voice, stickers));
+      // #2504: his selfie, as he sent it.
+      if (message.selfie) {
+        const command = message.selfie.explicit ? "explicit selfie" : "selfie";
+        parts.push(message.selfie.brief ? `[${command}: ${message.selfie.brief}]` : `[${command}]`);
+      }
       return `${message.who === "player" ? names.player : (speaker?.(message) ?? names.li)}: ${parts.join(" ")}`;
     })
     .join("\n");
@@ -3918,7 +4029,9 @@ export function chatReplyMessages({
 }: ChatReplyInput): OtomeMessage[] {
   const name = unit.name;
   const them = player.name || "the protagonist";
-  const known = knowsAboutYou(unit, liState);
+  // #2504: his notes can change from reply to reply, so they go after the cached part (notes, in `now`).
+  const known = knowsAboutYou(unit, { known: liState.known });
+  const notes = notesLine(unit, liState);
   const example = stickers?.his[0] ?? stickers?.yours[0];
   const stickerRule = example
     ? [
@@ -3937,6 +4050,18 @@ export function chatReplyMessages({
     `- messages: 1 to ${REPLY_MESSAGES_MAX} messages sent one after another, usually 1 or 2, each short: a line or a few, the way people text.`,
     `- hurt: beside "messages" in the JSON object, never inside a message, only when what ${them} just wrote truly hurts you, as ${name} would take it: {"text": "...", "severity": "minor|major|rupture"}, the text one short line in your own words on what hurt, rupture only for words that break something between you. Omit it otherwise.`,
     stickerRule,
+    // #2504: his own thread's hidden commands (S/phone/replies.ts takeCommands); a selfie only with scene art to paint it.
+    // Spread, never "": a "" here would leave a blank line where the prompt had none (a friend's thread stays as it was).
+    ...(friend
+      ? []
+      : [
+          `- To remember something about ${them} word for word, write [note: what to remember] in a message; ${them} never sees it. You keep ${HIS_NOTES_KEPT} notes, and a new one replaces the oldest.`,
+        ]),
+    ...(!friend && imageConnectionFor(world.images, "scene")
+      ? [
+          `- To send ${them} a photo of yourself, write [selfie: what the photo shows, in English] in a message, rarely, when you would${explicitCgAllowed(world) ? "; for one that shows nudity or sex, write [explicit selfie: …] instead, in plain explicit words" : ""}.`,
+        ]
+      : []),
     hapticsOn(world) ? CHAT_HAPTICS_RULE : "",
     `- Write every message in ${world.language}.`,
     "",
@@ -4011,6 +4136,7 @@ export function chatReplyMessages({
   // 0.20.2: everything above stays the same through a conversation, so it is cached; the thread and the task follow,
   // after the older memories its newest messages bring back (#2430), which change from reply to reply.
   const now = [
+    ...(notes ? [notes, ""] : []),
     ...(recalls.trim()
       ? [`OLDER MEMORIES THE THREAD BRINGS BACK (part of what you know of the story)\n${recalls.trim()}`, ""]
       : []),
@@ -5258,8 +5384,8 @@ export function datePlanMessages({
     "",
     otomeContentContract({ world, lis: [unit, ...others].map((member) => ({ name: member.name })), kind: "planner" }),
   ].join("\n");
-  // What each of them wears (a date's picked looks are worn before it is planned) is in protagonistBlock and in the
-  // bible's appearanceLine.
+  // What she wears is in protagonistBlock: the caller dresses her in the look picked for the date (#2509). The love
+  // interests are planned in their everyday looks (bibleBlock); each chooses what to wear in the date's first scene.
   const user = [
     "WORLD",
     world.setting.trim() || world.premise.trim(),
@@ -5483,64 +5609,80 @@ export function quizRefillMessages({ world, units, asked, count }: QuizRefillInp
 // ──────────────────────────────────────────────
 // (i) Stickers
 // ──────────────────────────────────────────────
-// A love interest's nine stickers are designed in one background call (S/art/stickers.ts); each is painted with
-// stickerPrompt (Image prompts).
+// A love interest's nine stickers (#2477: a friend's five) are designed in one background call (S/art/stickers.ts);
+// each is painted with stickerPrompt (Image prompts).
 
 // ── His set: nine stickers designed in one background call ──
 
-/** The design prompt: who he is, from his card and bible, and the other love interests' sets to differ from. */
+/**
+ * The design prompt: who he is, from his card and bible, and the other love interests' sets to differ from. #2477: a
+ * friend's unit (no bible, a friend bible) gets their five, platonic, from their friend bible, apart from every set.
+ */
 export function stickerSetMessages({
   unit,
   language,
   others,
 }: {
-  unit: Pick<Unit, "name" | "pronouns" | "identityLine" | "outfitLine" | "bible">;
+  unit: Pick<Unit, "name" | "pronouns" | "identityLine" | "outfitLine" | "bible" | "friend">;
   language: string;
   others: ReadonlyArray<{ name: string; emotions: readonly string[] }>;
 }): OtomeMessage[] {
   const bible = unit.bible;
-  const look = [unit.identityLine || bible?.look.identityLine, unit.outfitLine || bible?.look.outfitLine]
+  const friend = bible ? undefined : unit.friend;
+  const count = friend ? STICKERS_PER_FRIEND : STICKERS_PER_LI;
+  const seen = (bible ?? friend)?.look;
+  const look = [unit.identityLine || seen?.identityLine, unit.outfitLine || seen?.outfitLine]
     .map((line) => line?.trim())
     .filter(Boolean)
     .join("; ");
-  const who = bible
+  const who = friend
     ? [
-        bible.role && `Role: ${bible.role}`,
-        bible.publicFace && `How they come across: ${bible.publicFace}`,
-        bible.archetype && `Archetype: ${bible.archetype}`,
-        bible.mask.presents && `Manner: ${bible.mask.presents}`,
-        bible.trueSelf.is && `Underneath: ${bible.trueSelf.is}`,
-        bible.voice.register && `Voice: ${bible.voice.register}`,
-        bible.voice.tics.length ? `Habits of speech: ${bible.voice.tics.join("; ")}` : "",
-        bible.likes.length ? `Likes: ${bible.likes.join("; ")}` : "",
-        bible.dislikes.length ? `Dislikes: ${bible.dislikes.join("; ")}` : "",
+        friend.role && `Role: ${friend.role}`,
+        friend.publicFace && `How they come across: ${friend.publicFace}`,
+        friend.personality && `Personality: ${friend.personality}`,
+        friend.voice.register && `Voice: ${friend.voice.register}`,
+        friend.voice.tics.length ? `Habits of speech: ${friend.voice.tics.join("; ")}` : "",
+        friend.likes.length ? `Likes: ${friend.likes.join("; ")}` : "",
+        friend.dislikes.length ? `Dislikes: ${friend.dislikes.join("; ")}` : "",
       ].filter(Boolean)
-    : [];
+    : bible
+      ? [
+          bible.role && `Role: ${bible.role}`,
+          bible.publicFace && `How they come across: ${bible.publicFace}`,
+          bible.archetype && `Archetype: ${bible.archetype}`,
+          bible.mask.presents && `Manner: ${bible.mask.presents}`,
+          bible.trueSelf.is && `Underneath: ${bible.trueSelf.is}`,
+          bible.voice.register && `Voice: ${bible.voice.register}`,
+          bible.voice.tics.length ? `Habits of speech: ${bible.voice.tics.join("; ")}` : "",
+          bible.likes.length ? `Likes: ${bible.likes.join("; ")}` : "",
+          bible.dislikes.length ? `Dislikes: ${bible.dislikes.join("; ")}` : "",
+        ].filter(Boolean)
+      : [];
   const system = [
-    `You design the chat stickers of one love interest in an otome game: ${STICKERS_PER_LI} 2D anime chibi stickers of ${unit.name}, in the spirit of a game's character sticker sets (Genshin Impact's, for example). Each one is a reaction ${unit.name} would really send in a private chat, true to who they are.`,
+    `You design the chat stickers of one ${friend ? "of the protagonist's close friends (platonic, never a love interest)" : "love interest"} in an otome game: ${count} 2D anime chibi stickers of ${unit.name}, in the spirit of a game's character sticker sets (Genshin Impact's, for example). Each one is a reaction ${unit.name} would really send in a private chat, true to who they are.`,
     'Reply with ONLY a JSON object: {"stickers": [{"emotion": "...", "label": "...", "look": "..."}]}',
     "FIELDS",
-    `- stickers: exactly ${STICKERS_PER_LI}, ordered from the most guarded (the first, sent while the two barely know each other) to the closest (the last, sent once they are very close).`,
+    `- stickers: exactly ${count}, ordered from the most ${friend ? "reserved" : "guarded"} (the first, sent while the two barely know each other) to the closest (the last, sent once they are very close).`,
     "- emotion: one lowercase English word naming the reaction (for example smug, pensive, sulking, delighted); all different.",
     `- label: the sticker's caption, in ${language}, at most ${STICKER_LABEL_MAX} characters.`,
     `- look: English, visual only, at most ${STICKER_LOOK_MAX} characters: the expression and pose of a chibi bust, with at most one small prop or symbol. No text or lettering.`,
     "RULES",
     `- Choose the reactions from ${unit.name}'s personality, manner and voice: the range ${unit.name}'s own sticker set would have, never a generic set.`,
     others.length
-      ? `- The other love interests' sets are listed below: ${unit.name}'s nine must be clearly their own.`
+      ? `- The other ${friend ? "sets in the cast" : "love interests' sets"} are listed below: ${unit.name}'s ${friend ? "five" : "nine"} must be clearly their own.`
       : "",
   ]
     .filter(Boolean)
     .join("\n");
   const user = [
-    `LOVE INTEREST: ${unit.name} (${unit.pronouns.subject}/${unit.pronouns.object})`,
+    `${friend ? "FRIEND" : "LOVE INTEREST"}: ${unit.name} (${unit.pronouns.subject}/${unit.pronouns.object})`,
     look ? `Look: ${look}` : "",
     ...who,
     ...(others.length
       ? ["", "OTHER SETS", ...others.map((other) => `- ${other.name}: ${other.emotions.join(", ")}`)]
       : []),
     "",
-    `Design ${unit.name}'s ${STICKERS_PER_LI} stickers now.`,
+    `Design ${unit.name}'s ${count} stickers now.`,
   ]
     .filter((line, index, lines) => line !== "" || lines[index - 1] !== "")
     .join("\n");
@@ -5610,17 +5752,14 @@ const KIND_TEXT: Record<BannerKind, string> = {
 
 const LOOK_SHAPE = `{"name": "<look name>", "outfitLine": "<English outfit tags>"}`;
 const SNAPSHOT_SHAPE = `{"li": "<love interest id>", "title": "<2–5 words>", "text": "<2–3 sentences>", "cgBrief": "<English illustration of this vignette, 1–4 sentences>", "cgCast": ["<this love interest's name; the protagonist only if present>"]}`;
-/**
- * The Memories shape. `explicit` adds the key image's mark where the world allows an explicit one; `moments` gives each
- * 4★ its own illustration brief (momentBriefs).
- */
-const memoriesShape = ({ explicit, moments }: { explicit: boolean; moments: boolean }) =>
-  `{"featured": {"title": "<title>", "premise": "<2–3 sentences>", "cgBrief": "<English, 1–4 sentences>", "cgCast": ["<names in the key image, the featured love interest first; the protagonist only if present>"]${explicit ? ', "explicit": false, "clothedBrief": "<English, 1–4 sentences, only when explicit is true>"' : ""}}, "four": [{"li": "<love interest id>", "title": "<title>", "premise": "<1–2 sentences>"${moments ? `, "cgBrief": "<English, 1–4 sentences>", "cgCast": ["<this love interest's name; the protagonist only if present>"]` : ""}} ×3], "snapshots": [${SNAPSHOT_SHAPE} ×6]}`;
+/** The Memories shape. `moments` gives each 4★ its own illustration brief (momentBriefs). */
+const memoriesShape = ({ moments }: { moments: boolean }) =>
+  `{"featured": {"title": "<title>", "premise": "<2–3 sentences>", "cgBrief": "<English, 1–4 sentences>", "cgCast": ["<names in the key image, the featured love interest first; the protagonist only if present>"]}, "four": [{"li": "<love interest id>", "title": "<title>", "premise": "<1–2 sentences>"${moments ? `, "cgBrief": "<English, 1–4 sentences>", "cgCast": ["<this love interest's name; the protagonist only if present>"]` : ""}} ×3], "snapshots": [${SNAPSHOT_SHAPE} ×6]}`;
 /** #2303: a wardrobe banner's 3★ looks. */
 const LOOKS3_SHAPE = `"looks": [{"title": "<title>", "look": ${LOOK_SHAPE}} ×${WARDROBE_LOOKS3}]`;
 const PLACE_SHAPE = `"place": {"name": "<the place's name>", "tags": "<English place tags>"}`;
 const SHAPES: Record<BannerKind, string> = {
-  memories: memoriesShape({ explicit: false, moments: false }),
+  memories: memoriesShape({ moments: false }),
   "his-wardrobe": `{"featured": {"title": "<title>", "look": ${LOOK_SHAPE}}, "four": [{"li": "<another love interest's id>", "title": "<title>", "look": ${LOOK_SHAPE}} ×3], ${LOOKS3_SHAPE}, "snapshots": [${SNAPSHOT_SHAPE} ×${snapshotsOf("his-wardrobe")}]}`,
   "my-wardrobe": `{"featured": {"title": "<title>", "look": ${LOOK_SHAPE}}, "four": [{"title": "<title>", "look": ${LOOK_SHAPE}} ×3], ${LOOKS3_SHAPE}, "snapshots": [${SNAPSHOT_SHAPE} ×${snapshotsOf("my-wardrobe")}]}`,
   dates: `{"featured": {"title": "<title>", "premise": "<2–3 sentences>", ${PLACE_SHAPE}, "scenes": ${DATE_SCENES.five.min}}, "four": [{"title": "<title>", "premise": "<1–2 sentences>", ${PLACE_SHAPE}, "scenes": ${DATE_SCENES.four.min}} ×3], "snapshots": [${SNAPSHOT_SHAPE} ×6]}`,
@@ -5650,10 +5789,6 @@ const DATE_HEAT: Partial<Record<World["content"]["heat"], string>> = {
 export const momentBriefs = (kind: BannerKind, world: Pick<World, "content">) =>
   kind === "memories" && world.content.heat !== "sfw";
 
-/** Whether a Memory's key image may be explicit: where a story CG may be (Explicit Heat and the Explicit rating). */
-export const explicitMemoryArt = (kind: BannerKind, world: Pick<World, "content" | "images">) =>
-  kind === "memories" && explicitCgAllowed(world);
-
 /** A contract block under its own heading (the contract's text starts with "CONTENT CONTRACT"). */
 const relabel = (contract: string, heading: string) => contract.replace(/^CONTENT CONTRACT/, heading);
 
@@ -5664,8 +5799,10 @@ const relabel = (contract: string, heading: string) => contract.replace(/^CONTEN
  */
 export function sharedState(liState: LiState): LiState {
   const shared = (ref: string) => sharedRef(ref.split("/")[0] ?? "");
+  // #2504: nor his notes from his own thread.
+  const { notes: _notes, ...own } = liState;
   return {
-    ...liState,
+    ...own,
     grievances: liState.grievances.filter((grievance) => shared(grievance.opened)),
     disclosures: liState.disclosures.filter((disclosure) => shared(disclosure.ref)),
     known: [],
@@ -5726,20 +5863,18 @@ export function bannerPlanMessages(input: BannerPlanInput): OtomeMessage[] {
     lis: [...lis, { name: player.name, presentation: player.look.presentation }],
     kind: "image",
   });
-  const explicitArt = explicitMemoryArt(kind, world);
-  const briefRule = kind === "memories" ? imageBriefRule(world, explicitArt ? "cg" : "clothed") : "";
+  // #2467: a Memory's cover stays clothed (at most Suggestive), as banner art and looks do; only story CGs go further.
+  const briefRule = kind === "memories" ? imageBriefRule(world, "clothed") : "";
   const moments = momentBriefs(kind, world);
   // A Moment's illustration stays clothed (at most Suggestive) whatever its premise holds.
   const momentRule = moments ? imageBriefRule(world, "clothed").replace(/^The key image at this rating: /, "") : "";
-  const tagged = explicitArt
-    ? "every outfit line and 4★ brief must fit"
-    : moments
-      ? "every outfit line, key image brief and 4★ brief must fit"
-      : "every outfit line and key image brief must fit";
+  const tagged = moments
+    ? "every outfit line, key image brief and 4★ brief must fit"
+    : "every outfit line and key image brief must fit";
   const system = [
     "You plan one banner of Wish in an otome game: the collectible side stories, looks and Snapshots the player pulls for with Starlight they earned. Nothing on a banner changes the main story.",
     KIND_TEXT[kind],
-    `Reply with ONLY this JSON object:\n${kind === "memories" ? memoriesShape({ explicit: explicitArt, moments }) : SHAPES[kind]}`,
+    `Reply with ONLY this JSON object:\n${kind === "memories" ? memoriesShape({ moments }) : SHAPES[kind]}`,
     [
       "RULES",
       "- A premise is a situation: where they are, what is happening, what each of them wants from it. Never a plot turn, a reveal, a confession or anything the main story has not reached. How close they are follows their current stage; the scene itself is written later, when the item is first opened.",
@@ -5758,9 +5893,6 @@ export function bannerPlanMessages(input: BannerPlanInput): OtomeMessage[] {
         : "- Every look stays a complete clothed look: it may be revealing (lingerie, swimwear), never nude.",
       `- The key image brief is one to four English sentences on where and how the moment is framed (place, light, what they are doing), never anyone's looks. ${BRIEF_STAGING}`,
       briefRule ? `- ${briefRule}` : "",
-      explicitArt
-        ? `- When "explicit" is true, also write clothedBrief: the same moment just before or after it, everyone clothed, in one to four English sentences. ${BRIEF_STAGING} It is painted instead if the image settings are lowered first.`
-        : "",
       moments
         ? `- Each 4★'s cgBrief is one to four English sentences for its Moment's illustration: the place, light and what they are doing, never anyone's looks. ${BRIEF_STAGING} Whatever its premise holds, the picture follows this: ${momentRule} cgCast names only that love interest and, when shown, the protagonist.`
         : "",
@@ -5778,7 +5910,7 @@ export function bannerPlanMessages(input: BannerPlanInput): OtomeMessage[] {
       otomeContentContract({ world, lis, kind: "home" }),
       "CONTENT CONTRACT FOR SNAPSHOTS (they show on the Love Timeline)",
     ),
-    `IMAGE TAGS ${tagged}: ${imageTags}.${explicitArt ? " The featured key image brief follows its rule above." : ""}`,
+    `IMAGE TAGS ${tagged}: ${imageTags}.`,
   ].join("\n\n");
 
   const cast = units.map((unit) => {
@@ -5895,7 +6027,7 @@ export function storyPlanMessages({ world, player, unit, state, item, memory }: 
     world.mystery.question ? `The mystery: ${world.mystery.question}` : "",
     "",
     "PROTAGONIST",
-    protagonistBlock(player),
+    protagonistBlock({ ...player, wornOutfit: undefined }),
     "",
     `${name.toUpperCase()} (stage ${stage}; whose Character Story this is)`,
     bibleBlock(unit, state, [li], world),
@@ -6004,7 +6136,7 @@ export function prestigePlanMessages({
     ),
     "",
     "PROTAGONIST",
-    protagonistBlock(player),
+    protagonistBlock({ ...player, wornOutfit: undefined }),
     "",
     `${name.toUpperCase()} (stage ${liState.stage}; whose extra story this is)`,
     bibleBlock(unit, state, [li], world),
@@ -6087,7 +6219,7 @@ export function bondPlanMessages({ world, player, unit, state, rank, reveal, mem
     world.mystery.question ? `The mystery: ${world.mystery.question}` : "",
     "",
     "PROTAGONIST",
-    protagonistBlock(player),
+    protagonistBlock({ ...player, wornOutfit: undefined }),
     "",
     `${name.toUpperCase()} (stage ${liState.stage}, bond rank ${rank.level} of 20; whose bond story this is)`,
     bibleBlock(unit, state, [li], world),
@@ -6116,7 +6248,7 @@ export function bondPlanMessages({ world, player, unit, state, rank, reveal, mem
 export type FriendPlanFor =
   | { kind: "rank"; friend: FriendCard; level: number; look: boolean }
   | { kind: "mend"; friend: FriendCard; grievance: string }
-  | { kind: "hangout"; friends: readonly FriendCard[]; place: string }
+  | { kind: "hangout"; friends: readonly FriendCard[]; place: string; topic?: string }
   | { kind: "epilogue"; friends: readonly FriendCard[] };
 
 export interface FriendPlanInput {
@@ -6143,6 +6275,9 @@ export function friendPlanMessages({
   const name = names[0] ?? "her friend";
   const look = plan.kind === "rank" && plan.look;
   const memento = plan.kind === "hangout";
+  // #2502: what she wants to talk about with them, in the player's words; it changes with each hangout, so it goes in
+  // the task, and without one the prompt is as it was.
+  const topic = plan.kind === "hangout" ? (plan.topic?.trim() ?? "") : "";
   const shape = `{"title": "...", "tags": ["..."], "summary": "...", "nodes": [{"guide": "...", "place": "..."}]${look ? ', "look": {"name": "...", "outfitLine": "..."}' : ""}${memento ? ', "memento": "..."' : ""}}`;
   const what =
     plan.kind === "rank"
@@ -6198,6 +6333,15 @@ export function friendPlanMessages({
     units.map((unit) => `id ${unit.id}: ${unit.name}${unit.bible ? `, ${unit.bible.role}` : ""}`).join("\n"),
     "",
     memory.trim() ? `STORY MEMORY\n${memory.trim()}` : "",
+    ...(topic
+      ? [
+          "",
+          "WHAT THE PROTAGONIST WANTS TO TALK ABOUT (the player's own words)",
+          // JSON-quoted, as thoughtsLines quotes the player's words.
+          JSON.stringify(topic),
+          `${player.name || "The protagonist"} wants to talk with ${names.join(" and ")} about this, and the hangout gives it a real place.`,
+        ]
+      : []),
     "",
     "Plan it now.",
     otomeContractReminder("planner"),
@@ -6374,19 +6518,11 @@ export interface ImageTagsInput {
 export const ADULT_SENTENCE = "Everyone shown is an adult over 18 with an adult face and body";
 
 /**
- * A Memory's art brief as it is painted now (#1951): its explicit brief only while the world allows explicit art,
- * otherwise the clothed brief the plan wrote beside it (or the title), so a lowered world never paints from text written
- * for an explicit picture. A brief never marked explicit is painted as it is.
+ * A Memory's cover brief, for its banner art and its item's art: always painted clothed (#2467, at most Suggestive). A
+ * brief an older plan marked explicit (#1951) paints the clothed brief written beside it (or the title), never itself.
  */
-export function memoryArtBrief(
-  cg: { brief: string; explicit?: true; clothed?: string } | undefined,
-  title: string,
-  world: Pick<World, "content" | "images">,
-): { brief: string; explicit: boolean } {
-  if (cg?.explicit !== true) return { brief: cg?.brief || title, explicit: false };
-  return explicitCgAllowed(world)
-    ? { brief: cg.brief, explicit: true }
-    : { brief: cg.clothed || title, explicit: false };
+export function memoryArtBrief(cg: { brief: string; explicit?: true; clothed?: string } | undefined, title: string) {
+  return (cg?.explicit === true ? cg.clothed : cg?.brief) || title;
 }
 
 /** Explicit Heat and the Explicit rating: only then may a key image's brief be explicit. */
@@ -6528,21 +6664,37 @@ const MINOR_TERMS =
  * an English word list, not a classifier; ceiling: a paraphrase it does not list; upgrade path: an Engine-side check
  * before the paid call.
  */
-function adultsOnly(world: Pick<World, "images">, prompt: string): string {
+function adultsOnly(world: Pick<World, "images">, prompt: string, keep = ""): string {
   if (world.images.rating === "sfw") return prompt;
-  return prompt
+  // `keep` (a known character's name with their work, already checked) stays one part, commas in it included.
+  const marker = "\u0000keep\u0000";
+  const held = keep ? prompt.replace(keep, () => marker) : prompt;
+  return held
     .split(",")
-    .filter((part) => !MINOR_TERMS.test(part))
+    .filter((part) => part.includes(marker) || !MINOR_TERMS.test(part))
     .join(",")
-    .trim();
+    .trim()
+    .replace(marker, () => keep);
 }
 
+/**
+ * 0.47.2: Suggestive's exclusions as tags, which tag models (NovelAI, Danbooru profiles) read where they skip the words:
+ * a NovelAI supper scene came out topless. Sentence prompts keep the words alone (0.2.0 took the graphic list out of
+ * them).
+ */
+const SUGGESTIVE_NEGATIVE_TAGS = "nude, topless, nipples, sex";
+
 /** The negatives an image of this use always keeps: adults only, then what its rating rules out. */
-function requiredNegative(world: Pick<World, "content" | "images">, use: ImageUse, explicitScene = false): string {
+function requiredNegative(
+  world: Pick<World, "content" | "images">,
+  use: ImageUse,
+  tagged: boolean,
+  explicitScene = false,
+): string {
   if (world.images.rating === "sfw") return mergeTags(ADULT_NEGATIVE, RATING_NEGATIVE.sfw);
   return effectiveImageRating({ world, use, explicitScene }) === "explicit"
     ? mergeTags(ADULT_NEGATIVE, ADULT_NEGATIVE_ABOVE_SFW, RATING_NEGATIVE.explicit)
-    : mergeTags(ADULT_NEGATIVE, RATING_NEGATIVE.suggestive);
+    : mergeTags(ADULT_NEGATIVE, RATING_NEGATIVE.suggestive, tagged ? SUGGESTIVE_NEGATIVE_TAGS : "");
 }
 
 export interface LookInput {
@@ -6550,6 +6702,11 @@ export interface LookInput {
   identityLine: string;
   outfitLine: string;
   presentation: Presentation;
+  /**
+   * 0.50.0: a known character's name with their work (a side character's look, S/schemas/side-cast.ts), named first in
+   * the prompt unless the world's Images setting turns that off (`images.nameKnownCharacters === false`).
+   */
+  canon?: string;
   world: Pick<World, "content" | "images">;
   style: StyleProfile;
   /** A generated look, painted on a chroma matte for its cut-out (lookFraming). */
@@ -6602,13 +6759,22 @@ export function lookPrompt(input: LookInput, edited: Partial<ImagePrompt> = {}):
     use: "clothed",
     tagged: style.tagged === true,
   });
-  const negative = requiredNegative(world, "clothed");
-  const note = lookReferenceNote(input);
+  const negative = requiredNegative(world, "clothed", style.tagged === true);
+  // With naming off, a known character is never named, the reference note's "this person" included.
+  const unnamed = world.images.nameKnownCharacters === false && !!input.canon?.trim();
+  const note = lookReferenceNote(unnamed ? { ...input, name: "" } : input);
+  // A tag model knows a character by its lowercase tag ("name (work)"); a sentence model reads it as written. Above
+  // SFW, the adults-only filter reads only its name, not its work's title ("(Teenage Mutant Ninja Turtles)"): a name
+  // that reads as a minor drops it whole, and a title is kept.
+  const written = unnamed ? "" : (input.canon ?? "").trim();
+  const tag = style.tagged === true ? written.toLowerCase() : written;
+  const canon = world.images.rating !== "sfw" && MINOR_TERMS.test(tag.replace(/\s*\(.*$/u, "")) ? "" : tag;
   const prompt = edited.prompt?.trim()
     ? withTags(edited.prompt, required)
     : [
         [
           style.novelai ? novelAiCounts([{ presentation: input.presentation }]) : "",
+          canon,
           style.styleText,
           // Appearance may be the player's own prose: keep it whole, including repeated details, instead of tag deduplication.
           input.identityLine.trim(),
@@ -6624,7 +6790,7 @@ export function lookPrompt(input: LookInput, edited: Partial<ImagePrompt> = {}):
   const negativePrompt = edited.negativePrompt?.trim()
     ? withTags(edited.negativePrompt, negative)
     : mergeTags(LOOK_NEGATIVE, input.matte ? MATTE_NEGATIVE : "", bareHead, negative, style.negativeTags);
-  return { prompt: adultsOnly(world, prompt), negativePrompt };
+  return { prompt: adultsOnly(world, prompt, edited.prompt?.trim() ? "" : canon), negativePrompt };
 }
 
 // ── M2b: places, story CGs and expressions ──
@@ -6714,16 +6880,12 @@ export interface PlaceInput {
 export function placePrompt(input: PlaceInput, edited: Partial<ImagePrompt> = {}): ImagePrompt {
   const { world, style } = input;
   const required = otomeImageTags({ world, people: [], use: "place", tagged: style.tagged === true });
-  const negative = requiredNegative(world, "place");
+  const negative = requiredNegative(world, "place", style.tagged === true);
   return finish(
     world,
     () => ({
-      // #2465: NovelAI's scenery-only pictures lead with its background tag.
-      prompt: [
-        style.novelai ? "background dataset" : "",
-        style.styleText,
-        mergeTags(input.tags, PLACE_FRAMING, required, style.positiveTags),
-      ]
+      // #2467: never NovelAI's "background dataset" tag, which switches to its own scenery style over the Image style.
+      prompt: [style.styleText, mergeTags(input.tags, PLACE_FRAMING, required, style.positiveTags)]
         .filter(Boolean)
         .join(", "),
       negativePrompt: mergeTags(PLACE_NEGATIVE, negative, style.negativeTags),
@@ -6767,22 +6929,79 @@ export interface CgInput {
    * prompts so the model draws each person once from their own picture. None: the brief says it (the Photo Shoot).
    */
   references?: readonly string[];
+  /**
+   * 0.50.0: a story key image's prompt as its own call wrote it (cgWriterMessages), which stands in for the brief and
+   * the look lines: the writer drew each person from their look. With `captions`, NovelAI V4+ draws each person from
+   * their own caption: their look, then what the writer gave them.
+   */
+  written?: CgWrittenPrompt;
+  /**
+   * The prompt review (S/art/cg.ts cgPromptFor): each NovelAI caption shows after the prompt as a "Name: …" paragraph,
+   * the form the Engine sends captions in to a connection without them, and an edited one is read back as that
+   * person's caption.
+   */
+  showCaptions?: boolean;
 }
 
+/** A prompt with NovelAI V4+ captions, one per person (the Engine's characterPrompts). */
+export type CaptionedPrompt = ImagePrompt & { characterPrompts?: CharacterCaption[] };
+
+/** NovelAI's caption lead for one person ("girl", "boy", "other"), as novelAiCounts counts them. */
+const CAPTION_LEAD: Record<Presentation, string> = { woman: "girl", man: "boy", person: "other" };
+
 /** A story CG: the brief, each person's look, then the framing, rating and adult tags for every person. */
-export function cgPrompt(input: CgInput, edited: Partial<ImagePrompt> = {}): ImagePrompt {
-  const { world, style, use } = input;
+export function cgPrompt(input: CgInput, edited: Partial<ImagePrompt> = {}): CaptionedPrompt {
+  const { world, style, use, written } = input;
   const people = input.people.slice(0, CG_PEOPLE_MAX);
   const explicitScene = input.explicit === true;
   const required = otomeImageTags({ world, people, use, explicitScene, tagged: style.tagged === true });
-  const negative = requiredNegative(world, use, explicitScene);
+  const negative = requiredNegative(world, use, style.tagged === true, explicitScene);
   // An explicit moment draws each person from who they are: their outfit line would dress it again.
   const bare = effectiveImageRating({ world, use, explicitScene }) === "explicit";
   const names = imageNames(people.map((person) => person.name));
-  const looks = people.map((person, index) => {
-    const look = [person.identityLine, bare ? "" : person.outfitLine].map((line) => line.trim()).filter(Boolean);
-    return look.length ? sentence(`${names[index]}: ${look.join("; ")}`) : "";
-  });
+  const lookOf = (person: CgPerson) =>
+    [person.identityLine, bare ? "" : person.outfitLine].map((line) => line.trim()).filter(Boolean);
+  // A written prompt drew each person from their look already, and a caption carries it (below).
+  const looks = written
+    ? []
+    : people.map((person, index) => {
+        const look = lookOf(person);
+        return look.length ? sentence(`${names[index]}: ${look.join("; ")}`) : "";
+      });
+  // 0.50.0: on NovelAI V4+ each person's look leads their own caption, so no trait leaks to another; the writer's part
+  // (expression, pose, action roles), negative and place follow.
+  // A reviewed prompt carries each caption as its own "Name: …" paragraph (showCaptions): those are read back as the
+  // people's captions, and the rest is the prompt.
+  const reviewedCaptions = new Map<string, string>();
+  if (written?.captions && edited.prompt?.trim()) {
+    const rest: string[] = [];
+    for (const block of edited.prompt.split(/\n\s*\n/u)) {
+      const named = /^([^:\n]+):\s*([\s\S]+)$/u.exec(block.trim());
+      const name = named ? names.find((candidate) => candidate === named[1]!.trim()) : undefined;
+      if (name && !reviewedCaptions.has(name)) reviewedCaptions.set(name, named![2]!.replace(/\s+/gu, " ").trim());
+      else rest.push(block);
+    }
+    edited = { ...edited, prompt: rest.join("\n\n") };
+  }
+  const characterPrompts = written?.captions
+    ? people.map((person, index): CharacterCaption => {
+        const own = written.captions!.find((caption) => caption.name === names[index]);
+        const reviewed = reviewedCaptions.get(names[index]!);
+        return {
+          name: names[index]!,
+          prompt: adultsOnly(
+            world,
+            reviewed ??
+              [CAPTION_LEAD[person.presentation] ?? "other", ...lookOf(person), own?.prompt ?? ""]
+                .map((part) => part.trim().replace(/[,\s]+$/, ""))
+                .filter(Boolean)
+                .join(", "),
+          ),
+          ...(own?.negativePrompt?.trim() ? { negativePrompt: own.negativePrompt.trim() } : {}),
+          ...(own?.position ? { position: own.position } : {}),
+        };
+      })
+    : undefined;
   // Sentence prompts say how many people there are and which picture is whose: unlabelled full-body references of
   // people standing, beside a brief where they touch, are how bodies come out merged or with extra limbs (2026-11-03).
   const tagged = style.tagged === true;
@@ -6810,7 +7029,7 @@ export function cgPrompt(input: CgInput, edited: Partial<ImagePrompt> = {}): Ima
             )
           : "",
       ];
-  return finish(
+  const finished = finish(
     world,
     () => ({
       // The Image style ends with a comma, as in every other picture's prompt (lookPrompt); the sentences after it
@@ -6819,7 +7038,12 @@ export function cgPrompt(input: CgInput, edited: Partial<ImagePrompt> = {}): Ima
         style.novelai ? novelAiCounts(people) : "",
         style.styleText.trim().replace(/[,\s]+$/, ""),
         [
-          sentence(input.brief),
+          // Written tags run on into the framing tags with a comma; written sentences end as sentences.
+          written
+            ? tagged
+              ? `${written.text.trim().replace(/[,.;\s]+$/, "")},`
+              : sentence(written.text)
+            : sentence(input.brief),
           ...looks,
           ...staging,
           mergeTags(input.framing ?? CG_FRAMING, required, style.positiveTags),
@@ -6836,6 +7060,131 @@ export function cgPrompt(input: CgInput, edited: Partial<ImagePrompt> = {}): Ima
     negative,
     edited,
   );
+  if (!characterPrompts) return finished;
+  return input.showCaptions
+    ? {
+        ...finished,
+        prompt: [finished.prompt, ...characterPrompts.map((caption) => `${caption.name}: ${caption.prompt}`)].join(
+          "\n\n",
+        ),
+        characterPrompts,
+      }
+    : { ...finished, characterPrompts };
+}
+
+// ── 0.50.0: a story key image's prompt, written by its own call ──
+
+export interface CgWriterInput {
+  world: Pick<World, "content" | "images">;
+  style: StyleProfile;
+  people: readonly CgPerson[];
+  /** The beat's lines in order, each "Speaker: text" or narration; `at` is the one the key image opens on. */
+  lines: readonly string[];
+  at: number;
+  /** The scene writer marked it explicit (beat.cg.explicit), and the world allows it. */
+  explicit?: boolean;
+  /** The Engine Illustrator's Illustration prompt mode, whole; absent while the Illustrator is not installed. */
+  illustration?: { name: string; text: string } | null;
+  /** The image connection's Image prompting instructions, whole. */
+  instructions?: string;
+  /** NovelAI V4+ with two or more people in the frame: one caption each (cgPrompt adds their looks). */
+  captions?: boolean;
+}
+
+/** The key image's rating line for the writer: imageBriefRule's, for this picture's own rating. */
+function cgWriterRatingRule(world: Pick<World, "content" | "images">, explicit: boolean): string {
+  if (!contentNeedsAgeGate(world.content) && world.images.rating === "sfw") return "";
+  const rating: ImageRating =
+    explicit && explicitCgAllowed(world) ? "explicit" : world.images.rating === "sfw" ? "sfw" : "suggestive";
+  // This call writes no "explicit" field: the scene writer set it.
+  const shows = BRIEF_RATING[rating].replace(/; set "explicit": true$/, "");
+  return `The key image at this rating: ${shows}. Never draw a Line; a Veil only as its before or after. Everyone in the frame is an adult.`;
+}
+
+/**
+ * The call that writes a story key image's prompt (S/art/cg.ts writeCgPrompt): only its instructions, the people in
+ * the frame and the scene with the moment marked. The Illustrator's Illustration mode and the image connection's own
+ * instructions ride whole; the code then adds the style words, NovelAI counts, the reference labels, the people count,
+ * the rating and adult tags and the negatives (cgPrompt).
+ */
+export function cgWriterMessages(input: CgWriterInput): OtomeMessage[] {
+  const { world, style } = input;
+  const people = input.people.slice(0, CG_PEOPLE_MAX);
+  const names = imageNames(people.map((person) => person.name));
+  const bare = input.explicit === true && explicitCgAllowed(world);
+  const rating = cgWriterRatingRule(world, input.explicit === true);
+  const captions = input.captions === true && people.length >= 2;
+  const shape = captions
+    ? '{"prompt": "...", "characters": [{"name": "...", "prompt": "...", "negativePrompt": "...", "position": {"x": 0.5, "y": 0.5}}]}'
+    : '{"prompt": "..."}';
+  const form = captions
+    ? [
+        '- "prompt" is the shared scene, as English tags: the interaction, the place and light, the framing. Never anyone\'s looks; the counts are added for you.',
+        '- "characters" has one entry per person in the frame, by the name given below. Its "prompt" is that person\'s expression, gaze, pose and what their hands do, as English tags; their look is added for you. For what one does to another, use NovelAI\'s action tags: source#hug on the one who hugs, target#hug on the one hugged, mutual#hug when both do.',
+        '- "negativePrompt" names traits of only the others in the frame (hair, eyes, clothing) that must not show on this person, or "".',
+        '- "position" is where their center is: x from 0 (left) to 1 (right), y from 0 (top) to 1 (bottom), matching who is where.',
+      ]
+    : [
+        "- Draw each person from their look below, every detail kept.",
+        style.tagged === true
+          ? "- Write comma-separated English tags, most important first: each person's looks, expression and pose, the action, the place and light, the framing; no sentences."
+          : "- Write plain English sentences, 60 to 120 words: each person's looks, expression and pose, the action, the place and light, the framing, in that order.",
+      ];
+  const illustration = input.illustration?.text.trim()
+    ? [
+        "",
+        `THE ILLUSTRATOR'S PROMPT MODE (${input.illustration.name})`,
+        input.illustration.text.trim(),
+        "Follow its visual instructions: format, framing, style and what to leave out. Ignore its rules on whether to draw, its background choice and its JSON shape; reply in the JSON above.",
+      ]
+    : [];
+  // The Engine's own wrapper (S/image-prompt-instructions.ts appendImagePromptInstructions), word for word.
+  const instructions = input.instructions?.trim()
+    ? [
+        "",
+        "<image_prompting_instructions>",
+        "Apply these image-backend instructions when writing the provider-ready prompt. They are instructions, not text to copy into the prompt:",
+        input.instructions.trim(),
+        "</image_prompting_instructions>",
+      ]
+    : [];
+  // The world's own Lines and Veils, in the CONTENT CONTRACT's words, so the rating line's "Line" and "Veil" name them.
+  const { lines: limitsLine, veils: limitsVeil } = limitLines(world.content);
+  const limits = [
+    ...(limitsLine.length ? [`- Lines (never written, not even implied): ${limitsLine.join("; ")}.`] : []),
+    ...(limitsVeil.length
+      ? [`- Veils (may happen only off the page; cut away and show at most the aftermath): ${limitsVeil.join("; ")}.`]
+      : []),
+  ];
+  const system = [
+    "You write the prompt an image model paints one key image of an otome visual novel scene from.",
+    `Reply with ONLY a JSON object: ${shape}`,
+    "RULES",
+    "- Show the moment at the marked line: what happens there, where, and how each person in the frame feels, in their face and body.",
+    `- ${BRIEF_STAGING}`,
+    ...form,
+    ...(rating ? [`- ${rating}`] : []),
+    ...limits,
+    ...illustration,
+    ...instructions,
+  ].join("\n");
+  const at = Math.max(0, Math.min(input.lines.length - 1, input.at));
+  const user = [
+    "THE PEOPLE IN THE FRAME",
+    ...people.map((person, index) => {
+      const look = [person.identityLine, bare ? "" : person.outfitLine].map((line) => line.trim()).filter(Boolean);
+      return look.length ? `${names[index]}: ${look.join("; ")}` : names[index]!;
+    }),
+    "",
+    "THE SCENE (the moment is marked >>>)",
+    ...input.lines.map((line, index) => (index === at ? `>>> ${line}` : line)),
+    "",
+    "Write the prompt for the marked moment now.",
+  ].join("\n");
+  return [
+    { role: "system", content: system },
+    { role: "user", content: user },
+  ];
 }
 
 // ── M5: a date's keepsake ──
@@ -6857,6 +7206,24 @@ export function keepsakePrompt(input: KeepsakeInput, edited: Partial<ImagePrompt
   // #2303: a date with several draws her with two of them, so the count tag follows the people drawn.
   const count = COUNT_WORDS[Math.min(input.people.length, CG_PEOPLE_MAX)] ?? "two people";
   return cgPrompt({ ...input, use: "cg", framing: `${count}, ${KEEPSAKE_FRAMING}` }, edited);
+}
+
+// ── #2504: his selfie in Messages ──
+
+const SELFIE_FRAMING = "one person, selfie, looking at the viewer, detailed background";
+
+/**
+ * The selfie a love interest sends in his own Messages thread (S/phone/selfie.ts): him alone, from what his [selfie: …]
+ * said it shows (`shows`, English), or a plain, casual selfie. Rated as a story CG is: `explicit` when he sent it as
+ * [explicit selfie: …], which only explicitCgAllowed paints explicit.
+ */
+export function selfiePrompt(
+  input: Omit<CgInput, "brief" | "framing" | "use"> & { shows: string },
+  edited: Partial<ImagePrompt> = {},
+): ImagePrompt {
+  const name = imageNames(input.people.map((person) => person.name))[0] ?? "";
+  const brief = `A selfie ${name} took to send in a message: ${input.shows.trim() || "a plain, casual selfie"}`;
+  return cgPrompt({ ...input, brief, use: "cg", framing: SELFIE_FRAMING }, edited);
 }
 
 export interface ExpressionInput {
@@ -6941,7 +7308,7 @@ export function stickerPrompt(input: StickerInput, edited: Partial<ImagePrompt> 
     use: "clothed",
     tagged: style.tagged === true,
   });
-  const negative = requiredNegative(world, "clothed");
+  const negative = requiredNegative(world, "clothed", style.tagged === true);
   const matte = lookMatte(input.outfitLine, input.identityLine);
   return finish(
     world,
@@ -6988,7 +7355,7 @@ const KITTEN_NEGATIVE =
 export function kittenPrompt(input: Omit<LookInput, "matte">, edited: Partial<ImagePrompt> = {}): ImagePrompt {
   const { world, style } = input;
   const required = otomeImageTags({ world, people: [], use: "clothed", tagged: style.tagged === true });
-  const negative = requiredNegative(world, "clothed");
+  const negative = requiredNegative(world, "clothed", style.tagged === true);
   const matte = lookMatte(input.outfitLine, input.identityLine);
   const name = input.name.trim() || "this person";
   const look = [input.identityLine.trim(), input.outfitLine.trim()].filter(Boolean).join("; ");
@@ -7042,7 +7409,7 @@ export function figurinePrompt(input: Omit<LookInput, "matte">, edited: Partial<
     use: "clothed",
     tagged: style.tagged === true,
   });
-  const negative = requiredNegative(world, "clothed");
+  const negative = requiredNegative(world, "clothed", style.tagged === true);
   const matte = lookMatte(input.outfitLine, input.identityLine);
   return finish(
     world,
@@ -7146,7 +7513,7 @@ export function tarotCardPrompt(input: TarotCardInput, edited: Partial<ImageProm
   const brief = ARCANA_BRIEFS[card];
   if ((input.figure ?? ARCANA_FIGURES[card]) === "none" || !input.people.length) {
     const required = otomeImageTags({ world, people: [], use: "place", tagged: style.tagged === true });
-    const negative = requiredNegative(world, "place");
+    const negative = requiredNegative(world, "place", style.tagged === true);
     return finish(
       world,
       () => ({
@@ -7428,10 +7795,11 @@ export function photoPrompt(input: PhotoInput, edited: Partial<ImagePrompt> = {}
 // (m) Side characters
 // ──────────────────────────────────────────────
 // 0.20.0: a side character who keeps coming back (S/story/side-cast.ts) gets one full-body sprite, painted with
-// lookPrompt from a look written here in one background call on the Planning connection: their name, the setting, and
+// lookPrompt from a look written here in one background call on the Messages connection: their name, the setting, and
 // the scenes they spoke in, as the story wrote them (bounded by the caller). The reply is English, visual-only tags, as
-// a love interest's bible look is. A canon character of an existing world may take what the scenes leave open from
-// canon. A character card's own Appearance stands in for this call, so it is never made for one.
+// a love interest's bible look is. 0.50.0: a known character of an existing world gets their canonical look (the scenes
+// decide only their clothes) and `canon`, their name with its work as fans tag them, which their sprite's prompt names
+// them by (lookPrompt). A character card's own Appearance stands in for this call, so it is never made for one.
 
 /** The look call's prompt. `scenes` is the text of the scenes they spoke in, in story order, already bounded. */
 export function sideLookMessages({
@@ -7445,16 +7813,16 @@ export function sideLookMessages({
 }): OtomeMessage[] {
   const system = [
     `You write how one side character of an otome visual novel looks, for a full-body portrait of them: ${name}.`,
-    'Reply with ONLY a JSON object: {"identityLine": "...", "outfitLine": "...", "presentation": "man|woman|person"}',
+    'Reply with ONLY a JSON object: {"identityLine": "...", "outfitLine": "...", "presentation": "man|woman|person", "canon": "..."}',
     "FIELDS",
     "- identityLine: English only, visual-only comma-separated tags: face, hair, eyes, build, skin, marks, with adult features.",
     "- outfitLine: English only, visual-only comma-separated tags: the clothing they wear in these scenes, else their everyday clothing in this world.",
     "- presentation: how to draw them, man, woman or person.",
+    "- canon: when they are a known character of an existing book, film, game or series this world comes from, their name and that work as fans tag them on art sites, the work in brackets; otherwise empty.",
     "RULES",
-    "- Everything the scenes show or say of their looks and clothing comes first, as English tags.",
-    "- When they are a known character of an existing book, film, game or series this world comes from, take what the scenes leave open from their canonical look.",
-    "- Otherwise fill what the scenes leave open with a look that fits who they are in the scenes, their role and the setting.",
-    "- Visual only: no names, personality, story, pose, expression or background.",
+    "- When they are a known character of an existing book, film, game or series this world comes from, write their canonical look; the scenes decide only what they wear.",
+    "- Otherwise everything the scenes show or say of their looks and clothing comes first, and what they leave open fits who they are in the scenes, their role and the setting.",
+    "- identityLine and outfitLine are visual only: no names, personality, story, pose, expression or background.",
     "",
     otomeContentContract({ world, lis: [], kind: "planner" }),
   ].join("\n");

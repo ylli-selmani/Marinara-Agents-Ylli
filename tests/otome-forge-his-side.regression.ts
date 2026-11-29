@@ -349,6 +349,11 @@ test("his side is told as things stood at the moment: nothing later reaches his 
         rupture: { grievanceId: "g-new", since: LATER },
         disclosures: [...his.disclosures, { text: "TOLD-LATER", at: LATER, ref: "main-20/2" }],
         known: [...his.known, guess("GUESS-LATER", LATER) as never],
+        // #2504: his notes from Messages, one written by the moment and one after it.
+        notes: [
+          { text: "NOTE-BEFORE", at: AT },
+          { text: "NOTE-LATER", at: LATER },
+        ],
       },
     },
   };
@@ -371,8 +376,9 @@ test("his side is told as things stood at the moment: nothing later reaches his 
   );
   assert.deepEqual(then.lis[MIR], now.lis[MIR], "only his");
   const card = betweenYou({ name: "Kai" }, kai) + knowsAboutYou({ name: "Kai" }, kai);
-  for (const line of ["OLD-GRIEVANCE", "TOLD-BEFORE", "GUESS-BEFORE"]) assert.ok(card.includes(line), line);
-  for (const line of ["WALKOUT-GRIEVANCE", "A rupture stands", "TOLD-LATER", "GUESS-LATER"]) {
+  for (const line of ["OLD-GRIEVANCE", "TOLD-BEFORE", "GUESS-BEFORE", "NOTE-BEFORE"])
+    assert.ok(card.includes(line), line);
+  for (const line of ["WALKOUT-GRIEVANCE", "A rupture stands", "TOLD-LATER", "GUESS-LATER", "NOTE-LATER"]) {
     assert.ok(!card.includes(line), line);
   }
   // A rupture standing at the moment (a walkout's) stays on it.
@@ -843,10 +849,14 @@ test("every other chapter's P6 is byte for byte the builder's from before his si
   // Retaken 2026-11-23 (the Character Story): it is set between main chapters, never straight on from the previous one.
   // Retaken 2026-11-23 (dialogue): spoken lines run like real conversation; narration in whole sentences, in order.
   // Retaken 2026-11-23 (bans): the built-in sentence patterns are banned in narration only.
-  assert.equal(sha(mainMessages), "e3ce8848617ba75c1a2ffc3ede2d1f7b389032720288701bafb00a524f0af602", "a main chapter");
+  // Retaken 2026-11-27 (#2513): the writing rules and the spoken-line rule are reworded for speech said on the spot.
+  // Retaken 2026-11-28 (#2521): the voice line is the maintainer's paragraph; the spoken-line rule loses its clause.
+  // Retaken 2026-11-29 (0.49.4): the voice line and the spoken-line rule are reworded again.
+  // Retaken 0.50.0: the scene writer writes no cg brief, so its language line asks for "tags in English" only.
+  assert.equal(sha(mainMessages), "9a9d406e17bb4629284e2d40f45934c257a771af9d6118516e5ad9aac65e185d", "a main chapter");
   assert.equal(
     sha(beatMessages({ ...common, chapter: story, node: story.nodes[0]!, storySoFar: [], hisSide: "A SCENE" })),
-    "a76f295fd6810e8ecc03841ed9dbdf78ca72f55c33a5edfe2072f6d6247fe3ce",
+    "af310c9825af4aadc2cbaab5638a6599bf9d93088a1ea657815081cac06bdeba",
     "a Character Story, even with a scene handed to it",
   );
 });

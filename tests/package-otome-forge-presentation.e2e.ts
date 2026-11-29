@@ -365,11 +365,19 @@ const generatedCues = (calls: Call[]) =>
 const REPAINT_FACES = ["tender", "flustered", "cold", "hurt", "angry"];
 const REPAINT_ERROR = "The new expressions didn’t finish. Your current artwork stays. Try Repaint expressions again.";
 
+const LOOK_PROMPT = { prompt: "Ilvar Thorne, copper etching portrait.", negativePrompt: "lowres, child, underage" };
+
+/**
+ * 0.47.1: a repaint answers pending at once and paints on in the background: the run view says so until `land`
+ * resolves (at once without it), then has the new picture, or (`failFirst`'s first set, `failLookFirst`'s first look)
+ * says it failed.
+ */
 function expressionRepaintFixture({
   failFirst = false,
+  failLookFirst = false,
   conflictFirst = false,
-  wait,
-}: { failFirst?: boolean; conflictFirst?: boolean; wait?: Promise<void> } = {}) {
+  land,
+}: { failFirst?: boolean; failLookFirst?: boolean; conflictFirst?: boolean; land?: Promise<void> } = {}) {
   const fixture = createSceneStub({ audio: false });
   const { view } = fixture.stub;
   const forge = { phase: "ready", steps: [{ id: `paint:${ILVAR}`, state: "done" }] };
@@ -407,8 +415,10 @@ function expressionRepaintFixture({
     noticing: false,
   };
   let attempts = 0;
+  let looks = 0;
   const answer = (call: Call): Answer | undefined => {
     if (call.path.endsWith("/art/expressions/prompt")) return { status: 200, json: { base: FACE_COLD, prompts } };
+    if (call.path.endsWith("/art/prompt")) return { status: 200, json: LOOK_PROMPT };
     if (call.path.endsWith("/art/expressions")) {
       attempts += 1;
       if (conflictFirst && attempts === 1)
@@ -416,11 +426,31 @@ function expressionRepaintFixture({
           status: 409,
           json: { error: "This character's expressions are already being painted.", code: "conflict" },
         };
-      return {
-        status: 200,
-        json: { paint: { state: failFirst && attempts === 1 ? "failed" : "ready", at: now() } },
-        wait,
-      };
+      const failed = failFirst && attempts === 1;
+      view.lis[0].facesPaint = { state: "pending", at: now() };
+      void (land ?? Promise.resolve()).then(() => {
+        if (failed) view.lis[0].facesPaint = { state: "failed", at: now(), error: "the image service refused it" };
+        else delete view.lis[0].facesPaint;
+      });
+      return { status: 200, json: { paint: { state: "pending", at: now() } } };
+    }
+    if (call.path.endsWith("/art/paint")) {
+      // His look: its step paints, then the new portrait is in (or it failed, and the old one stays).
+      looks += 1;
+      const failed = failLookFirst && looks === 1;
+      const step = view.forge.steps[0];
+      step.state = "running";
+      view.lis[0].art = { state: "pending", at: now() };
+      void (land ?? Promise.resolve()).then(() => {
+        if (failed) {
+          Object.assign(step, { state: "failed", error: "failed" });
+          view.lis[0].art = { state: "failed", at: now(), error: "the image service refused it" };
+          return;
+        }
+        Object.assign(step, { state: "done", error: undefined });
+        Object.assign(view.lis[0], { portrait: FACE_TENDER, art: { state: "ready", at: now(), url: FACE_TENDER } });
+      });
+      return { status: 200, json: { paint: { state: "pending", at: now() } } };
     }
     if (call.path.endsWith("/home")) return { status: 200, json: home };
     if (call.path.endsWith(`/lis/${ILVAR}/lines`))
@@ -447,46 +477,59 @@ async function openRepaintCast(page: Page, reviewPrompts = false) {
   return root;
 }
 
-test("Otome Hearth expression repaint labels five images, shares busy controls and preserves the current look", async ({
+test("Otome Hearth repaints paint in the background: Your cast can be left and the new pictures land later", async ({
   page,
 }, testInfo) => {
-  let release!: () => void;
-  const wait = new Promise<void>((resolve) => (release = resolve));
-  const fixture = expressionRepaintFixture({ wait });
+  let land!: () => void;
+  const fixture = expressionRepaintFixture({ land: new Promise<void>((resolve) => (land = resolve)) });
   const calls: Call[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
   await stubRoutes(page, fixture.answer, calls);
-  try {
-    const root = await openRepaintCast(page);
-    const button = root.getByRole("button", { name: "Repaint expressions for Ilvar Thorne", exact: true });
-    const look = root.getByRole("button", { name: "Repaint Ilvar Thorne’s look", exact: true });
-    const actions = root.locator(".of-forge-retry--paints");
-    await expect(button).toBeVisible();
-    await expect(look).toBeVisible();
-    await expect(actions.getByText("Paints 1 image", { exact: true })).toBeVisible();
-    await expect(actions.getByText("Paints 5 images", { exact: true })).toBeVisible();
-    const original = await root.locator(".of-cast-card").first().locator("img").getAttribute("src");
-    const done = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/art/expressions"));
-    await button.click();
-    await expect(button).toBeDisabled();
-    await expect(look).toBeDisabled();
-    await expect.poll(() => posts(calls, "/art/expressions").length).toBe(1);
-    expect(posts(calls, "/art/expressions")[0]!.body).toMatchObject({ li: ILVAR });
-    expect(posts(calls, "/art/paint")).toEqual([]);
-    expect(posts(calls, "/art/expressions/prompt")).toEqual([]);
-    await expect(root.locator(".of-cast-card").first().locator("img")).toHaveAttribute("src", original!);
-    await page.screenshot({ path: testInfo.outputPath("expression-repaint-busy-midnight.png") });
-    release();
-    await (await done).finished();
-    await expect(button).toBeEnabled();
-    await expect(root.locator(".of-cast-card").first().locator("img")).toHaveAttribute("src", original!);
-    expect(posts(calls, "/art/expressions")).toHaveLength(1);
-    expect(errors).toEqual([]);
-  } finally {
-    release();
-  }
+  const root = await openRepaintCast(page);
+  const button = root.getByRole("button", { name: "Repaint expressions for Ilvar Thorne", exact: true });
+  const look = root.getByRole("button", { name: "Repaint Ilvar Thorne’s look", exact: true });
+  const actions = root.locator(".of-forge-retry--paints");
+  const card = root.locator(".of-cast-card").first();
+  await expect(button).toBeVisible();
+  await expect(look).toBeVisible();
+  await expect(actions.getByText("Paints 1 image", { exact: true })).toBeVisible();
+  await expect(actions.getByText("Paints 5 images", { exact: true })).toBeVisible();
+  const original = await card.locator("img").getAttribute("src");
+  await button.click();
+  await expect.poll(() => posts(calls, "/art/expressions").length).toBe(1);
+  expect(posts(calls, "/art/expressions")[0]!.body).toMatchObject({ li: ILVAR });
+  expect(posts(calls, "/art/expressions/prompt")).toEqual([]);
+  // Answered as it starts: the faces paint on, the button says so and waits, and the current look stays.
+  await expect(button).toHaveText("Painting…");
+  await expect(button).toBeDisabled();
+  await expect(card.getByText("Painting in the background. You can leave this page meanwhile.")).toBeVisible();
+  await expect(card.locator("img")).toHaveAttribute("src", original!);
+  await page.screenshot({ path: testInfo.outputPath("expression-repaint-busy-midnight.png") });
+  // His look too: its step says it paints, and Repaint stays where it was, saying so and keeping focus.
+  await look.click();
+  await expect.poll(() => posts(calls, "/art/paint").length).toBe(1);
+  await expect(root.locator(".of-forge-step").first()).toContainText("Painting…");
+  await expect(look).toHaveText("Painting…");
+  await expect(look).toBeDisabled();
+  await expect(look).toBeFocused();
+  // Leave Your cast and come back: still painting, and nothing more was asked for.
+  await root.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(root.getByRole("heading", { name: "Your story is ready", exact: true })).toHaveCount(0);
+  await openCast(root);
+  await expect(root.locator(".of-forge-step").first()).toContainText("Painting…");
+  await expect(card.getByText("Painting in the background. You can leave this page meanwhile.")).toBeVisible();
+  land();
+  // The run view is read again while anything paints: the faces land, and the new look takes the old one's place.
+  await expect(look).toHaveText("Repaint");
+  await expect(button).toHaveText("Repaint expressions");
+  await expect(button).toBeEnabled();
+  await expect(card.locator("img")).toHaveAttribute("src", FACE_TENDER);
+  await expect(card.getByText("Painting in the background. You can leave this page meanwhile.")).toHaveCount(0);
+  expect(posts(calls, "/art/expressions")).toHaveLength(1);
+  expect(posts(calls, "/art/paint")).toHaveLength(1);
+  expect(errors).toEqual([]);
 });
 
 test("Otome Hearth expression repaint reviews five prompts before paying, cancels cleanly and retains edits after failure", async ({
@@ -520,21 +563,87 @@ test("Otome Hearth expression repaint reviews five prompts before paying, cancel
     if (index < REPAINT_FACES.length - 1) await dialog.getByRole("button", { name: "Review next expression" }).click();
   }
   await page.screenshot({ path: testInfo.outputPath("expression-repaint-last-review-pearl.png") });
+  // 0.47.1: the reviewed set starts and the dialog closes; the faces paint in the background.
   await dialog.getByRole("button", { name: "Repaint 5 expressions", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toHaveText(REPAINT_ERROR);
+  await expect(dialog).toHaveCount(0);
   const first = posts(calls, "/art/expressions")[0]!.body!;
   expect(first).toMatchObject({ li: ILVAR, base: FACE_COLD });
   expect(Object.keys(first.prompts).sort()).toEqual([...REPAINT_FACES].sort());
   expect(first.prompts.tender).toEqual({ prompt: edited, negativePrompt: "Keep the edited negative whole." });
   expect(first.prompts.angry).toEqual(fixture.prompts.angry);
-  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(fixture.prompts.angry.prompt);
+  // The set failed at the provider: Your cast says so beside Repaint expressions, which opens the review again with the
+  // player's edits.
+  await expect(root.getByText(REPAINT_ERROR)).toBeVisible();
+  await expect(repaint).toBeFocused();
   await page.screenshot({ path: testInfo.outputPath("expression-repaint-failure-pearl.png") });
+  await repaint.click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(edited);
+  await expect(dialog.getByLabel("Negative prompt", { exact: true })).toHaveValue("Keep the edited negative whole.");
+  for (const index of REPAINT_FACES.keys()) {
+    if (index < REPAINT_FACES.length - 1) await dialog.getByRole("button", { name: "Review next expression" }).click();
+  }
   await dialog.getByRole("button", { name: "Repaint 5 expressions", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(posts(calls, "/art/expressions")).toHaveLength(2);
   expect(posts(calls, "/art/expressions")[1]!.body).toEqual(first);
+  await expect(root.getByText(REPAINT_ERROR)).toHaveCount(0);
+  // Landed: the next review starts from the defaults again.
+  await repaint.click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(fixture.prompts.tender.prompt);
+  await dialog.getByRole("button", { name: "Cancel repaint", exact: true }).click();
   expect(posts(calls, "/art/paint")).toEqual([]);
   expect(posts(calls, "/api/audio/generate")).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("Otome Hearth a reviewed look that fails in the background opens its review again with the player's edits", async ({
+  page,
+}) => {
+  let land!: () => void;
+  const fixture = expressionRepaintFixture({
+    failLookFirst: true,
+    land: new Promise<void>((resolve) => (land = resolve)),
+  });
+  const calls: Call[] = [];
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await stubRoutes(page, fixture.answer, calls);
+  const root = await openRepaintCast(page, true);
+  const look = root.getByRole("button", { name: "Repaint Ilvar Thorne’s look", exact: true });
+  await look.click();
+  let dialog = page.getByRole("dialog");
+  const edited = { prompt: "Ilvar Thorne in copper etching, his grey scarf kept.", negativePrompt: "No hat." };
+  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(LOOK_PROMPT.prompt);
+  await dialog.getByLabel("Prompt", { exact: true }).fill(edited.prompt);
+  await dialog.getByLabel("Negative prompt", { exact: true }).fill(edited.negativePrompt);
+  await dialog.getByRole("button", { name: "Paint", exact: true }).click();
+  // It paints in the background: the dialog closes, and Repaint says so and keeps focus.
+  await expect(dialog).toHaveCount(0);
+  await expect(look).toHaveText("Painting…");
+  await expect(look).toBeFocused();
+  const first = posts(calls, "/art/paint")[0]!.body!;
+  expect(first).toMatchObject(edited);
+  land();
+  // It failed at the provider: its step says so, and Try again opens the review with the player's edits.
+  const step = root.locator(".of-forge-step").first();
+  await expect(step).toContainText("The new look didn’t finish, so the old one stays. Try again.");
+  await root.getByRole("button", { name: "Try Ilvar Thorne’s look again", exact: true }).click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(edited.prompt);
+  await expect(dialog.getByLabel("Negative prompt", { exact: true })).toHaveValue(edited.negativePrompt);
+  await dialog.getByRole("button", { name: "Paint", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => posts(calls, "/art/paint").length).toBe(2);
+  expect(posts(calls, "/art/paint")[1]!.body).toEqual(first);
+  // Landed: the next Repaint reviews the defaults again.
+  await expect(look).toHaveText("Repaint");
+  await look.click();
+  dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(LOOK_PROMPT.prompt);
+  await dialog.getByRole("button", { name: "Skip", exact: true }).click();
+  expect(posts(calls, "/art/prompt")).toHaveLength(2);
   expect(errors).toEqual([]);
 });
 
@@ -3736,7 +3845,7 @@ test("Otome Hearth cast repaint actions share one row with separate image costs"
   expect(posts(calls, "/art/expressions/prompt")).toEqual([]);
 });
 
-test("#2458: Otome Hearth's Story lists her friends with stars, and Add a friend takes someone she has met", async ({
+test("#2458: Otome Hearth's Story lists her friends with stars, and Add a friend takes someone she has met with a card", async ({
   page,
   isMobile,
 }, testInfo) => {
@@ -3753,23 +3862,58 @@ test("#2458: Otome Hearth's Story lists her friends with stars, and Add a friend
     level: 2,
     affectionProgress: { current: 50, required: 250 },
     arc: 1,
+    source: "card",
+    cardId: "card-kaveh-alt",
+  };
+  // #2475: his friend bible, for Your cast.
+  let friendBible: Json = {
+    age: 24,
+    role: "Architect",
+    howWeMet: "Neighbours.",
+    publicFace: "Sharp-tongued.",
+    personality: "Proud, secretly soft.",
+    wound: "A failed bridge.",
+    want: "To build something that lasts.",
+    need: "To let someone help.",
+    fear: "Being ordinary.",
+    flaws: ["stubborn"],
+    virtues: ["loyal"],
+    voice: { register: "Precise.", tics: ["Honestly."], samples: { warm: "W", teasing: "T", worried: "R" } },
+    likes: ["blueprints"],
+    dislikes: ["mess"],
+    growth: { "1": "RANK-ONE", "2": "RANK-TWO", "3": "RANK-THREE", "4": "RANK-FOUR", "5": "RANK-FIVE" },
+    onLis: { [ILVAR]: { stance: "ships", why: "ILVAR-STANCE-WHY" } },
+    onHer: "Worried she works too hard.",
+    arcana: "star",
+    look: { identityLine: "tall, ash hair", outfitLine: "linen coat", presentation: "man" },
   };
   const calls: Call[] = [];
   const answer = (call: Call): Answer | undefined => {
     const path = call.path.replace(/^\/api\/otome-forge/u, "");
     if (path === `/runs/${RUN}/friends/met`) {
-      return { status: 200, json: { met: [{ key: "kaveh", name: "Kaveh" }], block } };
+      return { status: 200, json: { met: [{ key: "kaveh", name: "Kaveh", cardId: "card-kaveh" }], block } };
     }
     if (path === `/runs/${RUN}/friends` && call.method === "POST") {
       view.friends = [kaveh];
       block = "arc";
       return { status: 200, json: { friend: { id: kaveh.id, name: kaveh.name } } };
     }
+    if (path === `/runs/${RUN}/friends/${kaveh.id}/bible`) {
+      if (call.method === "POST") friendBible = (call.body as Json).bible as Json;
+      return { status: 200, json: { bible: friendBible } };
+    }
     const reply = fixture.answer(call);
     if (path === `/runs/${RUN}/story` && reply?.json) return { ...reply, json: { ...reply.json, friendBlock: block } };
     return reply;
   };
   await stubRoutes(page, answer, calls);
+  const cards = [
+    { id: "card-kaveh", name: "Kaveh", avatarPath: null },
+    { id: "card-kaveh-alt", name: "Kaveh the Architect", avatarPath: null },
+    { id: "card-kaveh-au", name: "Kaveh", comment: "Modern AU", avatarPath: null },
+    { id: "card-ilvar", name: "Ilvar card", avatarPath: null },
+  ];
+  await page.route("**/api/characters/catalog?*", (route) => route.fulfill({ json: { items: cards, hasMore: false } }));
   const root = await openStory(page);
   const section = root.getByRole("region", { name: "Friends", exact: true });
   await expect(section.getByText("No friends yet.", { exact: true })).toBeVisible();
@@ -3778,7 +3922,19 @@ test("#2458: Otome Hearth's Story lists her friends with stars, and Add a friend
   await expect(dialog.getByRole("radio", { name: "Someone you’ve met", exact: true })).toBeChecked();
   const add = dialog.getByRole("button", { name: "Add them", exact: true });
   await expect(add).toBeDisabled();
-  await dialog.getByRole("button", { name: "Kaveh", exact: true }).click();
+  await dialog
+    .getByRole("list", { name: "Someone you’ve met", exact: true })
+    .getByRole("button", { name: "Kaveh", exact: true })
+    .click();
+  // #2475: his card comes picked (the one his name matches); another of hers may take its place, or none.
+  const cardList = dialog.getByRole("list", { name: "Their character card", exact: true });
+  await expect(cardList.getByRole("button", { name: "Kaveh", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(cardList.getByRole("button", { name: "No card", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(cardList.getByRole("button", { name: "Ilvar card", exact: true })).toHaveCount(0);
+  // Two of her cards named Kaveh: the second one's title tells them apart.
+  await expect(cardList.getByText("Modern AU", { exact: true })).toBeVisible();
+  await cardList.getByRole("button", { name: "Kaveh the Architect", exact: true }).click();
+  await expect(cardList.getByRole("button", { name: "Kaveh", exact: true })).toHaveAttribute("aria-pressed", "false");
   await dialog.getByText("he/him", { exact: true }).click();
   await expect(dialog.getByRole("radio", { name: "he/him", exact: true })).toBeChecked();
   await page.screenshot({ path: testInfo.outputPath("friends-add.png") });
@@ -3789,6 +3945,7 @@ test("#2458: Otome Hearth's Story lists her friends with stars, and Add a friend
       source: "met",
       key: "kaveh",
       pronouns: { subject: "he", object: "him", possessive: "his" },
+      cardId: "card-kaveh-alt",
     }),
   ]);
   const row = section.getByRole("listitem").filter({ hasText: "Kaveh" });
@@ -3802,6 +3959,59 @@ test("#2458: Otome Hearth's Story lists her friends with stars, and Add a friend
   ).toBeVisible();
   await section.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("friends-list.png") });
+
+  // #2475: Your cast lists him under the love interests, marked as a friend, with his card and his bible.
+  await openCast(root);
+  await expect(root.getByRole("heading", { name: "Friends", exact: true })).toBeVisible();
+  const friends = root.getByRole("list", { name: "Friends", exact: true });
+  const card = friends.getByRole("listitem").filter({ hasText: "Kaveh" });
+  await expect(card.getByText("Friend · he/him", { exact: true })).toBeVisible();
+  await expect(card.getByRole("form", { name: "Image appearance for Kaveh", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: /intimacy preferences$/u })).toHaveCount(0);
+  await card.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("friends-cast.png") });
+  await card.getByRole("button", { name: "Open Kaveh’s bible (spoilers)", exact: true }).click();
+  await expect(root.getByRole("heading", { name: "Kaveh’s bible", exact: true })).toBeVisible();
+  const link = root.getByRole("form", { name: "Character card", exact: true });
+  const select = link.getByRole("combobox", { name: "Character card", exact: true });
+  await expect(select).toHaveValue("card-kaveh-alt");
+  await expect(select.getByRole("option", { name: "Ilvar card", exact: true })).toBeDisabled();
+  expect(calls.some((call) => call.path.endsWith(`/friends/${kaveh.id}/bible`))).toBe(false);
+  // A friend's bible holds no secrets, and the gate says what it does hold.
+  await expect(
+    root.getByText(
+      "Their bible holds their wound, what they want and where your friendship is heading. Reading it spoils the surprises.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await root.getByRole("button", { name: "Show spoilers", exact: true }).click();
+  await expect(root.getByText("RANK-TWO", { exact: true })).toBeVisible();
+  await expect(root.getByText("Friendship 2 of 5", { exact: true })).toBeVisible();
+  await expect(root.getByText("ILVAR-STANCE-WHY", { exact: true })).toBeVisible();
+  await expect(root.getByText("Secrets", { exact: true })).toHaveCount(0);
+  await expect(root.getByText("Arc", { exact: true })).toHaveCount(0);
+  await root.getByRole("button", { name: "Edit", exact: true }).click();
+  // The server's rule, a whole number 18 or older, in a friend's own words; nothing is sent.
+  const age = root.getByRole("spinbutton", { name: "Age", exact: true });
+  await age.fill("18.5");
+  // Filling it scrolls the page, which leaves the pointer from Edit on Save's bottom edge, where its 1px hover lift
+  // never settles; the pointer moves off first.
+  await page.mouse.move(0, 0);
+  await root.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    root.getByText("Friends are always adults: the age must be a whole number, 18 or older.", { exact: true }),
+  ).toBeVisible();
+  expect(posts(calls, `/friends/${kaveh.id}/bible`)).toEqual([]);
+  await age.fill("24");
+  await root
+    .getByRole("textbox", { name: "How they see your love life", exact: true })
+    .fill("EDITED: cheering her on.");
+  await root.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(root.getByText("Saved. The story follows your edits from now on.", { exact: true })).toBeVisible();
+  expect(posts(calls, `/friends/${kaveh.id}/bible`).map((call) => (call.body as Json).bible)).toEqual([
+    expect.objectContaining({ onHer: "EDITED: cheering her on.", growth: friendBible.growth }),
+  ]);
+  await page.screenshot({ path: testInfo.outputPath("friends-bible.png") });
 });
 
 test("#2458, #2459: a friend's rank story and Wingman, a hangout planned from the Album, and End the Story", async ({
@@ -3820,6 +4030,7 @@ test("#2458, #2459: a friend's rank story and Wingman, a hangout planned from th
     level: 5,
     affectionProgress: { current: 350, required: 350 },
     arc: 1,
+    // #2477: what a server before 0.47.0 sent; the row no longer shows it.
     about: "Architect. Your neighbour.",
   };
   view.friends = [kaveh];
@@ -3827,14 +4038,29 @@ test("#2458, #2459: a friend's rank story and Wingman, a hangout planned from th
   const answer = (call: Call): Answer | undefined => {
     const path = call.path.replace(/^\/api\/otome-forge/u, "");
     if (path === `/runs/${RUN}/hangouts` && call.method === "GET") {
-      return { status: 200, json: { hangouts: [], free: [kaveh.id] } };
+      const hangout = {
+        key: "story-hangout-1",
+        kind: "story",
+        title: "The lantern market",
+        state: "done",
+        memento: false,
+        friendStory: { kind: "hangout", friends: [kaveh.id] },
+      };
+      return { status: 200, json: { hangouts: [hangout], free: [kaveh.id] } };
     }
     if (path === `/runs/${RUN}/album`) {
       return { status: 200, json: { cgs: [], memories: [], timeline: [], favorites: [], soundtrack: [], tells: {} } };
     }
     if (path === `/runs/${RUN}/hangouts` && call.method === "POST") {
-      return { status: 409, json: { error: "Stop here.", code: "conflict" } };
+      // #2502: the first plan is still being written when Close stops it; the next is refused.
+      const first = posts(calls, "/hangouts").length === 1;
+      return {
+        status: 409,
+        json: { error: "Stop here.", code: "conflict" },
+        ...(first ? { wait: new Promise<void>(() => undefined) } : {}),
+      };
     }
+    if (path === `/runs/${RUN}/cancel`) return { status: 200, json: { ok: true } };
     if (path === `/runs/${RUN}/friends/${kaveh.id}/wingman`) {
       return { status: 200, json: { li: lis[0]!.id, helper: kaveh.id } };
     }
@@ -3869,7 +4095,9 @@ test("#2458, #2459: a friend's rank story and Wingman, a hangout planned from th
   await stubRoutes(page, answer, calls);
   const root = await openStory(page);
   const friends = root.getByRole("region", { name: "Friends", exact: true });
-  await expect(friends.getByText("Architect. Your neighbour.", { exact: true })).toBeVisible();
+  // #2477: the row is his name, stars and progress, with no line about him.
+  await expect(friends.getByRole("meter", { name: "Friendship with Kaveh", exact: true })).toBeVisible();
+  await expect(friends.getByText("Architect. Your neighbour.")).toHaveCount(0);
   await friends.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("friends-actions.png") });
   await friends.getByRole("button", { name: "Kaveh's finale", exact: true }).click();
@@ -3890,17 +4118,58 @@ test("#2458, #2459: a friend's rank story and Wingman, a hangout planned from th
   // A hangout: Kaveh, somewhere he chooses, in what she wears now.
   await root.getByRole("navigation", { name: "Game menu" }).getByRole("button", { name: "Album", exact: true }).click();
   await root.getByRole("tab", { name: "Hangouts", exact: true }).click();
-  await root.getByRole("button", { name: "Plan a hangout", exact: true }).click();
+  // #2477: Plan a hangout stands apart from the hangouts under it, as wide as its label, on the desktop and the phone.
+  const planButton = root.getByRole("button", { name: "Plan a hangout", exact: true });
+  const hangout = root.getByRole("listitem").filter({ hasText: "The lantern market" });
+  await expect(hangout).toBeVisible();
+  const hangoutList = hangout.locator("xpath=..");
+  const [planBox, listBox] = [(await planButton.boundingBox())!, (await hangoutList.boundingBox())!];
+  expect(listBox.y - (planBox.y + planBox.height), "a gap between the button and the hangouts").toBeGreaterThanOrEqual(
+    8,
+  );
+  expect(planBox.width).toBeLessThan(listBox.width);
+  // #2502: each hangout is a card as Album → Dates' are: rounded, with room around his avatar.
+  const corner = await hangout.evaluate((card) => Number.parseFloat(getComputedStyle(card).borderTopLeftRadius));
+  expect(corner, "rounded corners").toBeGreaterThanOrEqual(12);
+  const [cardBox, avatarBox] = [(await hangout.boundingBox())!, (await hangout.locator(".of-avatar").boundingBox())!];
+  expect(avatarBox.x - cardBox.x, "the avatar clear of the card's edge").toBeGreaterThanOrEqual(8);
+  expect(avatarBox.y - cardBox.y, "and of its top").toBeGreaterThanOrEqual(8);
+  await page.screenshot({ path: testInfo.outputPath("hangouts.png") });
+  await planButton.click();
   const plan = page.getByRole("dialog", { name: "Plan a hangout" });
   const go = plan.getByRole("button", { name: "Hang out", exact: true });
   await expect(go).toBeDisabled();
   await plan.getByRole("button", { name: "Kaveh", exact: true }).click();
   await plan.getByText("Let Kaveh choose", { exact: true }).click();
+  // #2502: what she wants to talk about goes with the plan, trimmed; Close stops a plan being written.
+  await plan
+    .getByRole("textbox", { name: "What do you want to talk about? (optional)", exact: true })
+    .fill("  Whether he misses home.  ");
   await go.click();
+  await expect(plan.getByText("Planning your hangout…", { exact: true })).toBeVisible();
   await expect
     .poll(() => posts(calls, "/hangouts").map((call) => call.body))
-    .toEqual([expect.objectContaining({ friends: [kaveh.id], place: "partner-choice", herLook: "base" })]);
+    .toEqual([
+      expect.objectContaining({
+        friends: [kaveh.id],
+        place: "partner-choice",
+        herLook: "base",
+        topic: "Whether he misses home.",
+      }),
+    ]);
+  const cancels = posts(calls, `/runs/${RUN}/cancel`).length;
+  await plan.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.poll(() => posts(calls, `/runs/${RUN}/cancel`).length).toBe(cancels + 1);
+  await expect(plan).toBeHidden();
+  // Planned again with nothing to talk about: no topic is sent, and a refusal says why.
+  await planButton.click();
+  await plan.getByRole("button", { name: "Kaveh", exact: true }).click();
+  await plan.getByText("Let Kaveh choose", { exact: true }).click();
+  await go.click();
   await expect(plan.getByRole("alert")).toBeVisible();
+  const sent = posts(calls, "/hangouts").map((call) => call.body as Json);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).not.toHaveProperty("topic");
 });
 
 test("#2459: an ended story keeps Story, Wardrobe and the Album, and its Messages can only be read", async ({

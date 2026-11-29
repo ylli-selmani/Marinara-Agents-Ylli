@@ -5,8 +5,9 @@
 //                                      level reaches it, while no grievance of theirs stands. Level 5's is their
 //                                      finale; it also picks out a look for her (its `look`), her reward.
 // POST /runs/:run/friends/:id/mend   → their make-up story while their grievance stands and has had its space.
-// POST /runs/:run/hangouts {friends, place, herLook} → a hangout with any of her friends whose grievance does not
-//                                      stand: her look worn first, then three scenes planned.
+// POST /runs/:run/hangouts {friends, place, herLook, topic?} → a hangout with any of her friends whose grievance does
+//                                      not stand: her look worn first, then three scenes planned (#2502: around
+//                                      what she wants to talk about, when the player says).
 // Each is a `story-` chapter (SH/friends.ts keys) with `friendStory`, planned by friendPlanMessages through the run's
 // foreground queue (readOrGenerate): two taps plan once, and a chapter already planned is returned as it is. Its
 // nodes hold no love interest (cast []): the friends come through the story context (S/prompts.ts friendsBlock) and
@@ -36,6 +37,8 @@ import { normalizeChapter } from "../schemas/story.js";
 import { mendOpen } from "../state/friends.js";
 import { clean, planTags, type ChapterDeps } from "./chapters.js";
 import { recallText } from "./canon.js";
+import { dressed } from "./scene-looks.js";
+import { BASE_LOOK } from "../../../../../client/src/features/otome-forge/shared/wardrobe.js";
 import { friendCards } from "./friends.js";
 
 /** How many scenes each kind of friend story has. */
@@ -143,7 +146,8 @@ export async function planFriendChapter(
       label: `friend-plan/${key}`,
       messages: friendPlanMessages({
         world: run.world,
-        player: run.player,
+        // #2509: in the look picked for a hangout, else her everyday one (the story never reads her Home look).
+        player: dressed(run.player, story.friendStory?.herLook ?? BASE_LOOK),
         units: run.units,
         for: planFor,
         memory: memory.text,
@@ -289,7 +293,7 @@ export function hangoutCompany(run: RunDocuments, friends: readonly LiId[]) {
 export async function startHangout(
   deps: ChapterDeps,
   runId: string,
-  { friends, place }: { friends: LiId[]; place: string },
+  { friends, place, topic, herLook }: { friends: LiId[]; place: string; topic?: string; herLook?: string },
   options: { debugMode: boolean; signal?: AbortSignal },
 ): Promise<Chapter> {
   const run = await readRun(deps.store, runId);
@@ -302,10 +306,19 @@ export async function startHangout(
     run,
     {
       key: hangoutKey(saved.length + 1),
-      planFor: { kind: "hangout", friends: coming, place },
+      planFor: { kind: "hangout", friends: coming, place, ...(topic ? { topic } : {}) },
       nodes: FRIEND_STORY_NODES.hangout,
       cast: [],
-      story: { friendStory: { kind: "hangout", friends: company, ...(place ? { place } : {}) } },
+      // #2509: the look picked for her (S/story/scene-looks.ts dresses her in it for the hangout).
+      story: {
+        friendStory: {
+          kind: "hangout",
+          friends: company,
+          ...(place ? { place } : {}),
+          // Her everyday look too: a hangout picked in it starts her in it, never in what the last chapter left.
+          ...(herLook ? { herLook } : {}),
+        },
+      },
     },
     options,
   );

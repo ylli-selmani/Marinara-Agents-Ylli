@@ -261,18 +261,18 @@ test("chapter and scene prompts keep emotional payoffs occasional and permit cha
 });
 
 const EXPECTED_ANGST: Record<string, string> = {
-  bannerDates: "daa12ef467c5d8e5",
-  bannerHis: "6c34f696884762e4",
-  bannerMemories: "c41c5b7a8c4a075f",
-  bannerMine: "c32edc5d7d61a2f9",
-  beat: "1c81753065aaa3e0",
-  beatWithCg: "ab32857477439231",
-  chapterPlan: "fe5ac3d3b2a934fa",
-  closer: "8383239f7cd600fd",
+  bannerDates: "ef753478d4b681e2",
+  bannerHis: "d410771892dbce5e",
+  bannerMemories: "21a04dc48c659125",
+  bannerMine: "722cddbd4a388715",
+  beat: "0aeec02dbd56701a",
+  beatWithCg: "2eedb9fe90cc99c4",
+  chapterPlan: "54bf49495759d245",
+  closer: "50ae8a02c3f410e6",
   // 0.38.3 (#2425): P12's composure line gives each stance its situation, and its disclosure field loses its example.
-  confrontation: "8ede56ecb34643b5",
-  repairPlan: "4d790858200b8efa",
-  routePlan: "918b9939f0410fe0",
+  confrontation: "9c8ed96eecc9ab1d",
+  repairPlan: "85832bcf7f07d4df",
+  routePlan: "d6368b03567c855b",
 };
 // 0.18.1: the canon writing rule names an existing world's characters, so both sets of digests moved.
 // 0.20.2: P10 and P11 open with the story context their chapter's scenes cache, so both sets' routePlan and
@@ -294,19 +294,29 @@ const EXPECTED_ANGST: Record<string, string> = {
 // banned in narration only, so every prompt with them moved.
 // 2026-11-24: the chapter plan says people want their own things and clash with the protagonist, each other and
 // among the love interests, so both chapterPlan digests moved.
+// 2026-11-27 (#2503): the chapter plan's shape and fields offer `ask`, its questions for the player about the
+// protagonist, so both chapterPlan digests moved; the scenes are untouched while no question is answered.
+// 2026-11-27 (#2513): whole sentences are narration's alone, speech is said on the spot, two stiff patterns are banned
+// everywhere and flourishes of speech join the tells, so both sets moved.
+// 2026-11-28 (#2521): the writing rules' voice line is the maintainer's paragraph on distinct, natural voices, and the
+// spoken-line rule loses the clause it covers, so both sets moved.
+// 2026-11-29 (0.49.4): the voice line is back to how people's lives make them speak, with a sentence on clever people,
+// and the spoken-line rule gets its clause back, so the same prompts moved again.
+// 0.50.0: the scene writers write no cg brief (a key image's prompt is written from the scene): the cg line and shape
+// lose it and the language line asks for "tags in English" only, so both sets' beat, confrontation and closer moved.
 const EXPECTED_GENTLE: Record<string, string> = {
-  bannerDates: "128950b2f59505b7",
-  bannerHis: "a35ada9ecdc9ffa4",
-  bannerMemories: "cd98913c2ae53bb3",
-  bannerMine: "830c704474d2f33c",
-  beat: "9f082088d7945899",
-  beatWithCg: "66afe4a0f773c081",
-  chapterPlan: "fee16182501052b6",
-  closer: "686cd9770e2622dc",
+  bannerDates: "a4b8cc83087edfbd",
+  bannerHis: "1d78a7cfc7697029",
+  bannerMemories: "55d75409915d1da1",
+  bannerMine: "d409ce5a2cdce0bc",
+  beat: "7edbff17f5d7c706",
+  beatWithCg: "8d87e9869b0c8ef8",
+  chapterPlan: "bc5afae8c2c5e507",
+  closer: "1dcb200f1562371e",
   // 0.38.3 (#2425): P12's composure line gives each stance its situation, and its disclosure field loses its example.
-  confrontation: "c239217fa13d0169",
-  repairPlan: "7fd70b2802e3e4db",
-  routePlan: "feab7039fbf60941",
+  confrontation: "39b8151345c05c59",
+  repairPlan: "eac480ff24ac9e3d",
+  routePlan: "e5ee1eb441532547",
 };
 
 test("the SFW defaults pin scene pacing and earned character change in story and banner prompts", () => {

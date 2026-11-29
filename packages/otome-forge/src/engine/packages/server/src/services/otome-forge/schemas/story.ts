@@ -34,12 +34,15 @@ import {
   FIRST_STAGE,
   HIS_SIDE_MOMENTS,
   LAST_STAGE,
+  QUESTION_ANSWER_MAX,
+  QUESTION_MAX,
+  QUESTIONS_MAX,
   RIDDLE_ANSWER_MAX,
   RIDDLE_CHOICE,
   RIDDLE_QUESTION_MAX,
   STANCES,
 } from "../../../../../client/src/features/otome-forge/shared/arcs.js";
-import { LIMIT_IDS } from "../../../../../client/src/features/otome-forge/shared/content.js";
+import { IMAGE_RATINGS, LIMIT_IDS } from "../../../../../client/src/features/otome-forge/shared/content.js";
 import {
   PRESTIGE_KINDS,
   TENSION_MAX,
@@ -60,6 +63,7 @@ import {
 } from "../../../../../client/src/features/otome-forge/shared/haptics.js";
 import { GIFT_IDS } from "../../../../../client/src/features/otome-forge/shared/shop.js";
 import { THOUGHTS_MAX } from "../../../../../client/src/features/otome-forge/shared/home.js";
+import { SCENE_OFFERED_MAX } from "../../../../../client/src/features/otome-forge/shared/wardrobe.js";
 import { isChapterKey, isLiId } from "../ids.js";
 import { RECALL_MAX } from "../memory/recall-index.js";
 import { PaintSchema, isRecord, readFields, validItems } from "./common.js";
@@ -172,6 +176,13 @@ const LedgerSchema: ZodType<ChapterLedger> = z.object({
 });
 
 const emptyLedger = (): ChapterLedger => ({ relationship: [], conflict: [], offscreen: [] });
+
+const QuestionSchema: ZodType<NonNullable<Chapter["questions"]>[number]> = z.object({
+  node: z.number().int().min(0),
+  question: short(QUESTION_MAX).min(1),
+  answer: short(QUESTION_ANSWER_MAX).min(1).optional(),
+  answeredAt: z.string().optional(),
+});
 
 const SelectionSchema = z.object({ kind: z.enum(["dialogue", "action"]), text: short(400) });
 const StanceOptionSchema: ZodType<ConfrontationOption> = z.object({
@@ -309,6 +320,11 @@ export function normalizeChapter(data: unknown): Chapter | null {
       prestige: z.object({ kind: z.enum(PRESTIGE_KINDS), premise: short(600) }).optional(),
       bond: z.object({ rank: z.number().int().min(11).max(20), reveal: short(600) }).optional(),
       thoughts: z.string().min(1).max(THOUGHTS_MAX).optional(),
+      // #2503: its plan's questions about the protagonist, and the player's answers once given.
+      questions: (value) => {
+        const questions = validItems(QuestionSchema, value, QUESTIONS_MAX);
+        return questions.length ? questions : undefined;
+      },
       gift: z.enum(GIFT_IDS).optional(),
       hisSide: HisSideNoteSchema.optional(),
       friendStory: z
@@ -318,6 +334,7 @@ export function normalizeChapter(data: unknown): Chapter | null {
           level: z.number().int().min(2).max(FRIEND_MAX_LEVEL).optional(),
           place: short(200).optional(),
           look: z.object({ name: short(80), outfitLine: short(600) }).optional(),
+          herLook: z.string().min(1).max(80).optional(),
           memento: z.object({ brief: short(1200), art: PaintSchema.optional() }).optional(),
         })
         .optional(),
@@ -342,6 +359,13 @@ export function normalizeChapter(data: unknown): Chapter | null {
         .optional(),
       // 0.20.4: its small memories' ids, [] when it has none (S/story/beats.ts).
       memories: z.array(z.string().min(1).max(300)).max(200).optional(),
+      // #2509: the looks its scenes may dress each person in, and what they start in (S/story/scene-looks.ts).
+      wardrobe: z
+        .object({
+          offered: z.record(z.string().max(80), z.array(z.string().min(1).max(80)).min(1).max(SCENE_OFFERED_MAX)),
+          start: z.record(z.string().max(80), z.string().min(1).max(80)),
+        })
+        .optional(),
     },
     () => ({
       key: data.key as string,
@@ -357,7 +381,7 @@ export function normalizeChapter(data: unknown): Chapter | null {
     }),
     data,
   );
-  const chapter = withoutEmpty(read, "date");
+  const chapter = withoutEmpty(withoutEmpty(read, "date"), "questions");
   return chapter.nodes.length ? chapter : null;
 }
 
@@ -401,10 +425,28 @@ export function normalizeBeat(data: unknown): Beat | null {
       cg: z
         .object({
           at: z.number().int().min(0),
-          brief: short(1200),
+          brief: short(1200).optional(),
           cast: z.array(short(120)),
           explicit: z.literal(true).optional(),
           art: PaintSchema.optional(),
+          prompt: z
+            .object({
+              text: short(4000),
+              captions: z
+                .array(
+                  z.object({
+                    name: short(120),
+                    prompt: short(1200),
+                    negativePrompt: short(600).optional(),
+                    position: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).optional(),
+                  }),
+                )
+                .max(6)
+                .optional(),
+              rating: z.enum(IMAGE_RATINGS).optional(),
+              basis: short(64).optional(),
+            })
+            .optional(),
         })
         .optional(),
       readThrough: z.number().int().min(0),
@@ -419,6 +461,8 @@ export function normalizeBeat(data: unknown): Beat | null {
         const entries = validItems(UndoSchema, value, UNDO_MAX);
         return entries.length ? entries : undefined;
       },
+
+      wear: z.record(z.string().max(80), z.string().min(1).max(80)).optional(),
     },
     () => ({
       key: data.key as string,
@@ -445,7 +489,8 @@ export function normalizeBeat(data: unknown): Beat | null {
  * The plan as the client sees it: no guides, casts, reveals, ledger, the grievance a repair is for, a date's plan
  * (GET .../dates shows a date), an extra story's premise (#2025), the Your thoughts… its plan read (#2127; Home shows
  * the player only the ones still waiting), a birthday scene's gift (#2153), the moment his side retells (#2155), the
- * earlier chapters it recalls (0.19.0) or its small memories (0.20.4).
+ * earlier chapters it recalls (0.19.0) or its small memories (0.20.4). A main chapter's questions about the protagonist
+ * (#2503) go with it, so the reader can ask them.
  */
 export function toChapterView(chapter: Chapter): ChapterView {
   const {
@@ -463,6 +508,7 @@ export function toChapterView(chapter: Chapter): ChapterView {
     memories: _memories,
     friends: _friends,
     context: _context,
+    wardrobe: _wardrobe,
     music,
     friendStory,
     ...rest
@@ -495,6 +541,7 @@ export function toBeatView(beat: Beat): BeatView {
     confrontation: _confrontation,
     scores: _scores,
     undo: _undo,
+    wear: _wear,
     riddle,
     ...rest
   } = beat;

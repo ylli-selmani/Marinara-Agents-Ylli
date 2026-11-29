@@ -2,9 +2,12 @@
 // friend (POST /runs/:run/friends, S/story/friends.ts), what a main chapter and their own stories pay them
 // (S/state/rewards.ts), their grievances (S/state/friends.ts), rank stories, hangouts and the Wingman
 // (S/story/friend-stories.ts, S/story/friend-rewards.ts), their block in the story prompts (S/prompts.ts), the ending
-// (S/story/ending.ts) and an ended story's lock (S/routes/ended.ts).
+// (S/story/ending.ts) and an ended story's lock (S/routes/ended.ts). #2475: a met friend's card, a friend in Your cast
+// (their bible, card link and appearance), no newcomer on a cast member's card, and their portrait cut out on opening
+// the story. #2502: what she wants to talk about on a hangout reaches its plan, and a plan stopped keeps nothing.
 // Run: npx tsx --tsconfig tests/tsconfig.regressions.json --test tests/otome-forge-friends.regression.ts
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import type { RunState } from "../packages/otome-forge/src/engine/packages/client/src/features/otome-forge/shared/api-types.ts";
 import {
@@ -15,14 +18,30 @@ import {
   friendLevelOf,
   friendProgressOf,
   friendRankOf,
-  type FriendBible,
 } from "../packages/otome-forge/src/engine/packages/client/src/features/otome-forge/shared/friends.ts";
 import {
+  chapterId,
   runDocTarget,
   sideCastId,
   stateId as stateIdOf,
+  unitId,
 } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/ids.ts";
+import { normalizeChapter } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/schemas/story.ts";
+import type {
+  OtomeRequest,
+  RouteDeps,
+} from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/http.ts";
+import { cutoutsSettled } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/art/cutout.ts";
+import { paintClaimed } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/art/paint.ts";
+import { registerRunRoutes } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/routes/runs.ts";
+import { normalizeUnit } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/schemas/unit.ts";
 import {
+  chatTarget,
+  normalizeThread,
+  readThread,
+} from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/phone/chat.ts";
+import {
+  friendPlanMessages,
   friendsBlock,
   storyContext,
 } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/prompts.ts";
@@ -51,32 +70,20 @@ import { endingView } from "../packages/otome-forge/src/engine/packages/server/s
 import { askWingman } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/story/friend-rewards.ts";
 import { waitingRank } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/story/friend-stories.ts";
 import { friendCards } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/story/friends.ts";
-import { CAST, HE, KAI, MIR, json, planReply, storyWorld } from "./fixtures/otome-forge-story.ts";
-
-function friendBible(changes: Partial<FriendBible> = {}): FriendBible {
-  return {
-    age: 24,
-    role: "Architect of the harbour's new bridge",
-    howWeMet: "They share a wall in the lantern-keepers' row.",
-    publicFace: "Sharp-tongued and always right.",
-    personality: "Proud, fussy, secretly soft.",
-    wound: "A failed bridge.",
-    want: "To build something that lasts.",
-    need: "To let someone help.",
-    fear: "Being ordinary.",
-    flaws: ["stubborn"],
-    virtues: ["loyal"],
-    voice: { register: "Precise and dry.", tics: ["Honestly."], samples: { warm: "W", teasing: "T", worried: "R" } },
-    likes: ["blueprints"],
-    dislikes: ["mess"],
-    growth: { "1": "RANK-ONE", "2": "RANK-TWO", "3": "RANK-THREE", "4": "RANK-FOUR", "5": "RANK-FIVE" },
-    onLis: { [KAI]: { stance: "ships", why: "KAI-STANCE-WHY" }, "li-ghost-0000": { stance: "against", why: "gone" } },
-    onHer: "Worried she works too hard.",
-    arcana: "star",
-    look: { identityLine: "tall, ash hair", outfitLine: "linen coat", presentation: "man" },
-    ...changes,
-  };
-}
+import { introduceLoveInterest } from "../packages/otome-forge/src/engine/packages/server/src/services/otome-forge/story/introduce.ts";
+import {
+  CAST,
+  HE,
+  KAI,
+  KAVEH,
+  MIR,
+  friendBible,
+  json,
+  planReply,
+  seedFriend,
+  storyWorld,
+} from "./fixtures/otome-forge-story.ts";
+import { artWorld, routesOf } from "./fixtures/otome-forge-art.ts";
 
 test("a friend's levels follow the love interests' first four steps, five stars at 1,100", () => {
   assert.deepEqual(
@@ -198,7 +205,6 @@ test("the story prompts carry her friends in main, route and repair chapters onl
 
 // ── Grievances, their stories' pay, and the ending ──
 
-const KAVEH = "li-kaveh-ab12";
 const friendsState = (friend: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
   normalizeState({
     lis: { [KAI]: {}, [MIR]: {} },
@@ -452,4 +458,315 @@ test("the finale read to its end settles every grievance, both ways, and none op
   assert.equal(hisHurt.state.lis[KAI]!.rupture, null, "nor his");
   assert.equal(hisHurt.state.lis[KAI]!.grievances.length, read.lis[KAI]!.grievances.length, "nor any grievance");
   assert.equal(hisHurt.state.lis[KAI]!.points, read.lis[KAI]!.points - 15, "though it still hurts");
+});
+
+// ── #2475: a met friend's card, Your cast, and their cut-outs ──
+
+/** The Engine cards these tests offer, by id: a card's `name` is what readCard reads. */
+const cardsOf = (names: Record<string, string>) =>
+  Object.entries(names).map(([id, name]) => ({ id, data: JSON.stringify({ name }), comment: "" }));
+
+/** The run routes (Your cast's card link and appearance, GET /runs/:run), with `li` as the route's :li. */
+function runRoutes(deps: RouteDeps, runKey: string, li = "") {
+  return routesOf(
+    (router, shared) => {
+      const selected = (request: OtomeRequest) => ({
+        ...request,
+        params: { ...(request.params as Record<string, string>), li },
+      });
+      registerRunRoutes(
+        {
+          get: (path, handler) => router.get(path, (request, reply) => handler(selected(request), reply)),
+          post: (path, handler) => router.post(path, (request, reply) => handler(selected(request), reply)),
+        },
+        shared,
+      );
+    },
+    deps,
+    runKey,
+  );
+}
+
+test("#2475: a friend she has met takes the card the player picks, never one in the cast, and is painted from it", async () => {
+  const t = await artWorld({ runKey: "r-friendcard-aaaaaa", replies: [json(friendBible())] });
+  const cards = cardsOf({ "card-kaveh": "Kaveh", "card-kaveh-alt": "Kaveh the Architect", "card-kai": "Kai" });
+  t.runtime.resources.listCharacters = async (ids) => cards.filter((card) => !ids || ids.includes(card.id));
+  await t.store.updateDoc(runDocTarget("unit", unitId(t.runId, KAI)), normalizeUnit, (unit) => ({
+    ...unit,
+    cardId: "card-kai",
+  }));
+  await t.store.mutateDoc(runDocTarget("sides", sideCastId(t.runId)), normalizeSideCast, (sides) => ({
+    ...sides,
+    people: {
+      kaveh: {
+        key: "kaveh",
+        name: "Kaveh",
+        cardId: "card-kaveh",
+        chapters: ["main-1"],
+        at: "2026-11-24T10:00:00.000Z",
+      },
+    },
+  }));
+  const met = await t.call("GET", "/runs/:run/friends/met");
+  assert.deepEqual(met.body.met, [{ key: "kaveh", name: "Kaveh", cardId: "card-kaveh" }], "the card his name matches");
+
+  const taken = await t.call("POST", "/runs/:run/friends", {
+    source: "met",
+    key: "kaveh",
+    pronouns: HE,
+    cardId: "card-kai",
+  });
+  assert.equal(taken.status, 400, "a love interest's card is not a friend's");
+  assert.equal(t.calls.length, 0, "and a refusal pays for nothing");
+
+  const added = await t.call("POST", "/runs/:run/friends", {
+    source: "met",
+    key: "kaveh",
+    pronouns: HE,
+    cardId: "card-kaveh-alt",
+  });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  const id = added.body.friend.id as string;
+  assert.equal(added.body.friend.name, "Kaveh", "someone she has met keeps the name she knows");
+  const unit = (await readRun(t.store, t.runId))!.friends!.find((friend) => friend.id === id)!;
+  assert.equal(unit.cardId, "card-kaveh-alt", "the card the player picked, not the one his name matches");
+  assert.equal(unit.source, "card");
+
+  // His portrait is painted with that card as its likeness reference, as a love interest's is.
+  const paint = await paintClaimed(t.deps, t.runId, `li:${id}`, { debugMode: false });
+  assert.equal(paint.state, "ready");
+  assert.equal(t.paid.length, 1);
+  assert.equal(t.paid[0]!.request.unit?.cardId, "card-kaveh-alt");
+});
+
+test("#2475: a friend she has met joins without a card when the player picks none", async () => {
+  const t = await storyWorld({
+    runKey: "r-friendnocard-bbbbbb",
+    replies: [json(friendBible())],
+    characters: cardsOf({ "card-kaveh": "Kaveh" }),
+  });
+  await t.store.mutateDoc(runDocTarget("sides", sideCastId(t.runId)), normalizeSideCast, (sides) => ({
+    ...sides,
+    people: {
+      kaveh: {
+        key: "kaveh",
+        name: "Kaveh",
+        cardId: "card-kaveh",
+        chapters: ["main-1"],
+        at: "2026-11-24T10:00:00.000Z",
+      },
+    },
+  }));
+  const added = await t.call("POST", "/runs/:run/friends", { source: "met", key: "kaveh", pronouns: HE, cardId: null });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  const unit = (await readRun(t.store, t.runId))!.friends![0]!;
+  assert.equal(unit.cardId, undefined);
+  assert.equal(unit.source, "archetype");
+});
+
+test("#2475: someone new mid-story never takes the card a friend or love interest has under another name", async () => {
+  const t = await storyWorld({
+    runKey: "r-friendnew-eeeeee",
+    characters: cardsOf({ "card-alha": "Alhaitham", "card-tide": "Tidecaller" }),
+  });
+  // Kaveh linked to Alhaitham's card, and Kai relinked to another card, in Your cast: neither name is the card's.
+  await seedFriend(t, { cardId: "card-alha", source: "card" });
+  await t.store.updateDoc(runDocTarget("unit", unitId(t.runId, KAI)), normalizeUnit, (unit) => ({
+    ...unit,
+    cardId: "card-tide",
+  }));
+  const units = async () => (await t.store.listRun("unit", t.runId)).length;
+  const had = await units();
+  for (const cardId of ["card-alha", "card-tide"]) {
+    await assert.rejects(
+      introduceLoveInterest(t.deps, t.runId, { source: "card", cardId, pronouns: HE }),
+      /already someone in your story's cast/u,
+      cardId,
+    );
+  }
+  assert.equal(await units(), had, "no unit was written");
+  assert.equal(t.calls.length, 0, "and no bible was paid for");
+});
+
+test("#2475: Your cast shows a friend's bible behind the spoiler gate, takes an edit checked whole, and links their card", async () => {
+  const t = await artWorld({ runKey: "r-friendcast-cccccc" });
+  const cards = cardsOf({ "card-kaveh": "Kaveh", "card-kai": "Kai" });
+  t.runtime.resources.listCharacters = async (ids) => cards.filter((card) => !ids || ids.includes(card.id));
+  await t.store.updateDoc(runDocTarget("unit", unitId(t.runId, KAI)), normalizeUnit, (unit) => ({
+    ...unit,
+    cardId: "card-kai",
+  }));
+  await seedFriend(t);
+  const path = "/runs/:run/friends/:li/bible";
+  const friendParams = { li: KAVEH };
+
+  const gated = await t.call("GET", path, {}, friendParams);
+  assert.equal(gated.status, 400, "a bible is a spoiler");
+  const read = await t.call("GET", path, { spoilers: "1" }, friendParams);
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.equal(read.body.bible.growth["2"], "RANK-TWO");
+  assert.equal((await t.call("GET", path, { spoilers: "1" }, { li: KAI })).status, 404, "a love interest is no friend");
+
+  const young = await t.call("POST", path, { bible: friendBible({ age: 17 }) }, friendParams);
+  assert.equal(young.status, 400, "adults only");
+  const edited = friendBible({
+    onHer: "EDITED: cheering her on.",
+    look: { identityLine: "short ash hair, red eyes", outfitLine: "linen coat", presentation: "man" },
+  });
+  const saved = await t.call("POST", path, { bible: edited }, friendParams);
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const unit = (await t.store.readDoc(unitId(t.runId, KAVEH), normalizeUnit))!;
+  assert.equal(unit.friend?.onHer, "EDITED: cheering her on.");
+  assert.deepEqual(Object.keys(unit.friend!.onLis), [KAI], "a stance on someone not in the cast is dropped");
+  assert.equal(unit.identityLine, "short ash hair, red eyes", "the edited look steers the next paint");
+  assert.equal(unit.bible, null, "never a love interest's bible");
+  assert.equal((await t.call("POST", path, { bible: edited }, { li: KAI })).status, 404);
+
+  // The card link and appearance take him as they take a love interest.
+  const asFriend = runRoutes(t.deps, "r-friendcast-cccccc", KAVEH);
+  const theirs = await asFriend("POST", "/runs/:run/lis/:li/card", { cardId: "card-kai" });
+  assert.equal(theirs.status, 409, "Kai's card is his");
+  const linked = await asFriend("POST", "/runs/:run/lis/:li/card", { cardId: "card-kaveh" });
+  assert.equal(linked.status, 200, JSON.stringify(linked.body));
+  assert.equal((await t.store.readDoc(unitId(t.runId, KAVEH), normalizeUnit))!.cardId, "card-kaveh");
+  const asKai = runRoutes(t.deps, "r-friendcast-cccccc", KAI);
+  assert.equal((await asKai("POST", "/runs/:run/lis/:li/card", { cardId: "card-kaveh" })).status, 409, "nor his");
+  const look = await asFriend("POST", "/runs/:run/lis/:li/appearance", { identityLine: "silver hair" });
+  assert.equal(look.status, 200, JSON.stringify(look.body));
+  assert.equal(look.body.identityLine, "silver hair");
+  const view = (await asFriend("GET", "/runs/:run")).body.view;
+  const shown = view.friends.find((friend: { id: string }) => friend.id === KAVEH);
+  assert.equal(shown.cardId, "card-kaveh");
+  assert.equal(shown.look.identityLine, "silver hair");
+});
+
+test("#2475: opening the story cuts out a friend's painted portrait, and the view shows the cut-out once it is ready", async () => {
+  const t = await artWorld({ runKey: "r-friendcut-dddddd" });
+  const PORTRAIT = "/api/global-gallery/file/kaveh-matte.png";
+  // Painted before #2475: a portrait on its chroma matte with no cut-out yet.
+  await seedFriend(t, {
+    portrait: PORTRAIT,
+    portraitRef: "global-gallery:kaveh-matte",
+    art: { state: "ready", at: "2026-11-24T10:00:00.000Z", url: PORTRAIT, ref: "global-gallery:kaveh-matte" },
+  });
+  const run = runRoutes(t.deps, "r-friendcut-dddddd");
+  const first = (await run("GET", "/runs/:run")).body.view;
+  assert.equal(first.cutoutsPending, true, "the view polls while his cut-out is made");
+  assert.equal(first.friends[0].portrait, PORTRAIT, "the matte until the cut-out is ready");
+  await cutoutsSettled();
+  const unit = (await t.store.readDoc(unitId(t.runId, KAVEH), normalizeUnit))!;
+  assert.equal(unit.cutouts[PORTRAIT]?.state, "ready");
+  const next = (await run("GET", "/runs/:run")).body.view;
+  assert.equal(next.friends[0].portrait, `${PORTRAIT}.cut.png`);
+  assert.ok(next.friends[0].cut.includes(`${PORTRAIT}.cut.png`), "framed whole as a cut-out");
+  assert.equal(next.cutoutsPending, undefined);
+});
+
+// ── #2502: what she wants to talk about on a hangout, and a plan stopped ──
+
+/** A hangout's plan prompt from fixed documents: Kaveh, somewhere he chooses, with `topic` when one is given. */
+function hangoutPlanPrompt(topic?: string) {
+  const kaveh = { id: KAVEH, name: "Kaveh", pronouns: HE, friend: friendBible() } as never;
+  return friendPlanMessages({
+    world: normalizeWorld({ setting: "A harbour city.", language: "English" }),
+    player: normalizePlayer({ name: "Ines" }),
+    units: CAST.map((li) => ({ id: li.id, name: li.name, pronouns: HE, bible: null })) as never,
+    for: {
+      kind: "hangout",
+      friends: [{ unit: kaveh, level: 2 }],
+      place: "somewhere Kaveh chooses",
+      ...(topic === undefined ? {} : { topic }),
+    },
+    memory: "They watched the lanterns go out.",
+    nodes: 3,
+  });
+}
+
+/**
+ * The hangout plan without a topic, as it was before #2502 (2026-11-27). Retaken the same day for #2513, which rewords
+ * the writing rules it carries, and on 2026-11-28 for #2521, which replaces their voice line, and on 2026-11-29 for 0.49.4, which rewords it again.
+ */
+const BEFORE_TOPIC = "017afbc48c83da27";
+
+test("#2502: a hangout's topic goes in its plan's task in the player's words; without one the prompt is as it was", () => {
+  const digest = (messages: unknown) =>
+    createHash("sha256").update(JSON.stringify(messages)).digest("hex").slice(0, 16);
+  const without = hangoutPlanPrompt();
+  assert.equal(digest(without), BEFORE_TOPIC);
+  assert.deepEqual(hangoutPlanPrompt("   "), without, "a blank topic is none");
+  const topic = 'Whether he "really" misses home';
+  const topical = hangoutPlanPrompt(topic);
+  assert.equal(topical.length, without.length);
+  assert.equal(topical[0]!.content, without[0]!.content, "the instructions are as they were");
+  // One short block in the task, after the story memory, with her words JSON-quoted.
+  const task = without[1]!.content;
+  const cut = task.indexOf("\n\nPlan it now.");
+  assert.ok(cut > task.indexOf("They watched the lanterns go out."));
+  const user = topical[1]!.content;
+  assert.ok(user.startsWith(task.slice(0, cut)) && user.endsWith(task.slice(cut)));
+  const block = user.slice(cut, user.length - (task.length - cut));
+  assert.ok(block.includes(`\n${JSON.stringify(topic)}\n`), block);
+  assert.ok(block.trim().split("\n").length <= 3, "a short block");
+});
+
+const hangoutPlan = () => ({
+  title: "The Lantern Walk",
+  tags: [],
+  summary: "An evening along the quay.",
+  nodes: [{ guide: "They meet at the bridge." }, { guide: "They share a cake." }, { guide: "They part at the row." }],
+  memento: "Kaveh and Ines on the quay, lanterns behind them.",
+});
+
+test("#2502: Plan a hangout takes a topic of 300 characters at most, and Cancel keeps no plan and no answer", async () => {
+  let cancel = () => {};
+  const t = await storyWorld({
+    runKey: "r-hangout-aaaaaa",
+    cancellation: true,
+    // The first plan is stopped while it is written, as Close does (POST /runs/:run/cancel); the second is kept.
+    replies: [
+      () => {
+        cancel();
+        return json(hangoutPlan());
+      },
+      json(hangoutPlan()),
+    ],
+  });
+  cancel = () => void t.call("POST", "/runs/:run/cancel");
+  await seedFriend(t);
+  const invite = "m-hangout-0001abcd";
+  await t.store.mutateDoc(chatTarget(t.runId, KAVEH), normalizeThread, (thread) => ({
+    ...thread,
+    li: KAVEH,
+    messages: [
+      {
+        id: invite,
+        who: "li",
+        text: "Walk with me?",
+        at: "2026-11-27T10:00:00.000Z",
+        invite: { status: "pending", kind: "hangout" },
+      },
+    ],
+  }));
+  const body = { friends: [KAVEH], place: "partner-choice", herLook: "base", invite: { message: invite } };
+  const long = await t.call("POST", "/runs/:run/hangouts", { ...body, topic: "x".repeat(301) });
+  assert.equal(long.status, 400, JSON.stringify(long.body));
+  assert.equal(t.calls.length, 0, "refused before anything is planned");
+
+  const topic = 'Whether he "really" misses home';
+  const stopped = await t.call("POST", "/runs/:run/hangouts", { ...body, topic: `  ${topic}  ` });
+  assert.equal(stopped.status, 409, JSON.stringify(stopped.body));
+  await t.settle();
+  assert.deepEqual((await t.call("GET", "/runs/:run/hangouts")).body.hangouts, [], "no hangout is kept");
+  const asked = (await readThread(t.store, t.runId, KAVEH))!.messages[0]!.invite;
+  assert.deepEqual(asked, { status: "pending", kind: "hangout" }, "and the invitation still waits");
+
+  const planned = await t.call("POST", "/runs/:run/hangouts", { ...body, topic: `  ${topic}  ` });
+  assert.equal(planned.status, 200, JSON.stringify(planned.body));
+  const [system, user] = t.calls.at(-1)!.messages;
+  assert.ok(user!.content.includes(`\n${JSON.stringify(topic)}\n`), "her words, trimmed and quoted, in the task");
+  assert.ok(!system!.content.includes(topic), "never in the instructions");
+  assert.equal((await readThread(t.store, t.runId, KAVEH))!.messages[0]!.invite?.status, "accepted");
+  // #2509: her everyday pick is kept on the hangout, so it starts her in it, never in what the last chapter left.
+  const hangout = await t.store.readDoc(chapterId(t.runId, planned.body.chapter.key), normalizeChapter);
+  assert.equal(hangout?.friendStory?.herLook, "base");
 });

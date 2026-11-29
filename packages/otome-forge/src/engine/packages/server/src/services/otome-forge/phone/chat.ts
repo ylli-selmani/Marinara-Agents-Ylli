@@ -14,7 +14,11 @@
 // interest's route, repair or date chapter never reaches him here.
 //
 // Send (P17) and close (P18) each hold the thread's one write in flight (the kit's withForgeChatSend): a second while
-// one runs is a 409 `busy`, and forgeChatReplyBusy shows it on the history page. A send saves the player's message
+// one runs is a 409 `busy`, and forgeChatReplyBusy shows it on the history page. 0.47.1: a close holds it only while it
+// is accepted; its summary runs in the background, and while the thread's `closing` mark says it is remembered, a send
+// is a 409 `busy` too (S/phone/memory.ts), and so is a message he would write first (writeFirstIn), so nothing joins a
+// conversation once it is being remembered. Her next message after a close that failed clears its mark: the next close
+// covers that conversation too. A send saves the player's message
 // first, then writes his reply in the run's foreground queue (generation.ts) and appends it only while no reply to that
 // message exists yet, so a reply lands once. The client may name its message (`id`): sending the same id again returns
 // what was saved, or answers it if its reply never landed. A reply that fails keeps the player's message, and the
@@ -24,7 +28,8 @@
 // he writes first) holds the same lock while it is written in the background lane, so the thread shows him typing.
 // Stickers (#2044): a message names a sticker by id (SH/stickers.ts); one saved before names his face and still reads.
 // The player may send the protagonist's five and, with images on, his painted ones (S/art/stickers.ts
-// sendableStickers); P17 offers him the same, and his bracketed sticker becomes the message's id.
+// sendableStickers; #2477: a friend's in their thread); P17 offers him the same, and his bracketed sticker becomes the
+// message's id.
 // The group chat (#2154, S/phone/group.ts) is one more thread of this shape, `${R}:chat:group`: its messages name their
 // speaker (`li`) and its sessions their members, both display fields. It sends, answers and pages through the same
 // helpers (sendIn, answerIn, historyPage, saveSeen) with its own checks and its own prompt.
@@ -35,6 +40,13 @@
 // #2424: he may also write first to ask her on a date of his own choosing (reason "date", S/phone/invite.ts): that
 // message always carries the invitation, `kind` "date", and is never written while he holds a grievance with her or an
 // invitation of his still waits.
+// #2504: in his own thread (never a friend's) his messages may hold [note: …] and [selfie: …] (S/phone/replies.ts). His
+// notes are kept on his state once his messages land (keepNotes, the newest HIS_NOTES_KEPT); a selfie rides on its
+// message (`selfie`). A reply to her saved while his world paints by itself (scene art, Ask before painting off and no
+// prompt review) holds it pending, and the send route paints it right after (S/phone/selfie.ts paintSelfies); any
+// other waits for the player's Paint. ponytail: a message he writes first is written by a job with no request to say
+// whether the player reviews image prompts, so its selfie waits for Paint; the upgrade path is the heartbeat passing
+// its review mode to the jobs.
 import { randomBytes } from "node:crypto";
 import { forgeChatHistoryPage, forgeChatReplyBusy, withForgeChatSend } from "@forge-kit/chat-continuity-server.mjs";
 import { forgeChatRecallQuery } from "@forge-kit/story-memory-integration.mjs";
@@ -42,6 +54,8 @@ import { z, type ZodType } from "zod";
 import type {
   LiId,
   LiState,
+  PhoneCloseView,
+  PhoneClosing,
   PhoneHistoryPage,
   PhoneListView,
   PhoneMessage,
@@ -61,14 +75,15 @@ import { FACES } from "../../../../../client/src/features/otome-forge/shared/fac
 import { hapticsOn } from "../../../../../client/src/features/otome-forge/shared/haptics.js";
 import { GROUP_THREAD } from "../../../../../client/src/features/otome-forge/shared/home.js";
 import { STICKER_ID } from "../../../../../client/src/features/otome-forge/shared/stickers.js";
+import { imageConnectionFor } from "../art/image-client.js";
 import { sendableStickers, stickerBook, stickerLookup } from "../art/stickers.js";
 import { generateJson, runForeground, type GenerationDeps } from "../generation.js";
 import type { OtomeHaptics } from "../haptics.js";
 import { OtomeForgeError } from "../http.js";
 import { chatId, isLiId, runDocTarget, stateId, worldId } from "../ids.js";
-import { isRecord, readFields, validItems } from "../schemas/common.js";
+import { PaintSchema, isRecord, readFields, validItems } from "../schemas/common.js";
 import { HapticCuesSchema } from "../schemas/story.js";
-import { defaultLiState, normalizeState, readRun, type RunDocuments } from "../schemas/state.js";
+import { defaultLiState, keepNewest, normalizeState, readRun, type RunDocuments } from "../schemas/state.js";
 import { normalizeWorld } from "../schemas/world.js";
 import type { OtomeStore } from "../store.js";
 import { applyFriendHurts } from "../state/friends.js";
@@ -76,7 +91,7 @@ import { applyMessageHurts, type MessageHurt } from "../state/relationship.js";
 import { listArcs } from "../story/arc.js";
 import { recallText, type StoryMemory } from "../story/canon.js";
 import { chatReplyMessages, ownView, type ChatFriend } from "../prompts.js";
-import { ChatReplySchema, normalizeChatReply, type ChatReply, type ReplyStickers } from "./replies.js";
+import { ChatReplySchema, HIS_NOTES_KEPT, normalizeChatReply, type ChatReply, type ReplyStickers } from "./replies.js";
 
 // ── The thread document (its wire shapes are in SH/api-types.ts) ──
 
@@ -113,8 +128,17 @@ const MESSAGE_DISPLAY = {
     kind: z.enum(["date", "hangout"]).optional(),
   }),
   haptic: HapticCuesSchema,
+  selfie: z.object({
+    brief: z.string().max(STORED_TEXT_MAX),
+    explicit: z.literal(true).optional(),
+    art: PaintSchema.optional(),
+  }),
 };
-const SESSION_DISPLAY = { name: z.string().max(SESSION_NAME_MAX), members: z.array(LI).max(LIS_MAX) };
+const SESSION_DISPLAY = {
+  name: z.string().max(SESSION_NAME_MAX),
+  members: z.array(LI).max(LIS_MAX),
+  affection: z.number().int().min(1).max(1000),
+};
 
 const MessageSchema: ZodType<PhoneMessage> = z.object({
   id: z.string().min(1).max(60),
@@ -126,6 +150,7 @@ const MessageSchema: ZodType<PhoneMessage> = z.object({
   li: MESSAGE_DISPLAY.li.optional(),
   invite: MESSAGE_DISPLAY.invite.optional(),
   haptic: MESSAGE_DISPLAY.haptic.optional(),
+  selfie: MESSAGE_DISPLAY.selfie.optional(),
 });
 
 const SessionSchema: ZodType<PhoneSession> = z.object({
@@ -135,6 +160,18 @@ const SessionSchema: ZodType<PhoneSession> = z.object({
   closedAt: z.string(),
   name: SESSION_DISPLAY.name.optional(),
   members: SESSION_DISPLAY.members.optional(),
+  affection: SESSION_DISPLAY.affection.optional(),
+});
+
+/** 0.47.1: the close being remembered (S/phone/memory.ts); one that fails this schema reads as none. */
+const ClosingSchema: ZodType<PhoneClosing> = z.object({
+  start: z.number().int().min(0),
+  end: z.number().int().min(1),
+  at: z.string().min(1),
+  tries: z.number().int().min(0),
+  day: z.string().min(1).max(20),
+  members: SESSION_DISPLAY.members.optional(),
+  error: z.string().max(40).optional(),
 });
 
 /** Each stored item without the display fields that fail their schema (common.ts keeps to zod 3 and 4's shared API). */
@@ -170,6 +207,7 @@ export function normalizeThread(data: unknown): PhoneThread {
       messages: (value) => validItems(MessageSchema, dropBadFields(value, MESSAGE_DISPLAY)),
       sessions: (value) => validItems(SessionSchema, dropBadFields(value, SESSION_DISPLAY)),
       seenAt: z.string().nullable(),
+      closing: ClosingSchema.optional(),
     },
     emptyThread,
     isRecord(data) ? data : undefined,
@@ -184,6 +222,20 @@ export function archivedCount(thread: Pick<PhoneThread, "messages" | "sessions">
 
 /** The open conversation's messages. */
 export const openMessages = (thread: PhoneThread) => thread.messages.slice(archivedCount(thread));
+
+/** 0.47.1: its open conversation is being remembered right now (a close that failed is not). */
+export const remembering = (thread: Pick<PhoneThread, "closing"> | null) => !!thread?.closing && !thread.closing.error;
+
+/** 0.47.1: what the list row and the history page say of Close and remember (SH/api-types.ts PhoneCloseView). */
+export function closeView(thread: Pick<PhoneThread, "closing" | "sessions">): PhoneCloseView {
+  const newest = thread.sessions.at(-1);
+  return {
+    ...(thread.closing ? { closing: thread.closing.error ? { error: thread.closing.error } : {} } : {}),
+    ...(newest
+      ? { remembered: { start: newest.start, ...(newest.affection ? { affection: newest.affection } : {}) } }
+      : {}),
+  };
+}
 
 /** His messages the player has not seen. */
 export function unreadCount(thread: Pick<PhoneThread, "messages" | "seenAt">): number {
@@ -320,6 +372,7 @@ export async function phoneList(
         last: thread.messages.at(-1) ?? null,
         unread: unreadCount(thread),
         busy: forgeChatReplyBusy(runId, li),
+        ...closeView(thread),
         ...(friends.includes(li) ? { friend: true as const } : {}),
       };
     }),
@@ -353,6 +406,7 @@ export async function historyPage(
     from: Math.max(0, end - PAGE_SIZE),
     sessions: thread.sessions,
     seenAt: thread.seenAt,
+    ...closeView(thread),
   };
 }
 
@@ -426,10 +480,14 @@ export function inviteOffered(
 export const inviteWaiting = (thread: PhoneThread) =>
   thread.messages.some((message) => message.who === "li" && message.invite?.status === "pending");
 
-/** #2424: a reply as written: its messages, and the hurts her message gave, which land with the reply (applyHurts). */
+/**
+ * #2424: a reply as written: its messages, and the hurts her message gave, which land with the reply (applyHurts).
+ * #2504: and his notes, kept once it lands (keepNotes).
+ */
 export interface Written {
   messages: PhoneMessage[];
   hurt?: MessageHurt[];
+  notes?: string[];
 }
 
 /**
@@ -437,7 +495,8 @@ export interface Written {
  * message hurt in him, for a reply to her only. The reply to her waits in the run's foreground queue (answer); a daily
  * message (`first`) runs in a background job on that job's connection (`connectionId`, S/phone/daily.ts). Both recall
  * as his own reader, with his knowledge boundary. `reason` "date" (#2424) is his invitation on a date, refused with a
- * 409 `locked` before any call while he holds a grievance with her or an invitation of his waits.
+ * 409 `locked` before any call while he holds a grievance with her or an invitation of his waits. `review` (#2504): the
+ * player reviews image prompts, so a selfie in a reply to her waits for Paint (see the header).
  */
 async function writeReply(
   deps: PhoneDeps,
@@ -450,7 +509,15 @@ async function writeReply(
     connectionId,
     reason,
     remote: heldFor,
-  }: { debugMode: boolean; first?: boolean; connectionId?: string; reason?: ChatReason; remote?: number },
+    review = false,
+  }: {
+    debugMode: boolean;
+    first?: boolean;
+    connectionId?: string;
+    reason?: ChatReason;
+    remote?: number;
+    review?: boolean;
+  },
 ): Promise<Written> {
   const names = { li: unit.name, player: run.player.name || "the protagonist" };
   const friendState = run.state.friends[li];
@@ -510,7 +577,7 @@ async function writeReply(
     cacheTtl: "5m",
     schema: ChatReplySchema,
     normalize: (raw) =>
-      normalizeChatReply(raw, names, [...stickers.his, ...stickers.yours], invite, remote > 0, !first),
+      normalizeChatReply(raw, names, [...stickers.his, ...stickers.yours], invite, remote > 0, !first, !friend),
     maxTokens: 1200,
     debugMode,
     ...(connectionId ? { lane: "background" as const, connectionId } : { lane: "foreground" as const }),
@@ -521,6 +588,8 @@ async function writeReply(
   const asks = dating
     ? { status: "pending" as const, kind: reason === "hangout" ? ("hangout" as const) : ("date" as const) }
     : { status: "pending" as const };
+  // #2504: a selfie in a reply to her is painted right after it lands while his world paints by itself.
+  const paints = !first && !review && !run.world.images.ask && !!imageConnectionFor(run.world.images, "scene");
   const messages = written.messages.map((message, index, all): PhoneMessage => ({
     id: newMessageId(),
     who: "li",
@@ -529,8 +598,15 @@ async function writeReply(
     at,
     ...((dating || written.invite) && index === all.length - 1 ? { invite: asks } : {}),
     ...(message.haptic?.length ? { haptic: message.haptic } : {}),
+    ...(message.selfie
+      ? { selfie: { ...message.selfie, ...(paints ? { art: { state: "pending" as const, at } } : {}) } }
+      : {}),
   }));
-  return { messages, ...(written.hurt ? { hurt: [{ li, ...written.hurt }] } : {}) };
+  return {
+    messages,
+    ...(written.hurt ? { hurt: [{ li, ...written.hurt }] } : {}),
+    ...(written.notes ? { notes: written.notes } : {}),
+  };
 }
 
 /**
@@ -578,10 +654,33 @@ async function applyHurts(
 }
 
 /**
+ * #2504: the notes his messages wrote, kept on his state once they landed in thread `key` (his own): appended, the
+ * newest HIS_NOTES_KEPT kept. A write that fails is logged and lost, as a hurt's is (applyHurts).
+ */
+async function keepNotes(deps: PhoneDeps, runId: string, key: string, notes: readonly string[]): Promise<void> {
+  if (!notes.length) return;
+  try {
+    const at = new Date().toISOString();
+    await deps.store.updateDoc(runDocTarget("state", stateId(runId)), normalizeState, (current) => {
+      const his = current.lis[key];
+      if (!his) return current;
+      const kept = keepNewest([...(his.notes ?? []), ...notes.map((text) => ({ text, at }))], HIS_NOTES_KEPT);
+      return { ...current, lis: { ...current.lis, [key]: { ...his, notes: kept } } };
+    });
+  } catch (error) {
+    deps.runtime.logger.warn(
+      "[otome-forge] A note from %s was not kept: %s",
+      key,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+/**
  * Writes the reply to the open conversation of thread `key` (`write`, with what `load` read) in the run's foreground
  * queue and appends it, unless a reply to the same message landed first (then that one is returned). The open
  * conversation must end on the player's message. #2424: the hurts a reply that landed names are kept (applyHurts), and
- * `held` names those whose grievance with her they opened.
+ * `held` names those whose grievance with her they opened; #2504: its notes too (keepNotes).
  */
 export function answerIn<T>(
   deps: PhoneDeps,
@@ -598,7 +697,7 @@ export function answerIn<T>(
     const thread = (await readThread(deps.store, runId, key)) ?? emptyThread(key);
     const last = openMessages(thread).at(-1);
     if (!last || last.who !== "player") throw conflict("Nothing in this thread is waiting for a reply.");
-    const { messages: written, hurt = [] } = await write(loaded, thread);
+    const { messages: written, hurt = [], notes = [] } = await write(loaded, thread);
     let kept = written;
     await saveThread(deps, runId, key, (current) => {
       const index = current.messages.findIndex((message) => message.id === last.id);
@@ -614,6 +713,7 @@ export function answerIn<T>(
     });
     // Only this request's reply brings its hurts: one that lost to another reply keeps that one's.
     const hurts = kept === written ? await applyHurts(deps, runId, key, last.id, hurt) : { hurt: [], held: [] };
+    if (kept === written) await keepNotes(deps, runId, key, notes);
     return { messages: kept, ...hurts };
   });
 }
@@ -626,14 +726,14 @@ export interface Answered {
 }
 
 /** His reply (P17) to the open conversation, through answerIn. */
-const answer = (deps: PhoneDeps, runId: string, li: LiId, debugMode: boolean, remote?: number) =>
+const answer = (deps: PhoneDeps, runId: string, li: LiId, debugMode: boolean, review: boolean, remote?: number) =>
   answerIn(
     deps,
     runId,
     li,
     () => loadThreadRun(deps, runId, li),
     ({ run, unit }, thread) =>
-      writeReply(deps, runId, li, { run, unit, thread }, { debugMode, ...(remote ? { remote } : {}) }),
+      writeReply(deps, runId, li, { run, unit, thread }, { debugMode, review, ...(remote ? { remote } : {}) }),
   );
 
 /**
@@ -642,28 +742,40 @@ const answer = (deps: PhoneDeps, runId: string, li: LiId, debugMode: boolean, re
  * message lands after his newest one only while the thread still ends where it was read (a 409 `conflict` drops it),
  * and the player's seenAt is left alone, so it counts as unread. `reason` "upset" (#2156, S/phone/upset.ts): his
  * answer to her telling him she is upset with him, the same way; "date" (#2424, S/phone/invite.ts): his invitation on a
- * date.
+ * date. #2504: his notes are kept once it lands (keepNotes).
  */
-export const writeFirstMessage = (
+export async function writeFirstMessage(
   deps: PhoneDeps,
   runId: string,
   li: LiId,
   { connectionId, debugMode, reason }: { connectionId: string; debugMode: boolean; reason?: ChatReason },
-): Promise<PhoneMessage[] | null> =>
-  writeFirstIn(
+): Promise<PhoneMessage[] | null> {
+  let notes: string[] = [];
+  const written = await writeFirstIn(
     deps,
     runId,
     li,
     () => loadThreadRun(deps, runId, li),
-    async ({ run, unit }, thread) =>
-      (await writeReply(deps, runId, li, { run, unit, thread }, { debugMode, first: true, connectionId, reason }))
-        .messages,
+    async ({ run, unit }, thread) => {
+      const reply = await writeReply(
+        deps,
+        runId,
+        li,
+        { run, unit, thread },
+        { debugMode, first: true, connectionId, reason },
+      );
+      notes = reply.notes ?? [];
+      return reply.messages;
+    },
   );
+  if (written) await keepNotes(deps, runId, li, notes);
+  return written;
+}
 
 /**
- * writeFirstMessage's rule for thread `key` (the group chat's squabbles too, S/phone/group.ts): null when the open
- * conversation waits on her message; otherwise what `write` wrote, appended only while the thread still ends where it
- * was read.
+ * writeFirstMessage's rule for thread `key` (the group chat's squabbles too, S/phone/group.ts): a 409 `busy` while its
+ * conversation is being remembered (0.47.1), null when the open conversation waits on her message; otherwise what
+ * `write` wrote, appended only while the thread still ends where it was read.
  */
 export async function writeFirstIn<T>(
   deps: PhoneDeps,
@@ -676,6 +788,8 @@ export async function writeFirstIn<T>(
   if ((await deps.store.readDoc(stateId(runId), normalizeState))?.ended) return null;
   const loaded = await load();
   const thread = (await readThread(deps.store, runId, key)) ?? emptyThread(key);
+  // Closed while the job waited: no close is accepted while this holds the thread's lock, so one read is enough.
+  if (remembering(thread)) throw stillRemembering();
   if (openMessages(thread).at(-1)?.who === "player") return null;
   const newest = thread.messages.at(-1)?.id ?? null;
   const written = await write(loaded, thread);
@@ -694,6 +808,7 @@ async function send(
   li: LiId,
   input: SendInput,
   debugMode: boolean,
+  review: boolean,
 ): Promise<PhoneSendResult> {
   const { run } = await loadThreadRun(deps, runId, li);
   return sendIn(deps, runId, li, input, {
@@ -701,7 +816,7 @@ async function send(
       const { his, yours } = sendableStickers(stickerBook(runId, run), run.world, li);
       return [...his, ...yours].map((sticker) => sticker.id);
     },
-    answer: () => answer(deps, runId, li, debugMode, input.remote),
+    answer: () => answer(deps, runId, li, debugMode, review, input.remote),
   });
 }
 
@@ -732,8 +847,11 @@ export async function sendIn(
     if (message.who !== "player") throw conflict("That message id belongs to another message.");
     const reply = replyAfter(thread, named);
     if (reply.length || named < archivedCount(thread)) return { messages: [message, ...reply] };
+    if (remembering(thread)) throw stillRemembering();
     return answered([message], await answer());
   }
+  // 0.47.1: nothing new goes in, or is answered, while the last conversation is remembered.
+  if (remembering(thread)) throw stillRemembering();
   if (input.retry) return answered([], await answer());
   const text = (input.text ?? "").trim();
   if (!text && !input.sticker) throw new OtomeForgeError(400, "Write a message or pick a sticker.", "bad-request");
@@ -748,17 +866,18 @@ export async function sendIn(
     at: new Date().toISOString(),
     ...(quote ? { quote } : {}),
   };
-  await saveThread(deps, runId, key, (current) =>
-    current.messages.some((entry) => entry.id === message.id)
-      ? current
-      : {
-          ...current,
-          messages: [...current.messages, message],
-          seenAt: later(current.seenAt, message.at),
-        },
-  );
+  await saveThread(deps, runId, key, (current) => {
+    if (current.messages.some((entry) => entry.id === message.id)) return current;
+    if (remembering(current)) throw stillRemembering();
+    // A close that failed is let go: the conversation goes on, and the next close remembers all of it.
+    const { closing: _failed, ...rest } = current;
+    return { ...rest, messages: [...current.messages, message], seenAt: later(current.seenAt, message.at) };
+  });
   return answered([message], await answer());
 }
+
+const stillRemembering = () =>
+  new OtomeForgeError(409, "The last conversation in this thread is still being remembered.", "busy");
 
 /** The send's result: what it saved, then the reply, and (#2424) whose grievance with her the reply opened. */
 const answered = (before: PhoneMessage[], { messages, hurt, held }: Answered): PhoneSendResult => ({
@@ -767,13 +886,16 @@ const answered = (before: PhoneMessage[], { messages, hurt, held }: Answered): P
   ...(held.length ? { held } : {}),
 });
 
-/** POST .../send: the player's message, then his reply (P17). One send or close per thread at a time (409 `busy`). */
+/**
+ * POST .../send: the player's message, then his reply (P17). One send or close per thread at a time (409 `busy`).
+ * `review` (#2504): the player reviews image prompts (writeReply).
+ */
 export function sendMessage(
   deps: PhoneDeps,
   runId: string,
   li: LiId,
   input: SendInput,
-  { debugMode = false }: { debugMode?: boolean } = {},
+  { debugMode = false, review = false }: { debugMode?: boolean; review?: boolean } = {},
 ): Promise<PhoneSendResult> {
-  return inThreadLock(runId, li, () => send(deps, runId, li, input, debugMode));
+  return inThreadLock(runId, li, () => send(deps, runId, li, input, debugMode, review));
 }

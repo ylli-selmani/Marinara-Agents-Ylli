@@ -75,6 +75,7 @@ import {
   planReply,
   storyWorld,
 } from "./fixtures/otome-forge-story.ts";
+import { cgWriterCalls } from "./fixtures/otome-forge-fakes.ts";
 
 const LIS = [{ name: "Kai" }, { name: "Mireille" }];
 const TEXT_KINDS = ["planner", "scene", "chat"] as const;
@@ -458,7 +459,8 @@ test("NSFW Heat and Dark romance reach the story prompts only with the 18+ confi
 test("the cg brief learns what the rating lets it show; only Explicit Heat with the Explicit rating may mark it explicit", () => {
   for (const kind of ["beat", "confrontation"] as const) {
     const both = beatPrompt(stored("explicit", "dark"), "explicit", kind);
-    assert.match(both, /"cg": \{"at": 0, "brief": "\.\.\.", "cast": \["\.\.\."\], "explicit": false\}/, kind);
+    // 0.50.0: the scene writer only marks the key image; its prompt is written from the scene.
+    assert.match(both, /"cg": \{"at": 0, "cast": \["\.\.\."\], "explicit": false\}/, kind);
     assert.match(
       both,
       /in plain explicit words: who is naked, their breasts and genitals[^\n]*set "explicit": true\./,
@@ -489,31 +491,17 @@ test("the cg brief learns what the rating lets it show; only Explicit Heat with 
   assert.doesNotMatch(plan(stored("sfw", "dark")), /first night/);
 });
 
-test("P20: premises span the Heat; Memory art may be explicit only under Explicit Heat and rating; looks stay clothed", () => {
+test("P20: premises span the Heat; a Memory's cover stays at most Suggestive (#2467); looks stay clothed", () => {
   const banner = (heat: Heat, rating: ImageRating, kind: "memories" | "his-wardrobe" = "memories") => {
     const input = storyInputs(stored(heat, heat === "sfw" ? "angst" : "dark"), rating);
     return systemOf(bannerPlanMessages({ kind, ...input, featured: input.units[0]!, earlierTitles: [], memory: "" }));
   };
-  // #1951: Explicit Heat and the Explicit rating: explicit premises, and a key image the brief may mark explicit.
+  // Explicit Heat and the Explicit rating: explicit premises, but the cover is never explicit (#2467, was #1951).
   const explicit = banner("explicit", "explicit");
   assert.match(explicit, /SFW ones, suggestive ones \(desire, tension, a near miss\) and explicit ones \(sex between/);
-  assert.match(
-    explicit,
-    /The key image at this rating: when the moment shown is sex or nudity[^\n]*set "explicit": true/,
-  );
-  assert.match(
-    explicit,
-    /"cgCast": \[[^\]]*\], "explicit": false, "clothedBrief": "<English, 1–4 sentences, only when explicit is true>"\}, "four"/,
-    "the shape carries the mark and its clothed twin",
-  );
-  assert.match(
-    explicit,
-    /When "explicit" is true, also write clothedBrief: the same moment just before or after it, everyone clothed/,
-  );
-  assert.match(
-    explicit,
-    /IMAGE TAGS every outfit line and 4★ brief must fit: [^\n]*\. The featured key image brief follows its rule above\./,
-  );
+  assert.match(explicit, /The key image at this rating: follow the actual scene; neutral moments stay neutral/);
+  assert.doesNotMatch(explicit, /set "explicit"|"explicit": false|clothedBrief/, "no explicit cover, no clothed twin");
+  assert.match(explicit, /IMAGE TAGS every outfit line, key image brief and 4★ brief must fit: [^\n]*\.$/m);
   // Each 4★ Moment gets its own brief, held to clothed art whatever its premise holds.
   assert.match(explicit, /"premise": "<1–2 sentences>", "cgBrief": "<English, 1–4 sentences>", "cgCast"/);
   assert.match(
@@ -573,7 +561,9 @@ test("a brief's explicit mark is kept only when the world allowed it as the beat
   assert.ok(typeof kept !== "string" && typeof dropped !== "string");
   assert.equal(kept.cg?.explicit, true);
   assert.equal(dropped.cg?.explicit, undefined);
-  assert.equal(dropped.cg?.brief, "In the lamp room, undressed.");
+  // 0.50.0: the mark and the cast stay; a brief the reply still sends is not kept (the prompt is written from the scene).
+  assert.deepEqual(dropped.cg?.cast, ["Kai"]);
+  assert.equal(dropped.cg?.brief, undefined);
 });
 
 // ── Images ──
@@ -613,7 +603,7 @@ const FACE_UNIT = {
   bible: bible({ look: { identityLine: "tall man", outfitLine: "keeper's coat", presentation: "man" } }),
 };
 
-test("non-explicit assets retain adult romance and lingerie without graphic policy enumeration", () => {
+test("non-explicit assets retain adult romance and lingerie, with no graphic words in sentence prompts", () => {
   const world = worldOf(stored("sfw", "gentle"), "suggestive");
   for (const style of [PLAIN, TAGGED]) {
     const look = lookPrompt({ ...KAI_LOOK, outfitLine: "silk lingerie, sheer robe", world, style });
@@ -633,7 +623,15 @@ test("non-explicit assets retain adult romance and lingerie without graphic poli
     for (const image of images) {
       assert.match(image.negativePrompt, /child, childlike, minor, underage, school uniform/);
       assert.match(image.negativePrompt, /nudity, explicit sexual activity/);
-      assert.doesNotMatch(image.negativePrompt, /loli|shota|nipples|genitals|\bsex\b|lingerie|sexual content/);
+      // 0.47.2: a tag model also gets them as tags, which it reads where it skips the words; lingerie stays allowed.
+      if (style.tagged)
+        assert.match(image.negativePrompt, /nudity, explicit sexual activity, nude, topless, nipples, sex/);
+      assert.doesNotMatch(
+        image.negativePrompt,
+        style.tagged
+          ? /loli|shota|genitals|lingerie|sexual content/
+          : /loli|shota|nipples|genitals|\bsex\b|lingerie|sexual content/,
+      );
       assert.doesNotMatch(image.prompt, /safe for work|adult face and body|over 18/);
     }
     assert.match(look.prompt, /silk lingerie, sheer robe/);
@@ -896,10 +894,15 @@ test("a stored CG is painted explicit only while Heat and the rating are both Ex
   const bare = await cgPromptFor(t.deps, t.runId, KEY, 1);
   assert.match(bare.prompt, /explicit adult scene/);
   assert.doesNotMatch(bare.prompt, /keeper's coat/);
+  // 0.50.0: the prompt's writer drew him from who he is, with no outfit to dress the explicit moment.
+  assert.match(cgWriterCalls(t.calls).at(-1)!.user, /^Kai: tall man, grey eyes$/m);
   assert.match(bare.negativePrompt, /child, childlike, minor, underage, school uniform/);
   await setHeat("fade");
+  const writes = cgWriterCalls(t.calls).length;
   const lowered = await cgPromptFor(t.deps, t.runId, KEY, 1);
   assert.doesNotMatch(lowered.prompt, /\b(?:suggestive|tasteful|sensitive|explicit|nsfw)\b/);
-  assert.match(lowered.prompt, /keeper's coat/);
   assert.match(lowered.negativePrompt, /nudity, explicit sexual activity/);
+  // The prompt written explicit is written again at the lower rating, with his outfit to dress him.
+  assert.equal(cgWriterCalls(t.calls).length, writes + 1);
+  assert.match(cgWriterCalls(t.calls).at(-1)!.user, /^Kai: tall man, grey eyes; keeper's coat$/m);
 });

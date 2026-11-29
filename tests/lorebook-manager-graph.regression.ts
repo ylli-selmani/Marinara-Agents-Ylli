@@ -2383,6 +2383,13 @@ async function runStoreChecks() {
 
 // Use the same isolated-module approach as the Select regression: no React or Engine host needed.
 async function runMutationChecks() {
+  let cached: LmGraphPayload = {
+    lorebooks: [],
+    nodes,
+    explicitEdges: [],
+    mentionEdges: [],
+    danglingRelationshipCount: 0,
+  };
   let counts = new Map<string, number>();
   const requests: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const errors: string[] = [];
@@ -2417,7 +2424,9 @@ async function runMutationChecks() {
         return {
           useQueryClient: () => ({
             isFetching: () => 0,
-            setQueriesData: () => undefined,
+            setQueriesData: (_filter: unknown, updater: (current: LmGraphPayload) => LmGraphPayload) => {
+              cached = updater(cached);
+            },
             invalidateQueries: () => undefined,
           }),
         };
@@ -2466,6 +2475,21 @@ async function runMutationChecks() {
   requests[5].reject(new Error("Second update failed"));
   assert.equal(await partial, false);
   assert.equal(render().savingRefs.size, 0, "Duplicate refs balance after partial batch failure");
+  const placementPatch = {
+    position: 2,
+    depth: 8,
+    role: "assistant" as const,
+    outletName: "memory_fragments",
+    order: 7,
+    group: "powers",
+    groupWeight: 200,
+  };
+  const placementEdit = render().updateEntry(other, placementPatch);
+  requests[6].resolve();
+  await placementEdit;
+  const cachedEntry = cached.nodes.find((node) => node.ref === other.ref) as LmEntryNode;
+  for (const [key, value] of Object.entries(placementPatch))
+    assert.equal(cachedEntry[key as keyof LmEntryNode], value, `saved ${key} reaches the local graph`);
   await module.exports
     .useEntryMutations(() => {
       throw new Error("Host refresh failed");

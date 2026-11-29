@@ -1,3 +1,9 @@
+import {
+  planLorebookPlacement,
+  type LmPlannedPlacementItem,
+} from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
+import type { LiveLorebookProviderContribution } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+export type { LiveLorebookProviderContribution };
 import { createHash } from "node:crypto";
 import { cardStateFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { getSettings } from "./settings-store.js";
@@ -36,7 +42,7 @@ const TURN_REUSE_MAX = 50;
 
 interface ReusableTurn {
   at: number;
-  text: string | null;
+  result: LiveLorebookProviderResult;
   record: LmLiveRunRecord;
 }
 
@@ -63,6 +69,13 @@ function loreFingerprint(payload: LmGraphPayload): string {
             node.keys,
             node.secondaryKeys,
             node.tag,
+            node.position,
+            node.depth,
+            node.role,
+            node.outletName,
+            node.order,
+            node.group,
+            node.groupWeight,
             node.enabled,
             node.constant,
             node.selective ?? false,
@@ -110,20 +123,26 @@ function degraded(semantic: LmSemanticRunInfo, gate: LmGateRunInfo | null): bool
   );
 }
 
-/** What the Engine passes a prompt-context contributor (Capability API 1.839). */
-export interface LivePromptContextRequest {
-  chatId: string;
-  chatMeta: Record<string, unknown>;
-  mode: string;
-  targetCharacterIds?: string[];
-  personaId?: string | null;
-  wrapFormat?: "xml" | "markdown" | "none";
-  /** On a regenerate or swipe, the message being replaced (Capability API 1.839). */
+/** Package-owned mirror of Engine Capability API 1.840. */
+export interface LiveLorebookProviderRequest {
+  chatId?: string;
+  chatMeta?: Record<string, unknown>;
+  mode?: string;
   regenerateMessageId?: string | null;
-  /** Where the chat is on its World Maps map this turn (Capability API 1.839). */
   currentLocation?: { locationId: string; path: string; lorebookEntryIds: string[] } | null;
-  /** Peek Prompt or a dry run (Capability API 1.839): the same lore, but no Activity record. */
-  preview?: boolean;
+  characterIds: string[];
+  personaId?: string | null;
+  activeLorebookIds: string[];
+  excludedLorebookIds: string[];
+  scanMessages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
+  presetOutletNames?: string[];
+  previewOnly?: boolean;
+  generationTriggers?: string[];
+}
+export interface LiveLorebookProviderResult {
+  entries: LiveLorebookProviderContribution[];
+  handledLorebookIds?: string[];
+  diagnostics?: Record<string, unknown>;
 }
 
 /** The location Stage 1 uses this turn: what the retrieval input needs, plus what the run log shows. */
@@ -140,7 +159,7 @@ export interface LiveLocation {
  * location text, from the latest message before a swipe's replaced one, which only boosts matching location entries.
  */
 export function resolveLiveLocation(
-  request: Pick<LivePromptContextRequest, "currentLocation" | "regenerateMessageId">,
+  request: Pick<LiveLorebookProviderRequest, "currentLocation" | "regenerateMessageId">,
   messages: readonly LorebookManagerMessageRecord[],
   gameStates: readonly LorebookManagerGameStateRecord[],
 ): LiveLocation | null {
@@ -271,43 +290,6 @@ export function meaningReplyText(
     .trim();
 }
 
-function wrapLore(text: string, wrapFormat: LivePromptContextRequest["wrapFormat"]): string {
-  if (wrapFormat === "markdown") return `## World info\n\n${text}`;
-  if (wrapFormat === "none") return text;
-  return `<world_info>\n${text}\n</world_info>`;
-}
-
-/** Fill `{{user}}` and `{{char}}` the way an entry author expects; the Engine doesn't resolve macros in package text. */
-function fillNameMacros(text: string, names: { user: string | null; char: string | null }): string {
-  return text.replace(/\{\{\s*(user|char)\s*\}\}/giu, (match, macro: string) => {
-    const value = macro.toLowerCase() === "user" ? names.user : names.char;
-    return value ?? match;
-  });
-}
-
-/** The lore block for one run: activated entries in retrieval order (constants, direct hits, then 1-hop). */
-export function formatLiveLore(
-  result: LmRetrievalResult,
-  payload: LmGraphPayload,
-  options: {
-    activeCharacterIds: readonly string[];
-    personaId?: string | null;
-    wrapFormat?: LivePromptContextRequest["wrapFormat"];
-  },
-): string | null {
-  const parts = result.activated
-    .map((item) => (item.injectedContent ?? item.entry.content).trim())
-    .filter((part) => part.length > 0);
-  if (parts.length === 0) return null;
-  const nameOf = (nodeType: "character" | "persona", id: string | null | undefined) =>
-    id ? (payload.nodes.find((node) => node.nodeType === nodeType && node.id === id)?.name ?? null) : null;
-  const names = {
-    user: nameOf("persona", options.personaId),
-    char: nameOf("character", options.activeCharacterIds[0]),
-  };
-  return wrapLore(fillNameMacros(parts.join("\n\n"), names), options.wrapFormat);
-}
-
 const SEMANTIC_OFF: LmSemanticRunInfo = {
   status: "off",
   embedMs: 0,
@@ -324,6 +306,7 @@ export function toLiveRunRecord(
   location?: LmLocationRunInfo | null,
   gate?: LmGateRunInfo | null,
   totalMs?: number,
+  plannedItems?: readonly LmPlannedPlacementItem[],
 ): LmLiveRunRecord {
   return {
     at,
@@ -333,15 +316,27 @@ export function toLiveRunRecord(
     durationMs: Math.round(result.durationMs * 10) / 10,
     totalTokens: result.totalTokens,
     tokenBudget: result.tokenBudget,
-    activated: result.activated.map((item) => ({
-      ref: item.entry.ref,
-      name: item.entry.name,
-      lorebookName: item.entry.lorebookName,
-      tier: item.tier,
-      ...(item.injectedContent === undefined ? {} : { injectedContent: item.injectedContent }),
-      tokens: item.tokens,
-      reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
-    })),
+    activated: (plannedItems ? plannedItems.filter((p) => !p.omitted).map((p) => p.item) : result.activated).map(
+      (item) => {
+        const planned = plannedItems?.find((p) => p.item === item);
+        return {
+          ...(planned
+            ? {
+                slotLabel: planned.slotLabel,
+                outletName: planned.contribution.outletName,
+                groupTag: planned.contribution.groupTag,
+              }
+            : {}),
+          ref: item.entry.ref,
+          name: item.entry.name,
+          lorebookName: item.entry.lorebookName,
+          tier: item.tier,
+          ...(item.injectedContent === undefined ? {} : { injectedContent: item.injectedContent }),
+          tokens: item.tokens,
+          reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
+        };
+      },
+    ),
     suppressedCount: result.suppressed.length,
     ...(semantic ? { semantic } : {}),
     ...(location ? { location } : {}),
@@ -427,38 +422,43 @@ async function recordLiveRun(chatId: string, record: LmLiveRunRecord): Promise<v
  * the Engine's scan skips, because the package claims them). Unbound chats get nothing and the Engine scans as before.
  * Throwing is deliberate on real failures: the Engine then re-scans the claimed books itself, so no lore is lost.
  */
-export async function contributeLiveLore(request: LivePromptContextRequest): Promise<string | null> {
-  if (!agentAddedToChat(request.chatMeta)) return null;
+export async function provideLiveLore(request: LiveLorebookProviderRequest): Promise<LiveLorebookProviderResult> {
+  const chatMeta = request.chatMeta ?? {};
+  const mode = request.mode ?? "";
+  const chatId = request.chatId ?? "";
+  if (!chatId || !agentAddedToChat(chatMeta)) return { entries: [] };
   const startedAt = Date.now();
-  const compendium = compendiumForChat(request.chatId);
-  if (!compendium || compendium.lorebookIds.length === 0) return null;
+  const compendium = compendiumForChat(chatId);
+  if (!compendium || compendium.lorebookIds.length === 0) return { entries: [] };
+  const excluded = new Set(request.excludedLorebookIds ?? []);
+  const lorebookIds = new Set(compendium.lorebookIds.filter((id) => !excluded.has(id)));
+  if (lorebookIds.size === 0) return { entries: [] };
   // A real turn (the send after a Peek too, which reuses its lore below) arms the Archivist; a preview never does.
-  if (request.preview !== true) armArchivist(request.chatId);
+  if (request.previewOnly !== true) armArchivist(chatId);
   const runtime = getLorebookManagerRuntime();
   const { persistence } = runtime;
   if (typeof persistence.listMessages !== "function") throw new Error("persistence.listMessages is unavailable");
 
   const needsWorldState = !request.currentLocation && typeof persistence.listGameStates === "function";
   const [messages, chat, gameStates, packageSettings] = await Promise.all([
-    persistence.listMessages(request.chatId),
-    typeof persistence.getChat === "function" ? persistence.getChat(request.chatId) : Promise.resolve(null),
+    persistence.listMessages(chatId),
+    typeof persistence.getChat === "function" ? persistence.getChat(chatId) : Promise.resolve(null),
     needsWorldState
-      ? persistence.listGameStates!(request.chatId).catch((error: unknown) => {
-          runtime.logger.warn("[lorebook-manager] Could not read World State for chat %s: %s", request.chatId, error);
+      ? persistence.listGameStates!(chatId).catch((error: unknown) => {
+          runtime.logger.warn("[lorebook-manager] Could not read World State for chat %s: %s", chatId, error);
           return [] as LorebookManagerGameStateRecord[];
         })
       : Promise.resolve([] as LorebookManagerGameStateRecord[]),
     getSettings(persistence.documents).catch((error: unknown) => {
-      runtime.logger.warn("[lorebook-manager] Could not read settings for chat %s: %s", request.chatId, error);
+      runtime.logger.warn("[lorebook-manager] Could not read settings for chat %s: %s", chatId, error);
       return null;
     }),
   ]);
   const location = resolveLiveLocation(request, messages, gameStates);
   // Every card in the chat counts as active, like the Engine's scan; the generation's targets come first so
   // `{{char}}` names the one who speaks.
-  const activeCharacterIds = [...new Set([...(request.targetCharacterIds ?? []), ...(chat?.characterIds ?? [])])];
+  const activeCharacterIds = [...new Set([...(request.characterIds ?? []), ...(chat?.characterIds ?? [])])];
   const personaId = request.personaId ?? chat?.personaId ?? null;
-  const lorebookIds = new Set(compendium.lorebookIds);
   const settings = compendium.retrievalSettings;
   const stateFields = cardStateFields(packageSettings?.sheets);
   const vectorSources: EntryVectorSource[] | undefined = settings.semanticEnabled ? [] : undefined;
@@ -478,9 +478,12 @@ export async function contributeLiveLore(request: LivePromptContextRequest): Pro
     : "";
 
   const reuseKey = turnKey([
-    request.chatId,
-    request.mode,
-    request.wrapFormat ?? null,
+    chatId,
+    mode,
+    request.regenerateMessageId,
+    request.currentLocation,
+    request.presetOutletNames,
+    packageSettings?.placement,
     compendium.id,
     settings,
     stateFields,
@@ -494,26 +497,22 @@ export async function contributeLiveLore(request: LivePromptContextRequest): Pro
   ]);
   const reused = readReusableTurn(reuseKey, Date.now());
   if (reused) {
-    if (request.preview !== true)
-      void recordLiveRun(request.chatId, {
+    if (request.previewOnly !== true)
+      void recordLiveRun(chatId, {
         ...reused.record,
         at: new Date().toISOString(),
         reused: true,
         totalMs: Date.now() - startedAt,
       }).catch((error) =>
-        runtime.logger.warn(
-          "[lorebook-manager] Could not record the retrieval run for chat %s: %s",
-          request.chatId,
-          error,
-        ),
+        runtime.logger.warn("[lorebook-manager] Could not record the retrieval run for chat %s: %s", chatId, error),
       );
     runtime.logger.debug(
       "[lorebook-manager] Chat %s: reused the earlier run (%d entries), %d ms",
-      request.chatId,
+      chatId,
       reused.record.activated.length,
       Date.now() - startedAt,
     );
-    return reused.text;
+    return reused.result;
   }
   // Meaning match never fails the turn: on a timeout or error Stage 1 runs on text alone, and the run says why.
   const semantic = vectorSources ? await semanticScoresFor(vectorSources, [meaningText, meaningReplies]) : null;
@@ -546,13 +545,14 @@ export async function contributeLiveLore(request: LivePromptContextRequest): Pro
   );
   // Stage 2 checks only the loose picks (shared words or meaning), and keeps them whenever it can't answer.
   const gate = await runStage2Gate(settings, stage1, {
-    chatId: request.chatId,
-    mode: request.mode,
+    chatId: chatId,
+    mode,
     queryMessages,
     chatConnectionId: chat?.connectionId ?? null,
     startedAt,
   });
   const result = gate.result;
+  const planned = planLorebookPlacement(result.activated, packageSettings?.placement, request.presetOutletNames ?? []);
 
   const semanticInfo = semantic?.info ?? { ...SEMANTIC_OFF };
   const record = toLiveRunRecord(
@@ -563,19 +563,16 @@ export async function contributeLiveLore(request: LivePromptContextRequest): Pro
     location?.info ?? null,
     gate.info,
     Date.now() - startedAt,
+    planned.items,
   );
-  if (request.preview !== true)
-    void recordLiveRun(request.chatId, record).catch((error) =>
-      runtime.logger.warn(
-        "[lorebook-manager] Could not record the retrieval run for chat %s: %s",
-        request.chatId,
-        error,
-      ),
+  if (request.previewOnly !== true)
+    void recordLiveRun(chatId, record).catch((error) =>
+      runtime.logger.warn("[lorebook-manager] Could not record the retrieval run for chat %s: %s", chatId, error),
     );
 
   runtime.logger.debug(
     "[lorebook-manager] Chat %s: %d entries, ~%d tok · Stage 1 %d ms · meaning %s %d ms · gate %s%s · %d ms total",
-    request.chatId,
+    chatId,
     result.activated.length,
     record.totalTokens,
     record.durationMs,
@@ -588,7 +585,8 @@ export async function contributeLiveLore(request: LivePromptContextRequest): Pro
     record.totalMs ?? Date.now() - startedAt,
   );
 
-  const text = formatLiveLore(result, payload, { activeCharacterIds, personaId, wrapFormat: request.wrapFormat });
-  if (!degraded(semanticInfo, gate.info)) writeReusableTurn(reuseKey, { at: Date.now(), text, record });
-  return text;
+  const providerResult = { entries: planned.contributions };
+  if (!degraded(semanticInfo, gate.info))
+    writeReusableTurn(reuseKey, { at: Date.now(), result: providerResult, record });
+  return providerResult;
 }

@@ -2,11 +2,11 @@
   "schemaVersion": 2,
   "capabilityApi": {
     "major": 1,
-    "minor": 820
+    "minor": 840
   },
   "builtAgainst": {
     "engineVersion": "2.5.2",
-    "engineCommit": "6086825a1e91c5301bb4da80d4f919597186efab"
+    "engineCommit": "463b0a007cd4f3e073c70606ad8221fcc9790409"
   },
   "id": "lorebook-manager",
   "name": "Lorebook Manager",
@@ -44,13 +44,13 @@
     },
     {
       "path": "server.mjs",
-      "sha256": "0bfe14161faf729b13996959b3b24151cc9a27655290cfa41ee684397cbe624a",
-      "bytes": 141594
+      "sha256": "694196bc98be27d90c20843b0c8868bc95d4301d8456c84cbf3341066c75f0c7",
+      "bytes": 147369
     },
     {
       "path": "client.js",
-      "sha256": "e00653e12f553ddc55aaf25699d12273fba2a52ec605b7edf7e606ca50fc7a36",
-      "bytes": 308424
+      "sha256": "885ac0500b77e88fed7eda091c198d5db1683a9b524723109ec6f5c36e17ccdf",
+      "bytes": 321988
     }
   ],
   "permissions": [

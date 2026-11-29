@@ -2,7 +2,11 @@ import type { FastifyPluginAsync } from "fastify";
 import { claimLorebooksForChat, refreshLiveClaims, resetLiveClaims } from "./live-claims.js";
 import { stopCrawler } from "./crawler.js";
 import { resumeArchivist, stopArchivist } from "./archivist.js";
-import { contributeLiveLore, type LivePromptContextRequest } from "./live-retrieval.js";
+import {
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
+  type LiveLorebookProviderResult,
+} from "./live-retrieval.js";
 import { configureLorebookManagerRuntime, type LorebookManagerRuntimeHost } from "./package-runtime.js";
 import { lorebookManagerRoutes, setLiveRetrievalRegistered } from "./routes.js";
 import { LIVE_CONTRIBUTOR_TIMEOUT_MS } from "./stage2-gate.js";
@@ -11,11 +15,11 @@ type ActivationContext = {
   api: {
     runtime: LorebookManagerRuntimeHost;
     registerPrivilegedRoutes(routes: FastifyPluginAsync, options: { prefix: string }): Promise<() => void>;
-    registerPromptContext?(
-      contributor: (request: LivePromptContextRequest) => Promise<string | null>,
+    registerLorebookProvider?(
+      contributor: (request: LiveLorebookProviderRequest) => Promise<LiveLorebookProviderResult>,
       options?: { timeoutMs?: number },
     ): () => void;
-    /** Capability API 1.839. */
+    /** Capability API 1.840. */
     registerLorebookClaims?(
       resolver: (request: { chatId: string; chatMeta?: Record<string, unknown> }) => readonly string[] | null,
     ): () => void;
@@ -25,18 +29,18 @@ type ActivationContext = {
 let ready = false;
 
 /**
- * Live retrieval needs lorebook claims (Capability API 1.839): without them the Engine would inject the bound
+ * Live retrieval needs lorebook claims (Capability API 1.840): without them the Engine would inject the bound
  * Compendium's books a second time. On older Engines it stays off; the graph, Simulate and Compendiums still work.
  */
 async function registerLiveRetrieval(api: ActivationContext["api"], releases: Array<() => void>) {
-  if (typeof api.registerLorebookClaims !== "function" || typeof api.registerPromptContext !== "function") {
-    api.runtime.logger.info("[lorebook-manager] Live retrieval needs Capability API 1.839; it stays off");
+  if (typeof api.registerLorebookClaims !== "function" || typeof api.registerLorebookProvider !== "function") {
+    api.runtime.logger.info("[lorebook-manager] Live retrieval needs Capability API 1.840; it stays off");
     return;
   }
   releases.push(api.registerLorebookClaims(claimLorebooksForChat));
   // 5 s (the Engine's cap) so a Stage 2 gate has room; the gate keeps its own shorter deadline, and an Instant
   // Compendium still answers in milliseconds.
-  releases.push(api.registerPromptContext(contributeLiveLore, { timeoutMs: LIVE_CONTRIBUTOR_TIMEOUT_MS }));
+  releases.push(api.registerLorebookProvider(provideLiveLore, { timeoutMs: LIVE_CONTRIBUTOR_TIMEOUT_MS }));
   setLiveRetrievalRegistered(true);
   releases.push(() => setLiveRetrievalRegistered(false));
 }

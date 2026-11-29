@@ -1,3 +1,7 @@
+import {
+  planLorebookPlacement,
+  normalizePlacementSettings,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
 import assert from "node:assert/strict";
 import {
   representedCardIds,
@@ -28,8 +32,8 @@ import type {
   LmGraphPayload,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import {
-  contributeLiveLore,
-  formatLiveLore,
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import { gateCandidates } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
 import { crawlerUserPrompt } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/crawler.js";
@@ -218,8 +222,9 @@ assert.equal(sameNameCards.activated[0]?.injectedContent, item.injectedContent);
 assert.equal(item.tokens, estimateEntryTokens({ name: stub.name, content: item.injectedContent! }));
 assert.equal(gateCandidates(result).length, 0);
 assert.equal(
-  formatLiveLore(result, payload, { activeCharacterIds: ["aster"] }),
-  `<world_info>\n${item.injectedContent}\n</world_info>`,
+  planLorebookPlacement(result.activated, normalizePlacementSettings({ headingMode: "never" })).contributions[0]
+    ?.content,
+  item.injectedContent,
 );
 for (const content of ["Status: ", "Repeated card prose.", "Note: this is not a sheet", "Age: 30\nAppearance: Tall"]) {
   const suppressed = run({ ...stub, content });
@@ -234,8 +239,9 @@ const inactive = run(stub, []);
 assert.ok(inactive.activated[0]?.reasons.some((reason) => reason.kind === "keyword"));
 assert.equal(inactive.activated[0]?.injectedContent, undefined);
 assert.equal(
-  formatLiveLore(inactive, payload, { activeCharacterIds: [] }),
-  `<world_info>\n${stub.content.trim()}\n</world_info>`,
+  planLorebookPlacement(inactive.activated, normalizePlacementSettings({ headingMode: "always" })).contributions[0]
+    ?.content,
+  `<${stub.name}>:\n${stub.content}`,
 );
 for (const change of [
   { enabled: false },
@@ -694,7 +700,9 @@ async function main() {
     });
     const liveResult = simulateLorebookRetrieval(livePayload, input);
     assert.ok(
-      formatLiveLore(liveResult, livePayload, { activeCharacterIds: ["aster"] })?.includes("Aster, current state:"),
+      planLorebookPlacement(liveResult.activated, undefined).contributions[0]?.content?.includes(
+        "Aster, current state:",
+      ),
     );
     const originalContent = entry.content;
     entry.content = "Appearance: Tall\nStatus: Wounded\nCurrently: Resting\nMood: Hopeful";
@@ -702,13 +710,27 @@ async function main() {
       chatId: "chat",
       chatMeta: { enableAgents: true, activeAgentIds: ["lorebook-manager"] },
       mode: "roleplay",
-      preview: true,
+      previewOnly: true,
     };
-    const customLive = await contributeLiveLore(liveRequest);
+    const provided = await provideLiveLore({
+      characterIds: [],
+      activeLorebookIds: [],
+      excludedLorebookIds: [],
+      scanMessages: [],
+      ...liveRequest,
+    });
+    const cardContribution = provided.entries.find((e) => e.id?.startsWith("card-state:"));
+    assert.ok(cardContribution, "active stub emits an inline card-state contribution");
+    assert.equal(
+      Object.hasOwn(cardContribution, "entryId"),
+      false,
+      "the stub's DB exclude filter must not hide inline card state",
+    );
+    const customLive = await provideLoreText(liveRequest);
     assert.match(customLive!, /Aster, current state:\nStatus: Wounded\nMood: Hopeful/);
     assert.doesNotMatch(customLive!, /Appearance:|Currently:/);
     await saveSettings(documents, { sheets: { cardState: [] } });
-    const emptyLive = await contributeLiveLore(liveRequest);
+    const emptyLive = await provideLoreText(liveRequest);
     assert.ok(emptyLive, "an empty card-state list still sends the other lore");
     assert.doesNotMatch(
       emptyLive ?? "",
@@ -903,3 +925,14 @@ main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+
+async function provideLoreText(request: Partial<LiveLorebookProviderRequest>): Promise<string> {
+  const result = await provideLiveLore({
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+    ...request,
+  });
+  return result.entries.map((entry) => entry.content ?? entry.name ?? "").join("\n\n");
+}

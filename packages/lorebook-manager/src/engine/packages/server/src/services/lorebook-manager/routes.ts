@@ -307,6 +307,12 @@ export async function buildLorebookManagerGraphPayload(
         useRegex: entry.useRegex === true,
         matchWholeWords: entry.matchWholeWords !== false,
         caseSensitive: entry.caseSensitive === true,
+        position: typeof entry.position === "number" ? entry.position : 0,
+        depth: typeof entry.depth === "number" ? entry.depth : 4,
+        role: entry.role === "user" || entry.role === "assistant" ? entry.role : "system",
+        outletName: asString(entry.outletName),
+        group: asString(entry.group),
+        groupWeight: typeof entry.groupWeight === "number" ? entry.groupWeight : null,
         order: typeof entry.order === "number" ? entry.order : 100,
         characterFilterMode: parseFilterMode(entry.characterFilterMode),
         characterFilterIds: parseStringArray(entry.characterFilterIds),
@@ -525,6 +531,13 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       if (typeof body.selectiveLogic === "string" && body.selectiveLogic.trim()) {
         patch.selectiveLogic = body.selectiveLogic.trim();
       }
+      for (const key of ["position", "depth", "order", "groupWeight"] as const) {
+        if (typeof body[key] === "number" && Number.isFinite(body[key])) patch[key] = body[key];
+      }
+      if (body.groupWeight === null) patch.groupWeight = null;
+      if (body.role === "system" || body.role === "user" || body.role === "assistant") patch.role = body.role;
+      for (const key of ["outletName", "group"] as const)
+        if (typeof body[key] === "string") patch[key] = body[key].trim();
       const entry = await runtime.resources.createLorebookEntry(lorebookId, patch);
       return { entry };
     } catch (error) {
@@ -821,6 +834,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         crawler: body.crawler,
         prompts: body.prompts,
         sheets: body.sheets,
+        placement: body.placement,
         expectedRevision: parseExpectedRevision(body.expectedRevision),
       });
       await refreshLiveClaimsSafely();

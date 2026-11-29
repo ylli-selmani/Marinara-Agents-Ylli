@@ -1,3 +1,4 @@
+import { EntryPlacementFields, entryPlacement, type EntryPlacement } from "./PlacementFields";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { LmSelect } from "./LmSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -114,6 +115,7 @@ export function EntryReaderModal({
   const [content, setContent] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [constant, setConstant] = useState(false);
+  const [placement, setPlacement] = useState<EntryPlacement>(() => entryPlacement());
   const [selective, setSelective] = useState(false);
   const [selectiveLogic, setSelectiveLogic] = useState<EngineSelectiveLogic>("and");
   const lastNodeRef = useRef<string | null>(null);
@@ -122,7 +124,7 @@ export function EntryReaderModal({
 
   // Draft values as loaded; Save sends only fields that differ, so a stale draft can't overwrite
   // edits made elsewhere and untouched keys never go through the comma split/join round-trip.
-  const baselineRef = useRef<Record<string, string | boolean>>({});
+  const baselineRef = useRef<Record<string, unknown>>({});
 
   const resetDraftFromNode = useCallback((target: LmGraphNode) => {
     const logic = target.nodeType === "lore" ? toEngineSelectiveLogic(target.selectiveLogic) : "and";
@@ -139,11 +141,13 @@ export function EntryReaderModal({
             constant: target.constant,
             selective: target.selective === true,
             selectiveLogic: logic,
+            ...entryPlacement(target),
           }
         : { name: target.name, description: target.description };
     setName(target.name);
     setDescription(target.description);
     if (target.nodeType === "lore") {
+      setPlacement(entryPlacement(target));
       setTag(target.tag);
       setKeysText(target.keys.join(", "));
       setSecondaryKeysText(target.secondaryKeys.join(", "));
@@ -195,6 +199,7 @@ export function EntryReaderModal({
   const editTemplateFields = editResolvedFamily ? sheetFields(editResolvedFamily) : [];
 
   const draft = {
+    ...placement,
     name,
     tag,
     keysText,
@@ -301,6 +306,9 @@ export function EntryReaderModal({
     if (!isLore || busy) return;
     const base = baselineRef.current;
     const patch: LmEntryPatch = {};
+    for (const key of Object.keys(placement) as Array<keyof EntryPlacement>) {
+      if (placement[key] !== base[key]) Object.assign(patch, { [key]: entryPlacement(placement)[key] });
+    }
     if (name !== base.name) patch.name = name.trim() || node.name;
     if (tag !== base.tag) patch.tag = tag.trim();
     if (keysText !== base.keysText) patch.keys = parseCommaSeparatedList(keysText);
@@ -325,7 +333,7 @@ export function EntryReaderModal({
 
   const subtitle =
     node.nodeType === "lore"
-      ? `${node.lorebookName}${node.tag ? ` · tag:${node.tag}` : node.inferredFamily ? ` · ${node.lorebookCategory} book` : ""}`
+      ? `${node.lorebookName}${node.position === 2 ? ` · @Depth ${node.depth ?? 4}` : node.position === 7 ? ` · Outlet: ${node.outletName ?? ""}` : ""}${node.group?.trim() ? ` · Group: ${node.group}` : ""}${node.tag ? ` · tag:${node.tag}` : node.inferredFamily ? ` · ${node.lorebookCategory} book` : ""}`
       : node.nodeType === "lorebook"
         ? `Lorebook · ${node.entryCount} entries`
         : node.nodeType;
@@ -510,6 +518,7 @@ export function EntryReaderModal({
           />
         </label>
 
+        <EntryPlacementFields value={placement} onChange={setPlacement} disabled={busy} />
         <label className="block space-y-1">
           <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
           <textarea
@@ -775,6 +784,7 @@ export function CreateEntryModal({
   const [content, setContent] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [constant, setConstant] = useState(false);
+  const [placement, setPlacement] = useState<EntryPlacement>(() => entryPlacement());
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -795,6 +805,7 @@ export function CreateEntryModal({
     setContent("");
     setEnabled(true);
     setConstant(false);
+    setPlacement(entryPlacement());
     setErrorMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -848,6 +859,7 @@ export function CreateEntryModal({
     setErrorMsg(null);
     try {
       const id = await createEntryApi({
+        ...entryPlacement(placement),
         lorebookId,
         name: name.trim(),
         tag: tag.trim(),
@@ -1001,6 +1013,7 @@ export function CreateEntryModal({
         />
       </label>
 
+      <EntryPlacementFields value={placement} onChange={setPlacement} disabled={saving} />
       <label className="block space-y-1">
         <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
         <textarea

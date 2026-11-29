@@ -91,7 +91,7 @@ const PACKAGE_BUILT_AGAINST = Object.freeze({
 // chat-activity slot, so an Engine without it refuses the manifest instead of dropping the Agent activity card.
 const LONG_TERM_MEMORY_CAPABILITY_API = Object.freeze({ major: 1, minor: 820 });
 // 1.820 for the chat-activity slot (the Archivist's card in a chat's Agent activity panel).
-const LOREBOOK_MANAGER_CAPABILITY_API = Object.freeze({ major: 1, minor: 820 });
+const LOREBOOK_MANAGER_CAPABILITY_API = Object.freeze({ major: 1, minor: 840 });
 // Capability API 1.819 gives packages characters on api.runtime.resources and the `character-write` permission
 // (Pasta-Devs/Marinara-Engine#9043), so Calls, Noodle and Slurp stop bundling the Engine's characters storage
 // (Pasta-Devs/Marinara-Agents#2242). Built against the Engine commit that added it.

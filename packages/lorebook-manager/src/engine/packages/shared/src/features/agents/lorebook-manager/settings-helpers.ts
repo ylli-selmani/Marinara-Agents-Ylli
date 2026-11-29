@@ -1,3 +1,4 @@
+import { normalizePlacementSettings } from "./placement.js";
 import { normalizeStopwordList } from "./retrieval.js";
 import type {
   LmArchivistMode,
@@ -184,6 +185,7 @@ export function defaultSettings(): LmSettings {
     crawler: normalizeCrawlerSettings({}),
     prompts: {},
     sheets: {},
+    placement: normalizePlacementSettings(undefined),
     revision: 0,
     updatedAt: "",
   };

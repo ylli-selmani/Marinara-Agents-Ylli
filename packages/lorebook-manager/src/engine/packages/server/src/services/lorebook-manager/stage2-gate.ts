@@ -1,3 +1,4 @@
+import { compareMutexCandidates } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import {
   entryNeedsGates,
   representedEntityRefs,
@@ -307,7 +308,66 @@ function withoutRejected(result: LmRetrievalResult, rejected: ReadonlySet<string
           }
         : item,
     );
-  return { ...result, activated, totalTokens: activated.reduce((sum, item) => sum + item.tokens, 0) };
+  const droppedGroups = new Set(
+    result.activated
+      .filter((item) => gone.has(item.entry.ref))
+      .map((item) => item.entry.group?.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const groupKey = (item: LmRetrievalActivatedItem) => item.entry.group?.trim().toLowerCase();
+  const blocked = new Set([
+    ...gone,
+    ...result.suppressed.filter((item) => item.reason !== "group_excluded").map((item) => item.entry.ref),
+  ]);
+  const fallbacks = result.suppressed
+    .filter((item) => item.reason === "group_excluded" && item.candidate)
+    .map((item) => item.candidate!)
+    .sort(compareMutexCandidates);
+  for (const fallback of fallbacks) {
+    const group = groupKey(fallback);
+    if (
+      !group ||
+      !droppedGroups.has(group) ||
+      blocked.has(fallback.entry.ref) ||
+      activated.some((item) => groupKey(item) === group)
+    )
+      continue;
+    if (activated.reduce((sum, item) => sum + item.tokens, 0) + fallback.tokens > result.tokenBudget) continue;
+    const bookCap = result.bookTokenBudgets?.[fallback.entry.lorebookId];
+    if (
+      bookCap !== undefined &&
+      activated
+        .filter((item) => item.entry.lorebookId === fallback.entry.lorebookId)
+        .reduce((sum, item) => sum + item.tokens, 0) +
+        fallback.tokens >
+        bookCap
+    )
+      continue;
+    if (
+      fallback.tier === "graph_1hop" &&
+      result.maxOneHop !== undefined &&
+      activated.filter((item) => item.tier === "graph_1hop").length >= result.maxOneHop
+    )
+      continue;
+    const withFallback = { ...result, activated: [...activated, fallback] };
+    if (orphanedByRejection(withFallback, gone).includes(fallback.entry.ref)) continue;
+    activated.push(fallback);
+  }
+  const activeRefs = new Set(activated.map((item) => item.entry.ref));
+  return {
+    ...result,
+    activated,
+    suppressed: result.suppressed
+      .filter((item) => !activeRefs.has(item.entry.ref))
+      .map((item) => {
+        if (item.reason !== "group_excluded") return item;
+        const winner = activated.find((active) => groupKey(active) === item.entry.group?.trim().toLowerCase());
+        return winner
+          ? { ...item, detail: `Replaced by "${winner.entry.name}" in group "${winner.entry.group}"` }
+          : item;
+      }),
+    totalTokens: activated.reduce((sum, item) => sum + item.tokens, 0),
+  };
 }
 
 /**

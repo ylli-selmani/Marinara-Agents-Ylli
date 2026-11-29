@@ -15,7 +15,10 @@ import {
   setChatCompendiumBinding,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
 import { refreshLiveClaims } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
-import { contributeLiveLore } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
+import {
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import {
   configureLorebookManagerRuntime,
   type LorebookManagerDecisionHost,
@@ -499,7 +502,6 @@ async function liveCase() {
       chatId: "sea",
       chatMeta: { enableAgents: true, activeAgentIds: ["lorebook-manager"] },
       mode: "roleplay",
-      wrapFormat: "none" as const,
     };
     messages = [
       {
@@ -511,18 +513,18 @@ async function liveCase() {
       },
     ];
     // The first turn may lack vectors (they index in the background); settle, then run the turn that counts.
-    await contributeLiveLore({ ...request, preview: true });
+    await provideLoreText({ ...request, previewOnly: true });
     await settleBackgroundIndexing();
     resetGateVerdicts();
     decisionCalls = 0;
 
     // Peek first: it asks once and records nothing.
-    const peek = await contributeLiveLore({ ...request, preview: true });
+    const peek = await provideLoreText({ ...request, previewOnly: true });
     assert.doesNotMatch(peek ?? "", /Gales churn/u, "the Decision model turned the meaning-only pick down");
     assert.match(peek ?? "", /The anchor holds\./u, "a keyword hit is never checked");
     assert.equal(decisionCalls, 1);
     // The real turn reuses Peek's run (turn reuse), so Peek showed exactly what is sent.
-    const lore = await contributeLiveLore(request);
+    const lore = await provideLoreText(request);
     assert.equal(lore, peek);
     assert.equal(decisionCalls, 1, "no second call for the same scene");
     // A swipe of that reply: the same messages before it, so the same lore and still no call (round 3: swipes differed).
@@ -536,14 +538,14 @@ async function liveCase() {
         createdAt: "2026-11-26T00:00:01Z",
       },
     ];
-    assert.equal(await contributeLiveLore({ ...request, regenerateMessageId: "r1" }), peek);
+    assert.equal(await provideLoreText({ ...request, regenerateMessageId: "r1" }), peek);
     assert.equal(decisionCalls, 1, "a swipe runs nothing again");
     messages = messages.slice(0, 1);
     await new Promise((resolve) => setTimeout(resolve, 20));
     const run = (documents.docs.get("live_run:sea")?.data as { runs?: Array<Record<string, any>> })?.runs?.[0];
     assert.equal(run?.gate?.mode, "decision");
-    assert.equal(run?.reused, true, "the turn after Peek reuses its run");
-    assert.equal(run?.gate?.status, "used", "with the gate result Peek got");
+    assert.equal(run?.reused, undefined, "regenerateMessageId invalidates the placement turn cache");
+    assert.equal(run?.gate?.status, "cached", "the unchanged scene still reuses the gate verdict");
     assert.deepEqual(run?.gate?.dropped, [{ ref: "lore:gale", name: "Gale Sea" }]);
     assert.equal(typeof run?.totalMs, "number");
     assert.ok(run!.totalMs >= run!.durationMs - 1, "the whole turn includes Stage 1");
@@ -560,7 +562,7 @@ async function liveCase() {
         createdAt: "2026-11-26T00:00:02Z",
       },
     ];
-    assert.match((await contributeLiveLore(request)) ?? "", /Gales churn/u);
+    assert.match((await provideLoreText(request)) ?? "", /Gales churn/u);
   } finally {
     await settleBackgroundIndexing();
     release();
@@ -577,3 +579,14 @@ main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+
+async function provideLoreText(request: Partial<LiveLorebookProviderRequest>): Promise<string> {
+  const result = await provideLiveLore({
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+    ...request,
+  });
+  return result.entries.map((entry) => entry.content ?? entry.name ?? "").join("\n\n");
+}

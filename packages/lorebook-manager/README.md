@@ -4,9 +4,9 @@ Lorebook Manager adds an interactive graph workbench over your existing Marinara
 
 ## Before you start
 
-Lorebook Manager requires Marinara Engine `>=2.5.2 <4.0.0` (Capability API `1.390`) and supports Conversation, Roleplay, and Game modes (`agents.json`).
+Lorebook Manager requires Marinara Engine `>=2.5.2 <4.0.0` (Capability API `1.840`) and supports Conversation, Roleplay, and Game modes (`agents.json`).
 
-In this release (`runtimeDisabled: true`), you can organize, tag, edit, and link lorebooks from the workbench, while pre-generation chat retrieval and post-turn lorebook updates remain disabled until the runtime pipeline is finished. Lorebook Manager does not duplicate World Maps locations; once runtime retrieval is turned on, it is designed to read World Maps location state and coordinate with Engine `current_location` activations so location-linked entries are not injected twice.
+Add Lorebook Manager to a chat and bind a Compendium to enable live retrieval over its books. The package selects entries and hands their placement to Engine, which resolves macros, includes, preset outlets and wrappers. World Maps location state can activate linked location entries. The Archivist runs after turns when enabled in Settings.
 
 ## Install and open
 
@@ -55,6 +55,16 @@ Each explicit ID link stores one of these relation labels in `entry.relationship
 | `rival_of`   | Symmetric (`Both ways`) | Mutual link between rivals                             | Soft social candidate for Stage 2 filtering                                                        |
 | `related_to` | Symmetric (`Both ways`) | General two-way link                                   | Lightest fallback connection and graph navigation                                                  |
 | `represents` | Directed                | Entry to Character Card (`Izuku entry` → `Izuku`)      | Sends only populated card-state lines while the card is active; the card inherits the stub's links |
+
+## Placement and entry headings
+
+Open **Settings → Placement** to choose entry headings and arrange groups in **Before**, **After**, or **Outlet only**. Drag a group to move it, or use **Up**, **Down**, and **Move to**. Custom tags and outlets from loaded entries appear alongside the built-in groups. Save settings to apply edits; **Discard changes** and **Reset to defaults** also cover placement.
+
+Each group has an outlet name, an optional wrapper tag, and a master entry that goes first. A matching preset `{{outlet::name}}` takes priority over the group's slot. **Outlet only** sends entries only when that outlet is present in the preset. Entries placed at **@Depth** keep their depth and message role. Unconfigured custom tags follow the default slot.
+
+Use **Edit entry → Placement & Mutual Exclusion** to set position, order, depth or outlet, and mutex group and weight. Within a mutex group, higher weight wins (blank means 100). At equal weight, a non-constant entry beats a constant, followed by retrieval score, lower order and name. If the preferred entry cannot activate or Stage 2 rejects it, an eligible fallback can take its place within the token budget.
+
+**Settings → Simulate** shows resolved slots and heading previews. Enter comma-separated **Active preset outlets** to test a preset, and use **Sort by placement** to compare ordering. **Activity** shows where entries from live runs landed.
 
 ## When something goes wrong
 

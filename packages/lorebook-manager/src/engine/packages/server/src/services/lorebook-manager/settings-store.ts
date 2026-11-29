@@ -1,3 +1,4 @@
+import { normalizePlacementSettings } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   normalizeSheetOverrides,
   type LmSheetOverrides,
@@ -30,6 +31,7 @@ export interface SaveSettingsInput {
   prompts?: Partial<Record<keyof LmPromptOverrides, string | null>>;
   /** A supplied map replaces all sheet overrides; an absent map keeps them. */
   sheets?: LmSheetOverrides;
+  placement?: LmSettings["placement"];
   /** The revision the caller saw (0 = never saved). A newer one answers 409. */
   expectedRevision?: number;
 }
@@ -47,6 +49,7 @@ function toSettings(doc: LorebookManagerDocumentRecord | null): LmSettings {
     crawler: normalizeCrawlerSettings(data.crawler),
     prompts: normalizePromptOverrides(data.prompts),
     sheets: normalizeSheetOverrides(data.sheets),
+    placement: normalizePlacementSettings(data.placement),
     revision: doc.revision,
     updatedAt: doc.updatedAt,
   };
@@ -59,7 +62,7 @@ export async function getSettings(documents: LorebookManagerDocumentStore): Prom
 
 async function writeSettings(
   documents: LorebookManagerDocumentStore,
-  next: Pick<LmSettings, "recall" | "archivist" | "crawler" | "prompts" | "sheets">,
+  next: Pick<LmSettings, "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "placement">,
   expectedRevision: number | undefined,
 ): Promise<LmSettings> {
   const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, SETTINGS_DOC_ID);
@@ -74,6 +77,7 @@ async function writeSettings(
     crawler: next.crawler,
     prompts: next.prompts,
     sheets: next.sheets,
+    placement: normalizePlacementSettings(next.placement),
   };
   if (!existing) {
     const created = await documents.create({
@@ -119,6 +123,7 @@ export async function saveSettings(
       crawler: input.crawler
         ? normalizeCrawlerSettings({ ...current.crawler, ...input.crawler }, current.crawler)
         : current.crawler,
+      placement: input.placement !== undefined ? normalizePlacementSettings(input.placement) : current.placement,
       sheets: input.sheets !== undefined ? normalizeSheetOverrides(input.sheets) : current.sheets,
       prompts: input.prompts ? normalizePromptOverrides({ ...current.prompts, ...input.prompts }) : current.prompts,
     },

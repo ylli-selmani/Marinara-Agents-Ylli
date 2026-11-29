@@ -37,7 +37,10 @@ import {
   refreshLiveClaims,
   resetLiveClaims,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
-import { contributeLiveLore } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
+import {
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import {
   applyProposal,
   appendProposalFieldEdits,
@@ -1469,9 +1472,9 @@ async function main() {
     // ── The contributor arms the job on a real turn, never on a preview; stopping clears it. ──
     await saveSettings(documents, { archivist: { mode: "suggest" } });
     const request = { chatId: "chat-1", chatMeta: JSON.parse(ADDED) as Record<string, unknown>, mode: "roleplay" };
-    await contributeLiveLore({ ...request, preview: true });
+    await provideLoreText({ ...request, previewOnly: true });
     assert.equal(isArchivistArmed("chat-1"), false, "a Peek arms nothing");
-    await contributeLiveLore(request);
+    await provideLoreText(request);
     assert.equal(isArchivistArmed("chat-1"), true);
     await stopArchivist();
     assert.equal(isArchivistArmed("chat-1"), false);
@@ -1492,3 +1495,14 @@ main()
     console.error(error);
     process.exitCode = 1;
   });
+
+async function provideLoreText(request: Partial<LiveLorebookProviderRequest>): Promise<string> {
+  const result = await provideLiveLore({
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+    ...request,
+  });
+  return result.entries.map((entry) => entry.content ?? entry.name ?? "").join("\n\n");
+}

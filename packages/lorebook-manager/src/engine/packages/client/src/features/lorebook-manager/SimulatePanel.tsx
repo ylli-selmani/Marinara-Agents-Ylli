@@ -1,3 +1,4 @@
+import { planLorebookPlacement } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, FileText, Network, RotateCcw, Sparkles } from "lucide-react";
@@ -133,6 +134,8 @@ export function SimulatePanel({
 }: SimulatePanelProps) {
   const fillRef = useFillHeight<HTMLDivElement>({ enabled: !embedded });
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
+  const [presetOutlets, setPresetOutlets] = useState("");
+  const [placementView, setPlacementView] = useState(false);
   const [showSuppressed, setShowSuppressed] = useState(true);
   const [readerState, setReaderState] = useState<{ ref: string; mode: "read" | "edit" } | null>(null);
 
@@ -200,6 +203,25 @@ export function SimulatePanel({
       ),
     [payload, config, managedLorebookIds, semanticInfo, semanticQuery.data, settingsQuery.data?.sheets],
   );
+
+  const planned = useMemo(
+    () =>
+      planLorebookPlacement(
+        result.activated,
+        settingsQuery.data?.placement,
+        presetOutlets
+          .split(",")
+          .map((name) => name.trim())
+          .filter(Boolean),
+      ),
+    [result.activated, settingsQuery.data?.placement, presetOutlets],
+  );
+  const displayItems = placementView
+    ? [...planned.items].sort(
+        (a, b) =>
+          a.slotLabel.localeCompare(b.slotLabel) || (a.contribution.order ?? 100) - (b.contribution.order ?? 100),
+      )
+    : planned.items;
 
   const activeCardSet = useMemo(() => new Set(config.activeCharacterIds), [config.activeCharacterIds]);
   const nodesByRef = useMemo(() => new Map(payload.nodes.map((node) => [node.ref, node])), [payload.nodes]);
@@ -338,6 +360,17 @@ export function SimulatePanel({
         ) : null}
 
         <label className="block space-y-1 text-xs">
+          <span className="font-medium text-[var(--muted-foreground)]">
+            Active preset outlets (comma-separated, optional)
+          </span>
+          <input
+            className="mari-chrome-field w-full rounded p-2 text-xs"
+            value={presetOutlets}
+            placeholder="memory_fragments, character"
+            onChange={(event) => setPresetOutlets(event.target.value)}
+          />
+        </label>
+        <label className="block space-y-1 text-xs">
           <span className="font-medium text-[var(--muted-foreground)]">Simulated active location (optional)</span>
           <input
             type="text"
@@ -440,6 +473,14 @@ export function SimulatePanel({
             </div>
           </div>
 
+          <label className="flex items-center gap-1.5 text-xs">
+            <input
+              type="checkbox"
+              checked={placementView}
+              onChange={(event) => setPlacementView(event.target.checked)}
+            />{" "}
+            Sort by placement
+          </label>
           <button
             type="button"
             disabled={result.activated.length === 0 && result.suppressed.length === 0}
@@ -478,70 +519,83 @@ export function SimulatePanel({
           </div>
         ) : (
           <div className="space-y-1.5">
-            {result.activated.map((item) => (
-              <div
-                key={item.entry.ref}
-                className="space-y-1 rounded border border-[var(--border)] bg-[var(--background)]/40 px-2.5 py-2 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
+            {displayItems.map((plannedItem) => {
+              const item = plannedItem.item;
+              return (
+                <div
+                  key={item.entry.ref}
+                  className="space-y-1 rounded border border-[var(--border)] bg-[var(--background)]/40 px-2.5 py-2 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setReaderState({ ref: item.entry.ref, mode: "read" })}
+                          className="truncate text-left font-medium hover:underline"
+                        >
+                          {item.entry.name}
+                        </button>
+                        <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+                          {item.entry.lorebookName} · {TIER_LABEL[item.tier]}
+                        </span>
+                        <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+                          {plannedItem.slotLabel}{" "}
+                          {plannedItem.contribution.groupTag ? `<${plannedItem.contribution.groupTag}>` : ""}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-[var(--muted-foreground)]">
+                      <span className="tabular-nums">~{item.tokens} tok</span>
                       <button
                         type="button"
+                        title="Read or edit inline"
+                        aria-label={`Read ${item.entry.name}`}
                         onClick={() => setReaderState({ ref: item.entry.ref, mode: "read" })}
-                        className="truncate text-left font-medium hover:underline"
+                        className="p-0.5 hover:text-[var(--foreground)]"
                       >
-                        {item.entry.name}
+                        <FileText size="0.8rem" />
                       </button>
-                      <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
-                        {item.entry.lorebookName} · {TIER_LABEL[item.tier]}
-                      </span>
+                      <button
+                        type="button"
+                        title="Show in Graph"
+                        aria-label={`Show ${item.entry.name} in Graph`}
+                        onClick={() => onInspectNode(item.entry.ref)}
+                        className="p-0.5 hover:text-[var(--foreground)]"
+                      >
+                        <Network size="0.8rem" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-[var(--muted-foreground)]">
-                    <span className="tabular-nums">~{item.tokens} tok</span>
-                    <button
-                      type="button"
-                      title="Read or edit inline"
-                      aria-label={`Read ${item.entry.name}`}
-                      onClick={() => setReaderState({ ref: item.entry.ref, mode: "read" })}
-                      className="p-0.5 hover:text-[var(--foreground)]"
-                    >
-                      <FileText size="0.8rem" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Show in Graph"
-                      aria-label={`Show ${item.entry.name} in Graph`}
-                      onClick={() => onInspectNode(item.entry.ref)}
-                      className="p-0.5 hover:text-[var(--foreground)]"
-                    >
-                      <Network size="0.8rem" />
-                    </button>
+                  <details>
+                    <summary className="cursor-pointer text-[var(--muted-foreground)]">
+                      Heading / content preview
+                    </summary>
+                    <pre className="whitespace-pre-wrap break-words text-xs">{plannedItem.content}</pre>
+                  </details>
+                  {item.injectedContent !== undefined ? (
+                    <p className="whitespace-pre-wrap">Sends only: {item.injectedContent ?? item.entry.content}</p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-1">
+                    {item.reasons.map((reason, idx) => {
+                      const palette = REASON_BADGE_STYLE[reason.kind] ?? {
+                        border: "var(--border)",
+                        text: "var(--muted-foreground)",
+                      };
+                      return (
+                        <span
+                          key={`${item.entry.ref}-r-${idx}`}
+                          style={{ borderColor: palette.border, color: palette.text }}
+                          className="rounded border px-1.5 py-0.5 text-[0.625rem]"
+                        >
+                          {reason.detail}
+                        </span>
+                      );
+                    })}
                   </div>
                 </div>
-                {item.injectedContent !== undefined ? (
-                  <p className="whitespace-pre-wrap">Sends only: {item.injectedContent ?? item.entry.content}</p>
-                ) : null}
-                <div className="flex flex-wrap gap-1">
-                  {item.reasons.map((reason, idx) => {
-                    const palette = REASON_BADGE_STYLE[reason.kind] ?? {
-                      border: "var(--border)",
-                      text: "var(--muted-foreground)",
-                    };
-                    return (
-                      <span
-                        key={`${item.entry.ref}-r-${idx}`}
-                        style={{ borderColor: palette.border, color: palette.text }}
-                        className="rounded border px-1.5 py-0.5 text-[0.625rem]"
-                      >
-                        {reason.detail}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -572,7 +626,10 @@ export function SimulatePanel({
                     >
                       {item.entry.name}
                     </button>
-                    <span className="shrink-0 text-[0.6875rem] text-[var(--muted-foreground)]">{item.detail}</span>
+                    <span className="shrink-0 text-[0.6875rem] text-[var(--muted-foreground)]">
+                      {item.reason === "group_excluded" ? "Mutex group: " : ""}
+                      {item.detail}
+                    </span>
                     <button
                       type="button"
                       title="Show in Graph"

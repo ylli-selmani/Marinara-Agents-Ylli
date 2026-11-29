@@ -10,7 +10,7 @@ import { REASON_BADGE_STYLE, TIER_LABEL } from "./SimulatePanel";
 export interface ActivityPanelProps {
   /** The chat the agent page was opened from, preselected when it has runs. */
   currentChatId: string | null;
-  /** False on Engines without Capability API 1.839: live retrieval is off there. */
+  /** False on Engines without Capability API 1.840: live retrieval is off there. */
   liveRetrieval: boolean | undefined;
   onInspectNode: (ref: string) => void;
 }
@@ -143,6 +143,12 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="truncate font-medium">{item.name}</span>
+                  {item.slotLabel ? (
+                    <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+                      {item.slotLabel}
+                      {item.groupTag ? ` · <${item.groupTag}>` : ""}
+                    </span>
+                  ) : null}
                   <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
                     {item.lorebookName} · {TIER_LABEL[item.tier] ?? item.tier}
                   </span>
@@ -211,7 +217,7 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
     <div className="space-y-3 pr-1" ref={fillRef} style={{ overflowY: "auto" }}>
       {liveRetrieval === false ? (
         <div className="rounded border border-[var(--border)] p-3 text-xs text-[var(--muted-foreground)]">
-          Live retrieval needs a newer Marinara Engine (Capability API 1.839). Until then the Engine injects your
+          Live retrieval needs a newer Marinara Engine (Capability API 1.840). Until then the Engine injects your
           lorebooks itself, and Simulate shows what Lorebook Manager would pick.
         </div>
       ) : null}

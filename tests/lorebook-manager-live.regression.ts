@@ -1,9 +1,14 @@
+import { activate } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/server-entry.js";
+import { LIVE_CONTRIBUTOR_TIMEOUT_MS } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
+import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
+import { normalizePlacementSettings } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
 /**
  * Slice 3a: live Stage 1 retrieval. A chat bound to a Compendium claims that Compendium's books (so the Engine's
  * scan skips them) and gets them through the package's prompt-context contributor instead.
  * Slice 3b: the Activity listing of those runs, and the Review store (apply / dismiss suggested entry changes).
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { LmLiveRunRecord } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import {
   createCompendium,
@@ -15,7 +20,9 @@ import {
   resetLiveClaims,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
 import {
-  contributeLiveLore,
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
+  type LiveLorebookProviderResult,
   listLiveRuns,
   meaningQueryText,
   meaningReplyText,
@@ -29,7 +36,6 @@ import {
   listProposals,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import {
-  configureLorebookManagerRuntime,
   type LorebookManagerDocumentRecord,
   type LorebookManagerDocumentStore,
   type LorebookManagerGameStateRecord,
@@ -104,7 +110,20 @@ const books = [
   },
 ];
 
+const providerText = (result: LiveLorebookProviderResult) =>
+  result.entries.map((entry) => entry.content ?? entry.name ?? "").join("\n\n");
+
 async function main() {
+  const entrySource = readFileSync(
+    "packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/server-entry.ts",
+    "utf8",
+  );
+  assert.match(entrySource, /api.registerLorebookProvider\(provideLiveLore/u);
+  assert.doesNotMatch(entrySource, /registerPromptContext|world_info/u);
+  assert.equal(
+    JSON.parse(readFileSync("packages/lorebook-manager/engine-boundary.json", "utf8")).capabilityApi.minor,
+    840,
+  );
   const documents = makeMemoryDocStore();
   const lorebookCalls: Array<string[] | undefined> = [];
   let messages: LorebookManagerMessageRecord[] = [];
@@ -153,7 +172,33 @@ async function main() {
     },
   };
   const writes: Array<{ op: string; id: string; fields: Record<string, unknown> }> = [];
-  const release = configureLorebookManagerRuntime(runtime);
+  let providerRegistrations = 0;
+  let claimsRegistered = false;
+  const release = await activate({
+    api: {
+      runtime,
+      async registerPrivilegedRoutes(_routes, options) {
+        assert.equal(options.prefix, "/api/lorebook-manager");
+        return () => {};
+      },
+      registerLorebookClaims() {
+        claimsRegistered = true;
+        return () => {
+          claimsRegistered = false;
+        };
+      },
+      registerLorebookProvider(handler, options) {
+        assert.equal(claimsRegistered, true);
+        assert.equal(handler, provideLiveLore);
+        assert.equal(options?.timeoutMs, LIVE_CONTRIBUTOR_TIMEOUT_MS);
+        providerRegistrations++;
+        return () => {
+          providerRegistrations--;
+        };
+      },
+    },
+  });
+  assert.equal(providerRegistrations, 1);
   try {
     // Query window: the last N visible user/assistant messages, oldest first.
     const window = [
@@ -201,36 +246,72 @@ async function main() {
         `a bound chat without the agent claims nothing: ${JSON.stringify(chatMeta)}`,
       );
       messages = window;
-      assert.equal(
-        await contributeLiveLore({ chatId: "chat-1", chatMeta, mode: "roleplay", wrapFormat: "xml" }),
-        null,
+      assert.deepEqual(
+        await provideLiveLore({
+          characterIds: [],
+          activeLorebookIds: [],
+          excludedLorebookIds: [],
+          scanMessages: [],
+          chatId: "chat-1",
+          chatMeta,
+          mode: "roleplay",
+        }),
+        { entries: [] },
         `a bound chat without the agent gets no package lore: ${JSON.stringify(chatMeta)}`,
       );
     }
     assert.equal(documents.docs.get("live_run:chat-1"), undefined, "no run is recorded without the agent");
 
     messages = window;
-    const request = { chatId: "chat-1", chatMeta: added, mode: "roleplay", wrapFormat: "xml" as const };
-    const text = await contributeLiveLore(request);
-    assert.ok(text?.startsWith("<world_info>"), String(text));
-    assert.match(text!, /The Unseelie Court rules the night\./);
-    assert.match(text!, /Every fae keeps their word\./, "constants come along");
-    assert.doesNotMatch(text!, /Syliveera greets/, "a name three messages back is outside a 2-message window");
-    assert.doesNotMatch(text!, /Rain lore/, "only the bound Compendium's books");
+    const request: LiveLorebookProviderRequest = {
+      characterIds: [],
+      activeLorebookIds: [],
+      excludedLorebookIds: [],
+      scanMessages: [],
+      chatId: "chat-1",
+      chatMeta: added,
+      mode: "roleplay",
+    };
+    const text = await provideLiveLore(request);
+    assert.ok(text.entries.some((entry) => entry.entryId === "unseelie"));
+    assert.match(providerText(text), /The Unseelie Court rules the night\./);
+    assert.match(providerText(text), /Every fae keeps their word\./, "constants come along");
+    assert.doesNotMatch(
+      providerText(text),
+      /Syliveera greets/,
+      "a name three messages back is outside a 2-message window",
+    );
+    assert.doesNotMatch(providerText(text), /Rain lore/, "only the bound Compendium's books");
     assert.ok(
       lorebookCalls.every((ids) => Array.isArray(ids) && ids.length === 1 && ids[0] === "court"),
       `live retrieval fetches only the Compendium's books: ${JSON.stringify(lorebookCalls)}`,
     );
 
     messages = [...window, message("6", "assistant", "Syliveera rises.")];
-    const withName = await contributeLiveLore(request);
-    assert.match(withName!, /Syliveera greets Ylva coldly\./, "{{user}} becomes the chat's persona");
+    const withName = await provideLiveLore(request);
+    assert.match(
+      providerText(withName),
+      /Syliveera greets \{\{user\}\} coldly\./,
+      "Engine resolves macros in raw entry templates",
+    );
     // Peek Prompt: the same lore, and no Activity record (the run count below stays at three).
-    assert.equal(await contributeLiveLore({ ...request, preview: true }), withName, "a preview shows the turn's lore");
-    const swipe = await contributeLiveLore({ ...request, regenerateMessageId: "6" });
-    assert.doesNotMatch(swipe!, /Syliveera greets/, "a swipe of message 6 doesn't match the swipe it replaces");
+    assert.deepEqual(
+      await provideLiveLore({ ...request, previewOnly: true }),
+      withName,
+      "a preview shows the turn's lore",
+    );
+    const swipe = await provideLiveLore({ ...request, regenerateMessageId: "6" });
+    assert.doesNotMatch(
+      providerText(swipe),
+      /Syliveera greets/,
+      "a swipe of message 6 doesn't match the swipe it replaces",
+    );
 
-    assert.equal(await contributeLiveLore({ ...request, chatId: "chat-2" }), null, "unbound chats get nothing");
+    assert.deepEqual(
+      await provideLiveLore({ ...request, chatId: "chat-2" }),
+      { entries: [] },
+      "unbound chats get nothing",
+    );
 
     // The run log for the Activity tab is written in the background.
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -330,13 +411,21 @@ async function main() {
       { messageId: "8", swipeIndex: 0, location: "  " },
       { messageId: "gone", swipeIndex: 0, location: "Elsewhere" },
     ];
-    const plain = await contributeLiveLore({ ...request, regenerateMessageId: "7" });
-    assert.doesNotMatch(plain ?? "", /Moon Hall|old well/u, "no location before the swiped message: nothing extra");
-    const mapped = await contributeLiveLore({ ...request, currentLocation: atMoon });
-    assert.match(mapped!, /Silver light fills the Moon Hall\./, "the entry the map links to the current place");
-    assert.match(mapped!, /An old well\./, "an entry with a loc: link to the current place");
+    const plain = await provideLiveLore({ ...request, regenerateMessageId: "7" });
+    assert.doesNotMatch(
+      providerText(plain),
+      /Moon Hall|old well/u,
+      "no location before the swiped message: nothing extra",
+    );
+    const mapped = await provideLiveLore({ ...request, currentLocation: atMoon });
+    assert.match(
+      providerText(mapped),
+      /Silver light fills the Moon Hall\./,
+      "the entry the map links to the current place",
+    );
+    assert.match(providerText(mapped), /An old well\./, "an entry with a loc: link to the current place");
     assert.ok(
-      mapped!.indexOf("Every fae keeps") < mapped!.indexOf("Silver light"),
+      providerText(mapped).indexOf("Every fae keeps") < providerText(mapped).indexOf("Silver light"),
       "location entries come right after constants",
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -347,14 +436,57 @@ async function main() {
     // No map: the World State tracker's location boosts matching location entries (the newest non-empty one).
     assert.equal(resolveLiveLocation({}, messages, gameStates)?.text, "Moon Hall");
     assert.equal(resolveLiveLocation({ regenerateMessageId: "7" }, messages, gameStates), null);
-    const tracked = await contributeLiveLore(request);
-    assert.match(tracked!, /Silver light fills the Moon Hall\./, "World State's location picks the place's entry");
-    assert.doesNotMatch(tracked!, /An old well\./, "a loc: link needs the map's location id");
+    const tracked = await provideLiveLore(request);
+    assert.match(
+      providerText(tracked),
+      /Silver light fills the Moon Hall\./,
+      "World State's location picks the place's entry",
+    );
+    assert.doesNotMatch(providerText(tracked), /An old well\./, "a loc: link needs the map's location id");
     await new Promise((resolve) => setTimeout(resolve, 20));
     const trackedRun = (documents.docs.get("live_run:chat-1")?.data as { runs: LmLiveRunRecord[] }).runs[0]!;
     assert.deepEqual(trackedRun.location, { source: "world_state", text: "Moon Hall", linkedEntryCount: 0 });
     assert.equal(trackedRun.activated.find((item) => item.ref === "lore:hall")?.tier, "direct");
     gameStates = [];
+
+    const previewRequest = { ...request, previewOnly: true };
+    assert.deepEqual(await provideLiveLore({ ...previewRequest, chatId: undefined }), { entries: [] });
+    assert.deepEqual(await provideLiveLore({ ...previewRequest, excludedLorebookIds: ["court"] }), { entries: [] });
+    await saveSettings(documents, {
+      placement: normalizePlacementSettings({
+        headingMode: "never",
+        groups: [{ id: "lore", slot: "after", outletName: "memory_fragments", wrapTag: "lore" }],
+      }),
+    });
+    const native = await provideLiveLore(previewRequest);
+    assert.ok(native.entries.length > 0);
+    assert.ok(
+      native.entries.every((e) => e.entryId && !Object.hasOwn(e, "content")),
+      "native DB entries keep includes and macros on the Engine path",
+    );
+    assert.ok(native.entries.every((e) => e.position === "after"));
+    const routed = await provideLiveLore({ ...previewRequest, presetOutletNames: ["Memory_Fragments"] });
+    assert.ok(
+      routed.entries.every((e) => e.position === "outlet" && e.outletName === "Memory_Fragments"),
+      "preset outlets invalidate reuse and override the board",
+    );
+    assert.ok(routed.entries.every((e) => e.groupTag === "lore"));
+    await saveSettings(documents, {
+      placement: normalizePlacementSettings({ headingMode: "always", groups: [{ id: "lore", slot: "before" }] }),
+    });
+    const headed = await provideLiveLore(previewRequest);
+    assert.ok(
+      headed.entries.every((e) => e.position === "before" && e.content?.startsWith(`<${e.name}>:`)),
+      "placement settings invalidate turn reuse",
+    );
+    const oath = books[0]!.entries.find((e) => e.id === "oath")! as Record<string, unknown>;
+    Object.assign(oath, { position: 2, depth: 9, role: "user", order: 7, group: "oath", groupWeight: 101 });
+    const edited = await provideLiveLore(previewRequest);
+    const placedOath = edited.entries.find((e) => e.entryId === "oath")!;
+    assert.equal(placedOath.position, "depth", "DB placement edits invalidate turn reuse");
+    assert.equal(placedOath.depth, 9);
+    assert.equal(placedOath.role, "user");
+    assert.equal(placedOath.order, 7);
 
     await setChatCompendiumBinding(documents, "chat-1", null);
     await refreshLiveClaims();
@@ -362,6 +494,8 @@ async function main() {
   } finally {
     resetLiveClaims();
     release();
+    assert.equal(providerRegistrations, 0);
+    assert.equal(claimsRegistered, false);
   }
 }
 

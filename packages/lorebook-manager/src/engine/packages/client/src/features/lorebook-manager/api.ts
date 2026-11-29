@@ -49,6 +49,14 @@ export const lmQueryKeys = {
 };
 
 export interface LmEntryPatch {
+  position?: number;
+  depth?: number;
+  role?: "system" | "user" | "assistant";
+  outletName?: string;
+  order?: number;
+  group?: string;
+  groupWeight?: number | null;
+
   name?: string;
   description?: string;
   content?: string;
@@ -65,6 +73,14 @@ export interface LmEntryPatch {
 }
 
 export interface LmEntryCreateInput {
+  position?: number;
+  depth?: number;
+  role?: "system" | "user" | "assistant";
+  outletName?: string;
+  order?: number;
+  group?: string;
+  groupWeight?: number | null;
+
   lorebookId: string;
   name: string;
   description?: string;
@@ -252,6 +268,7 @@ export async function saveSettingsApi(input: {
   crawler?: Partial<LmCrawlerSettings>;
   prompts?: Partial<Record<LmPromptKey, string | null>>;
   sheets?: LmSettings["sheets"];
+  placement?: LmSettings["placement"];
   expectedRevision?: number;
 }): Promise<LmSettings> {
   const response = await fetch(`${API_ROOT}/settings`, {

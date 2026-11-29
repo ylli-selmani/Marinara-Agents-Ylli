@@ -1,3 +1,9 @@
+import { PlacementFields } from "./PlacementFields";
+import { normalizePlacementSettings } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
+import type {
+  LmGraphNode,
+  LmPlacementSettings,
+} from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
   normalizeSheetOverrides,
   type LmSheetOverrides,
@@ -39,12 +45,14 @@ import { confirmWithHostOrBrowser } from "./host-components";
 import { PromptFields } from "./PromptFields";
 import { RecallFields } from "./RecallFields";
 
-export type SettingsTab = "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "simulate" | "troubleshooting";
+export type SettingsTab =
+  "placement" | "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "simulate" | "troubleshooting";
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export interface SettingsPanelProps {
   compendiums: readonly LmCompendium[];
+  nodes?: readonly LmGraphNode[];
   tab?: SettingsTab;
   onTabChange?: (tab: SettingsTab) => void;
   simulatePanel?: ReactNode;
@@ -54,7 +62,13 @@ export interface SettingsPanelProps {
  * The settings hub, after Long-Term Memory's Memory Settings: the defaults every Compendium uses unless it sets its
  * own, one Save for the whole page (Recall, Archivist and Crawler together), and the maintenance actions.
  */
-export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, simulatePanel }: SettingsPanelProps) {
+export function SettingsPanel({
+  nodes,
+  compendiums,
+  tab: controlledTab,
+  onTabChange,
+  simulatePanel,
+}: SettingsPanelProps) {
   const fillRef = useFillHeight<HTMLElement>();
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
@@ -68,6 +82,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
   };
   const tabs: Array<{ id: SettingsTab; label: string }> = [
     { id: "recall", label: "Recall" },
+    { id: "placement", label: "Placement" },
     { id: "archivist", label: "Archivist" },
     { id: "crawler", label: "Crawler" },
     { id: "prompts", label: "Prompts" },
@@ -80,6 +95,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
   const [crawlerDraft, setCrawlerDraft] = useState<LmCrawlerSettings | null>(null);
   const [promptsDraft, setPromptsDraft] = useState<LmPromptOverrides | null>(null);
   const [sheetsDraft, setSheetsDraft] = useState<LmSheetOverrides | null>(null);
+  const [placementDraft, setPlacementDraft] = useState<LmPlacementSettings | null>(null);
   const [busy, setBusy] = useState<"save" | "reset" | "index" | "clear" | null>(null);
   const [justSaved, setJustSaved] = useState(false);
 
@@ -92,8 +108,14 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
   const sheetsDirty = Boolean(
     saved && sheetsDraft && !sameJson(normalizeSheetOverrides(saved.sheets), normalizeSheetOverrides(sheetsDraft)),
   );
-  const dirty = recallDirty || archivistDirty || crawlerDirty || promptsDirty || sheetsDirty;
+  const placementDirty = Boolean(
+    saved &&
+    placementDraft &&
+    !sameJson(normalizePlacementSettings(saved.placement), normalizePlacementSettings(placementDraft)),
+  );
+  const dirty = placementDirty || recallDirty || archivistDirty || crawlerDirty || promptsDirty || sheetsDirty;
   const tabDirty: Record<SettingsTab, boolean> = {
+    placement: placementDirty,
     recall: recallDirty,
     archivist: archivistDirty,
     crawler: crawlerDirty,
@@ -110,6 +132,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
       setCrawlerDraft(saved.crawler);
       setPromptsDraft(saved.prompts);
       setSheetsDraft(saved.sheets);
+      setPlacementDraft(normalizePlacementSettings(saved.placement));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved]);
@@ -130,6 +153,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
     setCrawlerDraft(next.crawler);
     setPromptsDraft(next.prompts);
     setSheetsDraft(next.sheets);
+    setPlacementDraft(normalizePlacementSettings(next.placement));
     // Every Compendium that follows a default now resolves to the new value.
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums });
   };
@@ -152,6 +176,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
               }
             : {}),
           ...(sheetsDirty && sheetsDraft ? { sheets: normalizeSheetOverrides(sheetsDraft) } : {}),
+          ...(placementDirty && placementDraft ? { placement: normalizePlacementSettings(placementDraft) } : {}),
           expectedRevision: saved.revision,
         }),
       );
@@ -234,7 +259,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
       </div>
     );
   }
-  if (!saved || !draft || !archivistDraft || !crawlerDraft || !promptsDraft || !sheetsDraft) {
+  if (!saved || !draft || !archivistDraft || !crawlerDraft || !promptsDraft || !sheetsDraft || !placementDraft) {
     return (
       <div className="flex items-center gap-2 p-4 text-xs text-[var(--muted-foreground)]">
         <Loader2 aria-hidden="true" size="0.875rem" className="animate-spin" />
@@ -291,6 +316,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
                 setCrawlerDraft(saved.crawler);
                 setPromptsDraft(saved.prompts);
                 setSheetsDraft(saved.sheets);
+                setPlacementDraft(normalizePlacementSettings(saved.placement));
                 setJustSaved(false);
               }}
               className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)]"
@@ -304,7 +330,7 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
       <div
         role="tablist"
         aria-label="Settings sections"
-        className="flex w-fit items-center gap-1 rounded-lg border border-[var(--border)] p-0.5"
+        className="flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border border-[var(--border)] p-0.5"
       >
         {tabs.map((item) => (
           <button
@@ -346,6 +372,24 @@ export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, si
           Reset to defaults
         </button>
       </p>
+
+      <div
+        id="lm-settings-panel-placement"
+        role="tabpanel"
+        aria-labelledby="lm-settings-tab-placement"
+        hidden={activeTab !== "placement"}
+      >
+        <fieldset disabled={busy !== null}>
+          <PlacementFields
+            value={placementDraft}
+            nodes={nodes}
+            onChange={(value) => {
+              setPlacementDraft(value);
+              setJustSaved(false);
+            }}
+          />
+        </fieldset>
+      </div>
 
       <div
         id="lm-settings-panel-recall"

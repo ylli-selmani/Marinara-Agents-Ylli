@@ -743,6 +743,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             </button>
           </div>
           <SettingsPanel
+            nodes={payload?.nodes}
             compendiums={compendiums}
             tab={settingsTab === "simulate" ? "recall" : settingsTab}
             onTabChange={setSettingsTab}
@@ -1040,6 +1041,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               />
             ) : view === "settings" ? (
               <SettingsPanel
+                nodes={payload?.nodes}
                 compendiums={compendiums}
                 tab={settingsTab}
                 onTabChange={setSettingsTab}

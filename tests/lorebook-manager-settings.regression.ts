@@ -1,3 +1,4 @@
+import * as placementHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import * as settingsHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
@@ -44,7 +45,10 @@ import {
   refreshLiveClaims,
   resetLiveClaims,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
-import { contributeLiveLore } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
+import {
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import {
   configureLorebookManagerRuntime,
   type LorebookManagerDocumentRecord,
@@ -382,12 +386,12 @@ async function storeAndLivePath() {
     await saveSettings(documents, { recall: { queryMessageCount: 3 } });
     await refreshLiveClaims();
     const added = { enableAgents: true, activeAgentIds: ["lorebook-manager"] };
-    const request = { chatId: "chat-1", chatMeta: added, mode: "roleplay", wrapFormat: "xml" as const };
-    const wide = await contributeLiveLore(request);
+    const request = { chatId: "chat-1", chatMeta: added, mode: "roleplay" };
+    const wide = await provideLoreText(request);
     assert.match(wide!, /Syliveera greets/, "3 messages to match, from the defaults");
     await updateCompendium(documents, plain.id, { overrides: { recall: { queryMessageCount: 2 } } });
     await refreshLiveClaims();
-    const narrow = await contributeLiveLore(request);
+    const narrow = await provideLoreText(request);
     assert.doesNotMatch(narrow!, /Syliveera greets/, "the Compendium's own 2 wins");
     const runs = (documents.docs.get("live_run:chat-1")?.data as { runs: LmLiveRunRecord[] }).runs;
     assert.deepEqual(
@@ -437,9 +441,32 @@ async function storeAndLivePath() {
     assert.deepEqual((await saveSettings(documents, { sheets: {} })).sheets, {});
     await saveSettings(documents, { sheets: { character: ["Rank"] } });
     // Reset: factory defaults again (edited prompts too); Compendium overrides stay.
+    const placementDraft = placementHelpers.normalizePlacementSettings({
+      headingMode: "always",
+      defaultSlot: "after",
+      groups: [
+        {
+          id: "ability",
+          slot: "outlet_only",
+          outletName: "memory_fragments",
+          wrapTag: "powers",
+          masterEntryId: "unseelie",
+        },
+      ],
+    });
+    const beforePlacement = await getSettings(documents);
+    const placed = await saveSettings(documents, {
+      placement: placementDraft,
+      expectedRevision: beforePlacement.revision,
+    });
+    assert.deepEqual(placed.placement, placementDraft);
+    assert.deepEqual((await getSettings(documents)).placement, placementDraft);
+    await saveSettings(documents, { recall: { tokenBudget: 1234 } });
+    assert.deepEqual((await getSettings(documents)).placement, placementDraft, "unrelated saves retain placement");
     const reset = await resetSettings(documents);
     assert.deepEqual(reset.prompts, {});
     assert.deepEqual(reset.sheets, {});
+    assert.deepEqual(reset.placement, placementHelpers.normalizePlacementSettings(undefined));
     assert.equal(reset.recall.tokenBudget, DEFAULT_RECALL_SETTINGS.tokenBudget);
     assert.equal(reset.recall.queryMessageCount, DEFAULT_RECALL_SETTINGS.queryMessageCount);
     assert.deepEqual((await getCompendium(documents, plain.id))!.overrides, { recall: { queryMessageCount: 2 } });
@@ -450,7 +477,7 @@ async function storeAndLivePath() {
 }
 
 // Render the maintained TSX with the same lightweight host substitutes as the picker regressions.
-function settingsNavigationCases() {
+async function settingsNavigationCases() {
   type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
   const hooks: unknown[] = [];
   let hookIndex = 0;
@@ -504,17 +531,45 @@ function settingsNavigationCases() {
     return element;
   };
   const click = (element: Element) => (element.props.onClick as () => void)();
-  const saved = {
+  let saved = {
+    ...settingsHelpers.defaultSettings(),
     recall: DEFAULT_RECALL_SETTINGS,
     archivist: settingsHelpers.DEFAULT_ARCHIVIST_SETTINGS,
     crawler: settingsHelpers.DEFAULT_CRAWLER_SETTINGS,
     prompts: {},
     sheets: {},
   };
+  const savedInputs: unknown[] = [];
   const settings = load("SettingsPanel", {
-    "@tanstack/react-query": { useQuery: () => ({ data: saved }), useQueryClient: () => ({}) },
-    "./api": { lmQueryKeys: { settings: ["settings"] } },
+    "@tanstack/react-query": {
+      useQuery: () => ({ data: saved }),
+      useQueryClient: () => ({
+        setQueryData: (_key: unknown, next: typeof saved) => {
+          saved = next;
+        },
+        invalidateQueries() {},
+      }),
+    },
+    "./api": {
+      lmQueryKeys: { settings: ["settings"] },
+      saveSettingsApi: async (input: { placement: typeof saved.placement }) => {
+        savedInputs.push(input);
+        return { ...saved, placement: input.placement, revision: saved.revision + 1 };
+      },
+      resetSettingsApi: async () => ({ ...settingsHelpers.defaultSettings(), revision: saved.revision + 1 }),
+    },
+    "./PlacementFields": { PlacementFields: "placement-fields" },
+    "./host-components": { confirmWithHostOrBrowser: async () => true },
+    sonner: {
+      toast: {
+        success() {},
+        error(message: string) {
+          throw new Error(message);
+        },
+      },
+    },
     "./useFillHeight": { useFillHeight: () => () => {} },
+    "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/sheets.js": { normalizeSheetOverrides },
     "../../../../shared/src/features/agents/lorebook-manager/prompts.js": {
@@ -530,7 +585,7 @@ function settingsNavigationCases() {
     all(tree)
       .filter((element) => element.props.role === "tab")
       .map((element) => element.props.id);
-  const globalTabs = ["recall", "archivist", "crawler", "prompts", "sheets", "troubleshooting"].map(
+  const globalTabs = ["recall", "placement", "archivist", "crawler", "prompts", "sheets", "troubleshooting"].map(
     (id) => `lm-settings-tab-${id}`,
   );
   assert.deepEqual(tabIds(), globalTabs);
@@ -578,6 +633,64 @@ function settingsNavigationCases() {
     "uncontrolled Simulate also falls back",
   );
 
+  const buttonWithText = (tree: Element, text: string) => {
+    const button = all(tree).find((e) => e.type === "button" && e.children.includes(text));
+    assert.ok(button, text);
+    return button;
+  };
+  tree = settings({ ...props, tab: "placement" });
+  assert.equal(find(tree, "id", "lm-settings-panel-placement").props.hidden, false);
+  const editPlacement = () => {
+    const fields = all(tree).find((e) => e.type === "placement-fields")!;
+    (fields.props.onChange as (value: unknown) => void)({ ...saved.placement, headingMode: "always" });
+    tree = settings({ ...props, tab: "placement" });
+    assert.equal(find(tree, "data-lm-save-state", "dirty").props.role, "status");
+  };
+  editPlacement();
+  click(buttonWithText(tree, "Discard changes"));
+  tree = settings({ ...props, tab: "placement" });
+  find(tree, "data-lm-save-state", "clean");
+  editPlacement();
+  click(buttonWithText(tree, "Save settings"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal((savedInputs[0] as { placement: { headingMode: string } }).placement.headingMode, "always");
+  tree = settings({ ...props, tab: "placement" });
+  find(tree, "data-lm-save-state", "saved");
+  click(buttonWithText(tree, "Reset to defaults"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.placement, placementHelpers.normalizePlacementSettings(undefined));
+
+  hooks.length = 0;
+  let boardValue = placementHelpers.normalizePlacementSettings(undefined);
+  const board = load("PlacementFields", {
+    "./LmSelect": { LmSelect: "lm-select" },
+    "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
+  });
+  const boardEntry = { ...lore("memory", "Memory"), tag: "Memories" };
+  const boardProps = () => ({
+    value: boardValue,
+    nodes: [boardEntry],
+    onChange: (next: typeof boardValue) => {
+      boardValue = next;
+    },
+  });
+  tree = board(boardProps());
+  const master = find(tree, "label", "Master entry for Memories");
+  assert.ok(
+    (master.props.options as Array<{ value: string }>).some((o) => o.value === "memory"),
+    "discovered tags populate master entry choices",
+  );
+  (find(tree, "label", "Move Memories to").props.onChange as (value: string) => void)("after");
+  tree = board(boardProps());
+  assert.equal(boardValue.groups.find((g) => g.id === "memories")?.slot, "after");
+  (find(tree, "label", "Move Memories to").props.onChange as (value: string) => void)("before");
+  tree = board(boardProps());
+  click(find(tree, "aria-label", "Move Memories up"));
+  assert.equal(boardValue.groups.at(-2)?.id, "memories", "keyboard controls reorder groups");
+  tree = board(boardProps());
+  click(find(tree, "aria-label", "Move Memories down"));
+  assert.equal(boardValue.groups.at(-1)?.id, "memories");
+
   hooks.length = 0;
   const graphRequests: unknown[] = [];
   const scopes: string[] = [];
@@ -612,6 +725,7 @@ function settingsNavigationCases() {
     },
     "./host-components": { getHostComponents: () => ({}) },
     "./useEntryMutations": { useEntryMutations: () => ({ savingRefs: new Set() }) },
+    "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "./SettingsPanel": { SettingsPanel: "settings-panel" },
     "./LorebookGraph": { LorebookGraph: "graph-panel" },
@@ -681,6 +795,7 @@ function settingsNavigationCases() {
     "@tanstack/react-query": { useQuery: () => ({ data: saved }) },
     "./api": { lmQueryKeys: { semanticScores: () => "scores" } },
     "./useFillHeight": { useFillHeight: ({ enabled }: { enabled: boolean }) => heightEnabled.push(enabled) },
+    "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/retrieval.js": { simulateLorebookRetrieval },
     "../../../../shared/src/features/agents/lorebook-manager/sheets.js": { cardStateFields },
   });
@@ -702,7 +817,7 @@ function settingsNavigationCases() {
 }
 
 async function main() {
-  settingsNavigationCases();
+  await settingsNavigationCases();
   pureHelpers();
   sharedWordKnobs();
   await storeAndLivePath();
@@ -714,3 +829,14 @@ main()
     console.error(error);
     process.exitCode = 1;
   });
+
+async function provideLoreText(request: Partial<LiveLorebookProviderRequest>): Promise<string> {
+  const result = await provideLiveLore({
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+    ...request,
+  });
+  return result.entries.map((entry) => entry.content ?? entry.name ?? "").join("\n\n");
+}

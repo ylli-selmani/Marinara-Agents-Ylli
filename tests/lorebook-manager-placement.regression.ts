@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import {
+  applyEntryHeading,
+  normalizePlacementSettings,
+  planLorebookPlacement,
+  resolveEntryPlacementGroup,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
+import {
+  compareMutexCandidates,
+  estimateEntryTokens,
+  simulateLorebookRetrieval,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/retrieval.js";
+import type {
+  LmEntryNode,
+  LmGraphPayload,
+  LmRetrievalActivatedItem,
+  LmRetrievalInput,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+import { configureLorebookManagerRuntime } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
+import {
+  resetGateVerdicts,
+  runStage2Gate,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
+
+const entry = (id: string, patch: Partial<LmEntryNode> = {}): LmEntryNode => ({
+  nodeType: "lore",
+  ref: `lore:${id}`,
+  id,
+  lorebookId: "book",
+  lorebookName: "Book",
+  lorebookCategory: "world",
+  name: id,
+  description: "",
+  content: "A short body.",
+  keys: ["power"],
+  secondaryKeys: [],
+  tag: "ability",
+  family: "ability",
+  secondaryFamilies: [],
+  inferredFamily: null,
+  enabled: true,
+  constant: false,
+  locked: false,
+  characterFilterMode: "any",
+  characterFilterIds: [],
+  relationships: {},
+  ...patch,
+});
+const item = (entry: LmEntryNode, patch: Partial<LmRetrievalActivatedItem> = {}): LmRetrievalActivatedItem => ({
+  entry,
+  tier: entry.constant ? "constant" : "direct",
+  score: 10,
+  tokens: estimateEntryTokens(entry),
+  reasons: [{ kind: entry.constant ? "constant" : "keyword", detail: "match", score: 10 }],
+  viaRefs: [],
+  ...patch,
+});
+const input: LmRetrievalInput = {
+  queryText: "power",
+  activeCharacterIds: [],
+  tokenBudget: 1000,
+  maxOneHop: 6,
+  maxTextHits: 0,
+};
+const retrieve = (entries: LmEntryNode[], overrides: Partial<LmRetrievalInput> = {}) => {
+  const payload: LmGraphPayload = {
+    lorebooks: [],
+    nodes: entries,
+    explicitEdges: [],
+    mentionEdges: [],
+    danglingRelationshipCount: 0,
+  };
+  return simulateLorebookRetrieval(payload, { ...input, ...overrides });
+};
+
+assert.equal(applyEntryHeading("Name", "Body", "never"), "Body");
+assert.equal(applyEntryHeading(" ", "Body", "always"), "Body");
+assert.equal(applyEntryHeading("Name", "Body", "when_missing"), "<Name>:\nBody");
+for (const heading of ["<name>", "NAME:", "# Name", "## name", "  Name: body"])
+  assert.equal(applyEntryHeading("Name", heading, "when_missing"), heading);
+assert.equal(applyEntryHeading("Name", "# Name\nBody", "always"), "<Name>:\n# Name\nBody");
+assert.equal(
+  applyEntryHeading("Name", "\n{{#if state}}\nBody\n{{/if}}", "always"),
+  "\n{{#if state}}\n<Name>:\nBody\n{{/if}}",
+);
+const guard = "{{#if state}}\n{{// author note}}\n";
+assert.equal(applyEntryHeading("Name", guard + "Body\n{{/if}}", "when_missing"), guard + "<Name>:\nBody\n{{/if}}");
+assert.equal(applyEntryHeading("Name", guard + "# NAME\n{{/if}}", "when_missing"), guard + "# NAME\n{{/if}}");
+assert.equal(applyEntryHeading("Name", guard + "Name:\n{{/if}}", "always"), guard + "<Name>:\nName:\n{{/if}}");
+assert.equal(applyEntryHeading("A+B", "A+B: body", "when_missing"), "A+B: body");
+
+const basic = entry("basic", { name: "Powerset Basic", constant: true, group: "Powerset" });
+const full = entry("full", { name: "Powerset Full", group: " powerset " });
+const winner = retrieve([basic, full]);
+assert.deepEqual(
+  winner.activated.map((i) => i.entry.id),
+  ["full"],
+  "non-constant beats a constant at equal weight",
+);
+assert.equal(winner.suppressed[0]?.reason, "group_excluded");
+assert.equal(winner.suppressed[0]?.detail, 'Replaced by "Powerset Full" in group " powerset "');
+assert.equal(retrieve([{ ...basic, groupWeight: 101 }, full]).activated[0]?.entry.id, "basic", "weight precedes tier");
+assert.equal(compareMutexCandidates(item(full, { score: 11 }), item(entry("other"), { score: 10 })), -1);
+assert.ok(compareMutexCandidates(item({ ...full, order: 2 }), item(entry("other", { order: 3 }))) < 0);
+assert.ok(compareMutexCandidates(item(entry("Alpha")), item(entry("Zulu"))) < 0);
+assert.equal(retrieve([full, basic]).activated[0]?.entry.id, "full", "input order cannot change priority");
+assert.deepEqual(
+  retrieve([basic, { ...full, relationships: { missing: "needs" } }]).activated.map((i) => i.entry.id),
+  ["basic"],
+);
+assert.deepEqual(
+  retrieve([basic, { ...full, content: "very long ".repeat(200) }], { tokenBudget: 40 }).activated.map(
+    (i) => i.entry.id,
+  ),
+  ["basic"],
+  "budget failure releases the mutex group",
+);
+const dependency = entry("dependency", { group: "else", groupWeight: 1 });
+const rival = entry("rival", { group: "else", groupWeight: 200 });
+assert.deepEqual(
+  retrieve([basic, { ...full, relationships: { dependency: "needs" } }, dependency, rival])
+    .activated.map((i) => i.entry.id)
+    .sort(),
+  ["basic", "rival"],
+  "needs failing during packing promotes the constant on the next pass",
+);
+const depOversized = entry("depOversized", { group: "gDep", groupWeight: 200, content: "very long ".repeat(200) });
+const depSmall = entry("depSmall", { group: "gDep", constant: true });
+const needA = entry("needA", { group: "gA", relationships: { "lore:depSmall": "needs" } });
+const fallbackAConst = entry("fallbackAConst", { group: "gA", constant: true });
+assert.deepEqual(
+  retrieve([needA, fallbackAConst, depOversized, depSmall], { tokenBudget: 80 })
+    .activated.map((i) => i.entry.id)
+    .sort(),
+  ["depSmall", "needA"],
+  "mutex group stabilization completes before needs pruning blocks dependent entries",
+);
+
+const placement = normalizePlacementSettings({
+  groups: [
+    { id: "ability", slot: "after", wrapTag: "powers", outletName: "memory_fragments", masterEntryId: "master" },
+    { id: "lore", slot: "outlet_only", outletName: "notes" },
+  ],
+});
+const entries = [
+  item(entry("regular", { order: 1 })),
+  item(entry("master", { order: 50 })),
+  item(entry("notes", { tag: "lore" })),
+];
+const fallback = planLorebookPlacement(entries, placement, []);
+assert.equal(fallback.contributions.length, 2);
+assert.equal(fallback.items[2]?.omitted, true);
+assert.equal(fallback.items[2]?.slotLabel, "Outlet only (omitted)");
+assert.equal(fallback.contributions[0]?.position, "after");
+assert.equal(fallback.contributions[0]?.groupTag, "powers");
+assert.equal(
+  fallback.contributions[1]!.order! + 1,
+  fallback.contributions[0]!.order!,
+  "master is first and bucket orders are contiguous",
+);
+const outlets = planLorebookPlacement(entries, placement, [" MEMORY_FRAGMENTS ", "Notes"]);
+assert.equal(outlets.contributions.length, 3);
+assert.equal(outlets.contributions[0]?.position, "outlet");
+assert.equal(outlets.contributions[0]?.outletName, " MEMORY_FRAGMENTS ", "lookup trims but preserves preset spelling");
+assert.equal(outlets.contributions[0]?.order, 1);
+assert.equal(outlets.contributions[1]?.order, 0, "master is pinned to the minimum outlet order minus one");
+assert.equal(outlets.contributions[2]?.outletName, "Notes", "preset enables outlet_only");
+assert.equal(
+  resolveEntryPlacementGroup(entry("explicit", { outletName: " MEMORY_FRAGMENTS ", tag: "other" }), placement).id,
+  "ability",
+);
+const custom = planLorebookPlacement(
+  [item(entry("custom", { tag: "Memories, mood" })), item(entry("out", { position: 7, outletName: "Journal" }))],
+  placement,
+  [],
+);
+assert.equal(custom.items[0]?.group?.id, "tag:memories");
+assert.equal(custom.items[1]?.group?.id, "outlet:journal");
+assert.equal(
+  planLorebookPlacement([item(entry("untagged", { tag: "", family: "ability" }))], placement).items[0]?.group?.id,
+  "ability",
+);
+assert.equal(
+  planLorebookPlacement(
+    [item(entry("custom", { tag: "Memories" }))],
+    normalizePlacementSettings({ defaultSlot: "after" }),
+  ).contributions[0]?.position,
+  "after",
+);
+const depth = planLorebookPlacement(
+  [item(entry("depth", { position: 2, depth: 8, role: "assistant", order: 7 }))],
+  placement,
+  ["memory_fragments"],
+);
+assert.equal(depth.contributions[0]?.position, "depth");
+assert.equal(depth.contributions[0]?.depth, 8);
+assert.equal(depth.contributions[0]?.role, "assistant");
+assert.equal(depth.contributions[0]?.order, 7);
+assert.equal(planLorebookPlacement([item(entry("depth", { position: 2 }))], placement).contributions[0]?.depth, 4);
+const inline = planLorebookPlacement([item(full, { tier: "card", injectedContent: "Status: Ready" })], placement);
+assert.equal(inline.contributions[0]?.entryId, undefined);
+assert.equal(inline.contributions[0]?.id, "card-state:full");
+assert.equal(inline.items[0]?.isInlineCardState, true);
+assert.match(inline.contributions[0]!.content!, /Status: Ready/);
+const native = planLorebookPlacement(
+  [item(entry("native", { content: "Native body {{include::other}}" }))],
+  normalizePlacementSettings({ headingMode: "never" }),
+);
+assert.equal(Object.hasOwn(native.contributions[0]!, "content"), false);
+const largeBucket = Array.from({ length: 160 }, (_, i) => item(entry(`large-${i}`)));
+const bands = planLorebookPlacement(
+  [...largeBucket, item(entry("second", { tag: "lore" }))],
+  normalizePlacementSettings(undefined),
+);
+const abilityOrders = bands.items.filter((i) => i.group?.id === "ability").map((i) => i.contribution.order!);
+const loreOrder = bands.items.find((i) => i.group?.id === "lore")!.contribution.order!;
+assert.equal(new Set(abilityOrders).size, 160);
+assert.ok(loreOrder > Math.max(...abilityOrders), "large bands do not overlap");
+assert.deepEqual(normalizePlacementSettings(null), normalizePlacementSettings(undefined));
+assert.equal(
+  normalizePlacementSettings({ groups: [{ id: "ability" }, { id: " Ability " }] }).groups.filter(
+    (g) => g.id === "ability",
+  ).length,
+  1,
+);
+
+async function gateFallback() {
+  const release = configureLorebookManagerRuntime({
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    persistence: { documents: {} as never },
+    resources: {
+      async listLorebooks() {
+        return [];
+      },
+      async listCharacters() {
+        return [];
+      },
+      async listPersonas() {
+        return [];
+      },
+    },
+    decisions: {
+      async evaluate(request) {
+        return {
+          answers: Object.fromEntries(request.questions.map((q) => [q.id, 0])),
+          choices: {},
+          threshold: 0.5,
+          model: "test",
+        };
+      },
+    },
+  });
+  try {
+    const staged = {
+      ...winner,
+      activated: winner.activated.map((i) => ({
+        ...i,
+        reasons: [{ kind: "semantic" as const, detail: "similar", score: 1 }],
+      })),
+    };
+    const run = async (result = staged) => {
+      resetGateVerdicts();
+      return runStage2Gate({ stage2Gate: "decision", librarianConnectionId: null }, result, {
+        chatId: "mutex",
+        mode: "roleplay",
+        queryMessages: [{ role: "user", content: "power" }],
+        chatConnectionId: null,
+        startedAt: Date.now(),
+      });
+    };
+    const restored = await run();
+    assert.equal(restored.info?.status, "used");
+    assert.deepEqual(
+      restored.result.activated.map((i) => i.entry.id),
+      ["basic"],
+      "Stage 2 rejection restores the constant",
+    );
+    assert.equal(
+      restored.result.suppressed.some((i) => i.entry.id === "basic"),
+      false,
+    );
+    assert.equal((await run({ ...staged, tokenBudget: 1 })).result.activated.length, 0);
+    assert.equal((await run({ ...staged, bookTokenBudgets: { book: 1 } })).result.activated.length, 0);
+    const needy = {
+      ...winner.suppressed[0]!,
+      entry: { ...basic, relationships: { missing: "needs" } },
+      candidate: item({ ...basic, relationships: { missing: "needs" } }),
+    };
+    assert.equal(
+      (await run({ ...staged, suppressed: [needy] })).result.activated.length,
+      0,
+      "fallback still needs its dependency",
+    );
+    const seedEntry = entry("seed", { keys: [], content: "Semantic seed body." });
+    const dependentWinner = entry("dependentWinner", {
+      group: "Powerset",
+      relationships: { [seedEntry.ref]: "needs" },
+    });
+    const orphanScenario = retrieve([seedEntry, basic, dependentWinner], {
+      maxTextHits: 1,
+      semanticScores: { [seedEntry.ref]: 0.9 },
+      semanticThreshold: 0.3,
+    });
+    assert.ok(
+      orphanScenario.suppressed.some((i) => i.entry.id === "basic" && i.reason === "group_excluded"),
+      "setup keeps basic suppressed in Powerset",
+    );
+    const orphanRestored = await run(orphanScenario);
+    assert.deepEqual(
+      orphanRestored.result.activated.map((i) => i.entry.id),
+      ["basic"],
+      "orphaned mutex winner releases its group for the constant fallback",
+    );
+  } finally {
+    release();
+  }
+}
+gateFallback()
+  .then(() => console.log("lorebook-manager-placement.regression: all assertions passed"))
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

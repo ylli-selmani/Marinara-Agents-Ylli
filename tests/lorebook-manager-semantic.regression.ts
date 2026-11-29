@@ -15,7 +15,10 @@ import {
   setChatCompendiumBinding,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
 import { refreshLiveClaims } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
-import { contributeLiveLore } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
+import {
+  provideLiveLore,
+  type LiveLorebookProviderRequest,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import {
   configureLorebookManagerRuntime,
   type LorebookManagerDocumentRecord,
@@ -386,11 +389,10 @@ async function serverLane() {
     await setChatCompendiumBinding(documents, "sea", compendium.id);
     await refreshLiveClaims();
     messages = [message("1", "user", "A tempest rises over the waves.")];
-    const lore = await contributeLiveLore({
+    const lore = await provideLoreText({
       chatId: "sea",
       chatMeta: { enableAgents: true, activeAgentIds: ["lorebook-manager"] },
       mode: "roleplay",
-      wrapFormat: "none",
     });
     assert.match(lore ?? "", /Gales churn the grey ocean\./u, "found by meaning alone");
     assert.doesNotMatch(lore ?? "", /Storm storm storm/u, "an excluded entry never matches by meaning");
@@ -433,3 +435,14 @@ main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+
+async function provideLoreText(request: Partial<LiveLorebookProviderRequest>): Promise<string> {
+  const result = await provideLiveLore({
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+    ...request,
+  });
+  return result.entries.map((entry) => entry.content ?? entry.name ?? "").join("\n\n");
+}

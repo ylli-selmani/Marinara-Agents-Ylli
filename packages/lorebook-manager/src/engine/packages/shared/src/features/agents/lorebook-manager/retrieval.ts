@@ -465,6 +465,17 @@ function oneHopPolicy(
  * link inheritance, constant/keyword/regex/location/BM25 matching, relation-weighted
  * gated 1-hop ID graph expansion, and overall + per-lorebook token budgets.
  */
+/** Deterministic priority shared by Stage 1 packing and Stage 2 fallback. */
+export function compareMutexCandidates(a: LmRetrievalActivatedItem, b: LmRetrievalActivatedItem): number {
+  return (
+    (b.entry.groupWeight ?? 100) - (a.entry.groupWeight ?? 100) ||
+    Number(a.tier === "constant") - Number(b.tier === "constant") ||
+    b.score - a.score ||
+    (a.entry.order ?? 100) - (b.entry.order ?? 100) ||
+    a.entry.name.localeCompare(b.entry.name)
+  );
+}
+
 export function simulateLorebookRetrieval(
   payload: LmGraphPayload,
   input: LmRetrievalInput,
@@ -1272,6 +1283,15 @@ export function simulateLorebookRetrieval(
   let totalTokens = 0;
 
   while (true) {
+    const winners = new Map<string, LmRetrievalActivatedItem>();
+    for (const candidate of orderedPool) {
+      if (blockedInPacking.has(candidate.entry.ref)) continue;
+      const group = candidate.entry.group?.trim().toLowerCase();
+      if (!group) continue;
+      const winner = winners.get(group);
+      if (!winner || compareMutexCandidates(candidate, winner) < 0) winners.set(group, candidate);
+    }
+    let prunedThisRound = false;
     const usedByBook = new Map<string, number>();
     const passSuppressed: LmRetrievalSuppressedItem[] = [];
     const passActivated: LmRetrievalActivatedItem[] = [];
@@ -1282,42 +1302,43 @@ export function simulateLorebookRetrieval(
     for (const candidate of orderedPool) {
       if (blockedInPacking.has(candidate.entry.ref)) continue;
       const { requiresActiveVia, ...activatedItem } = candidate;
-      if (requiresActiveVia && !candidate.viaRefs.some((ref) => activatedRefs.has(ref))) {
+      const group = candidate.entry.group?.trim().toLowerCase();
+      const winner = group ? winners.get(group) : undefined;
+      if (winner && winner.entry.ref !== candidate.entry.ref) {
         passSuppressed.push({
           entry: candidate.entry,
           tokens: candidate.tokens,
-          reason: "over_budget",
-          detail: "Parent 1-hop entry was skipped by budget",
+          candidate: activatedItem,
+          reason: "group_excluded",
+          detail: `Replaced by "${winner.entry.name}" in group "${winner.entry.group}"`,
         });
+        continue;
+      }
+      // A grouped winner that cannot pack must release its group on the next pass.
+      const rejectPacking = (reason: "over_budget" | "hop_limit", detail: string) => {
+        const item = { entry: candidate.entry, tokens: candidate.tokens, reason, detail };
+        if (group) {
+          blockedInPacking.add(candidate.entry.ref);
+          suppressed.push(item);
+          prunedThisRound = true;
+        } else passSuppressed.push(item);
+      };
+      if (requiresActiveVia && !candidate.viaRefs.some((ref) => activatedRefs.has(ref))) {
+        rejectPacking("over_budget", "Parent 1-hop entry was skipped by budget");
         continue;
       }
       if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) {
-        passSuppressed.push({
-          entry: candidate.entry,
-          tokens: candidate.tokens,
-          reason: "hop_limit",
-          detail: `One-hop limit reached (${maxOneHop} neighbours)`,
-        });
+        rejectPacking("hop_limit", `One-hop limit reached (${maxOneHop} neighbours)`);
         continue;
       }
       if (passTokens + candidate.tokens > budget) {
-        passSuppressed.push({
-          entry: candidate.entry,
-          tokens: candidate.tokens,
-          reason: "over_budget",
-          detail: `Exceeds simulation budget (${passTokens + candidate.tokens} > ${budget} tokens)`,
-        });
+        rejectPacking("over_budget", `Exceeds simulation budget (${passTokens + candidate.tokens} > ${budget} tokens)`);
         continue;
       }
       const bookCap = bookBudgetsById.get(candidate.entry.lorebookId);
       const currentBookUsed = usedByBook.get(candidate.entry.lorebookId) ?? 0;
       if (bookCap !== undefined && currentBookUsed + candidate.tokens > bookCap) {
-        passSuppressed.push({
-          entry: candidate.entry,
-          tokens: candidate.tokens,
-          reason: "over_budget",
-          detail: `Exceeds ${candidate.entry.lorebookName} book budget (${bookCap} tokens)`,
-        });
+        rejectPacking("over_budget", `Exceeds ${candidate.entry.lorebookName} book budget (${bookCap} tokens)`);
         continue;
       }
       passTokens += candidate.tokens;
@@ -1326,8 +1347,8 @@ export function simulateLorebookRetrieval(
       activatedRefs.add(candidate.entry.ref);
       if (candidate.tier === "graph_1hop") oneHopCount += 1;
     }
+    if (prunedThisRound) continue;
 
-    let prunedThisRound = false;
     let pruneLoop = true;
     while (pruneLoop) {
       pruneLoop = false;
@@ -1371,5 +1392,7 @@ export function simulateLorebookRetrieval(
     durationMs: Math.max(0, nowMs() - startedAt),
     cardInheritedSeedRefs: [...cardInheritedSeeds.keys()],
     needsActiveRefs: [...baseActiveRefs],
+    bookTokenBudgets: Object.fromEntries(bookBudgetsById),
+    maxOneHop,
   };
 }

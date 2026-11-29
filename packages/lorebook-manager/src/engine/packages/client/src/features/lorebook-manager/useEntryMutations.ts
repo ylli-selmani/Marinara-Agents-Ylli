@@ -32,6 +32,7 @@ function applyOptimisticEntryUpdate(
     const classification = classifyEntryWithFallback(nextTag, node.lorebookCategory);
     return {
       ...node,
+      ...patch,
       name: patch.name !== undefined ? patch.name : node.name,
       description: patch.description !== undefined ? patch.description : node.description,
       content: patch.content !== undefined ? patch.content : node.content,

@@ -60,6 +60,12 @@ export interface LmEntryNode {
   matchWholeWords?: boolean;
   caseSensitive?: boolean;
   order?: number;
+  position?: number;
+  depth?: number;
+  role?: "system" | "user" | "assistant";
+  outletName?: string;
+  group?: string;
+  groupWeight?: number | null;
   characterFilterMode: LorebookFilterMode;
   characterFilterIds: string[];
   relationships: Record<string, string>;
@@ -152,13 +158,15 @@ export interface LmRetrievalActivatedItem {
 }
 
 export type LmRetrievalSuppressedReason =
-  "disabled" | "excluded_by_card" | "not_included_by_card" | "over_budget" | "hop_limit" | "needs";
+  "disabled" | "excluded_by_card" | "not_included_by_card" | "over_budget" | "hop_limit" | "needs" | "group_excluded";
 
 export interface LmRetrievalSuppressedItem {
   entry: LmEntryNode;
   tokens: number;
   reason: LmRetrievalSuppressedReason;
   detail: string;
+  /** Original candidate for Stage 2 mutex fallback; absent on other suppression reasons. */
+  candidate?: LmRetrievalActivatedItem;
 }
 
 export interface LmRetrievalInput {
@@ -201,6 +209,8 @@ export interface LmRetrievalResult {
   cardInheritedSeedRefs: string[];
   /** Active card/persona context, including represented stubs, retained for Stage 2. */
   needsActiveRefs?: string[];
+  bookTokenBudgets?: Record<string, number>;
+  maxOneHop?: number;
 }
 
 /** Recall: what live retrieval and Simulate use. Defaults live in the Settings tab; a Compendium may override any field. */
@@ -274,7 +284,42 @@ export type LmPromptKey = "tidy" | "links" | "archivist" | "librarian";
 /** Edited instructions per prompt; a missing key uses the built-in text. */
 export type LmPromptOverrides = Partial<Record<LmPromptKey, string>>;
 
+export type LmEntryHeadingMode = "when_missing" | "always" | "never";
+export type LmPlacementSlot = "before" | "after" | "outlet_only";
+export type LmPlacementGroupConfig = {
+  id: string;
+  label: string;
+  slot: LmPlacementSlot;
+  wrapTag: string;
+  outletName: string;
+  masterEntryId: string | null;
+  custom?: boolean;
+};
+export type LmPlacementSettings = {
+  headingMode: LmEntryHeadingMode;
+  defaultSlot: "before" | "after";
+  groups: LmPlacementGroupConfig[];
+};
+
+/** Package-owned mirror of the Engine 1.840 contribution contract. */
+export interface LiveLorebookProviderContribution {
+  entryId?: string;
+  id?: string;
+  lorebookId: string;
+  name?: string;
+  content?: string;
+  position?: "before" | "after" | "depth" | "outlet";
+  depth?: number;
+  role?: "system" | "user" | "assistant";
+  outletName?: string;
+  order?: number;
+  groupTag?: string | null;
+  score?: number;
+  source?: string;
+}
+
 export interface LmSettings {
+  placement: LmPlacementSettings;
   recall: LmRecallSettings;
   archivist: LmArchivistSettings;
   crawler: LmCrawlerSettings;
@@ -379,6 +424,9 @@ export interface LmLiveRunRecord {
     lorebookName: string;
     tier: LmRetrievalActivatedItem["tier"];
     injectedContent?: string;
+    slotLabel?: string;
+    outletName?: string;
+    groupTag?: string | null;
     tokens: number;
     reasons: Array<{ kind: LmRetrievalReasonKind; detail: string }>;
   }>;
@@ -504,7 +552,7 @@ export interface LmProposal extends Required<Omit<LmProposalInput, "reason">> {
 }
 
 export interface LmLiveStatus {
-  /** Capability API 1.839: lorebook claims and the entry write path. */
+  /** Capability API 1.840: lorebook claims and native placement. */
   liveRetrieval: boolean;
   canUpdateEntries?: boolean;
 }

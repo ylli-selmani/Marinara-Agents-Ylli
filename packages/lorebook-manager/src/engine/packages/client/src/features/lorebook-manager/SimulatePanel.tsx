@@ -13,7 +13,7 @@ import type {
 import { fetchSettings, fetchSemanticScores, lmQueryKeys, type LmEntryPatch } from "./api";
 import { LmSelect } from "./LmSelect";
 import { useFillHeight } from "./useFillHeight";
-import { EntryReaderModal } from "./EntryReaderModal";
+import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
 
 export type SimGraphHighlight = {
   directRefs: ReadonlySet<string>;
@@ -35,6 +35,8 @@ export interface SimulatePanelProps {
   onInspectNode: (ref: string) => void;
   /** The Compendium's meaning-match switch; Simulate then asks the server for the same similarities a turn uses. */
   semanticEnabled?: boolean;
+  onEntryTransferred?: EntryReaderModalProps["onEntryTransferred"];
+  compendiumLorebookIds?: readonly string[];
 }
 
 const SIM_STYLE = `
@@ -117,6 +119,8 @@ function ClampedNumberInput({
 }
 
 export function SimulatePanel({
+  onEntryTransferred,
+  compendiumLorebookIds,
   payload,
   managedLorebookIds,
   config,
@@ -588,6 +592,9 @@ export function SimulatePanel({
       </div>
 
       <EntryReaderModal
+        lorebooks={payload.lorebooks}
+        compendiumLorebookIds={compendiumLorebookIds}
+        onEntryTransferred={onEntryTransferred}
         node={readerNode}
         initialMode={readerState?.mode ?? "read"}
         saving={Boolean(readerNode && savingRefs.has(readerNode.ref))}

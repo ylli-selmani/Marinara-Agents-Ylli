@@ -467,6 +467,42 @@ export async function patchLorebookEntry(lorebookId: string, entryId: string, pa
   if (!response.ok) throw new Error(await readErrorMessage(response));
 }
 
+export async function transferLorebookEntryApi(input: {
+  sourceLorebookId: string;
+  targetLorebookId: string;
+  entryId: string;
+  operation: "move" | "copy";
+}): Promise<{ createdId: string | null }> {
+  const response = await fetch(`/api/lorebooks/${encodeURIComponent(input.sourceLorebookId)}/entries/transfer`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify({
+      targetLorebookId: input.targetLorebookId,
+      entryIds: [input.entryId],
+      operation: input.operation,
+    }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  const payload = (await response.json()) as { created?: Array<{ id?: unknown }> };
+  const id = payload.created?.[0]?.id;
+  return { createdId: typeof id === "string" ? id : null };
+}
+
+export async function remapMovedEntryLinksApi(
+  oldEntryId: string,
+  newEntryId: string,
+): Promise<{ remapped: number; skippedLocked: number }> {
+  const response = await fetch(`${API_ROOT}/entries/remap-links`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify({ oldEntryId, newEntryId }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return (await response.json()) as { remapped: number; skippedLocked: number };
+}
+
 export async function patchEntryRelationships(
   lorebookId: string,
   entryId: string,

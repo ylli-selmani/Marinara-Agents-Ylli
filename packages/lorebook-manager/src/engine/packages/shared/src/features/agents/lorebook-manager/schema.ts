@@ -506,6 +506,7 @@ export interface LmProposal extends Required<Omit<LmProposalInput, "reason">> {
 export interface LmLiveStatus {
   /** Capability API 1.839: lorebook claims and the entry write path. */
   liveRetrieval: boolean;
+  canUpdateEntries?: boolean;
 }
 
 export interface LmChatCompendiumBinding {

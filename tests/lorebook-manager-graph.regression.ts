@@ -1,3 +1,13 @@
+import {
+  transferLorebookEntryApi,
+  remapMovedEntryLinksApi,
+} from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/api.js";
+import {
+  computeEditedLinkUpdates,
+  findRawRelationshipKey,
+  linkNeedsSide,
+  type NeedsSide,
+} from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/link-edit-helpers.js";
 import { CRAWLER_RELATION_DEFS } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
 import { buildUnifiedMentionGroups } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/inspector-mentions.js";
 import assert from "node:assert/strict";
@@ -146,6 +156,101 @@ for (const direction of ["out", "in", "both"] as const) {
   assert.equal(edge?.needsMode, direction === "in" ? "any" : "all");
 }
 
+// Load the actual picker exports with the Engine host stubbed, as in the Select regression.
+type PickerElement = { type: unknown; props: Record<string, unknown>; children: PickerElement[] };
+const pickerComponents: { Select?: () => null } = {};
+const pickerModule = {
+  exports:
+    {} as typeof import("../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/pickers.js"),
+};
+const pickerCode = transformSync(
+  readFileSync(
+    "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/pickers.tsx",
+    "utf8",
+  ),
+  { loader: "tsx", format: "cjs", jsxFactory: "createElement" },
+).code;
+new Function("require", "module", "exports", "createElement", pickerCode)(
+  (name: string) => (name === "./host-components" ? { getHostComponents: () => pickerComponents } : { LM_RELATIONS }),
+  pickerModule,
+  pickerModule.exports,
+  (type: unknown, props: Record<string, unknown>, ...children: PickerElement[]) => ({
+    type,
+    props,
+    children: children.flat(Infinity),
+  }),
+);
+const { buildLinkTargetSelectOptions, LinkTargetPicker } = pickerModule.exports;
+const pickerTargets = [
+  { ref: "lore:z", name: "Zebra", nodeType: "lore" as const, lorebookName: "World" },
+  { ref: "persona:z", name: "Zed", nodeType: "persona" as const },
+  { ref: "char:z", name: "Zoe", nodeType: "character" as const },
+  {
+    ref: "lore:card",
+    name: "Aster sheet",
+    nodeType: "lore" as const,
+    group: "Character Cards" as const,
+    lorebookName: "Cast",
+    description: "Character Card · Cast",
+    searchAlias: "Aster Dawn",
+  },
+  {
+    ref: "lore:persona",
+    name: "Aria sheet",
+    nodeType: "lore" as const,
+    group: "Personas" as const,
+    description: "Persona · Cast",
+    searchAlias: "Aria",
+  },
+  { ref: "lore:a", name: "Alpha", nodeType: "lore" as const },
+];
+const targetOptions = buildLinkTargetSelectOptions(pickerTargets);
+assert.deepEqual(
+  targetOptions.map(({ group, label }) => [group, label]),
+  [
+    ["Character Cards", "Aster sheet"],
+    ["Character Cards", "Zoe"],
+    ["Personas", "Aria sheet"],
+    ["Personas", "Zed"],
+    ["Entries", "Alpha"],
+    ["Entries", "Zebra"],
+  ],
+);
+assert.deepEqual(targetOptions[0], {
+  value: "lore:card",
+  label: "Aster sheet",
+  group: "Character Cards",
+  description: "Character Card · Cast",
+  searchText: "Aster sheet Cast Character Card · Cast Aster Dawn",
+});
+assert.equal(targetOptions[1]?.description, "Character Card");
+assert.equal(targetOptions[3]?.description, "Persona");
+assert.equal(targetOptions[5]?.description, "World");
+assert.equal(pickerTargets[0]?.ref, "lore:z", "sorting does not mutate caller options");
+assert.deepEqual(buildLinkTargetSelectOptions([]), []);
+
+const pickerProps = {
+  value: "lore:card",
+  targets: pickerTargets,
+  onChange() {},
+  placeholder: "Pick…",
+  fallbackClassName: "picker",
+};
+const nativePicker = LinkTargetPicker(pickerProps) as unknown as PickerElement;
+assert.equal(nativePicker.type, "select");
+assert.deepEqual(
+  nativePicker.children.slice(1).map((child) => child.props.label),
+  ["Character Cards", "Personas", "Entries"],
+);
+assert.deepEqual(
+  nativePicker.children[1]?.children.map((child) => child.props.value),
+  ["lore:card", "char:z"],
+);
+pickerComponents.Select = () => null;
+const hostedPicker = LinkTargetPicker(pickerProps) as unknown as PickerElement;
+assert.equal(hostedPicker.type, pickerComponents.Select);
+assert.deepEqual(hostedPicker.props.options, targetOptions);
+
 async function needsInspectorCases() {
   const source = readFileSync(
     "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/GraphInspector.tsx",
@@ -160,6 +265,95 @@ async function needsInspectorCases() {
     source.indexOf("  const activeTags ="),
   );
   const template = nodes[0] as LmEntryNode;
+  const makeEntry = (ref: string, relationships: Record<string, string>): LmEntryNode => ({
+    ...template,
+    ref,
+    relationships,
+  });
+  const a = makeEntry("lore:a", { b: "part_of, needs_any", c: "needs_any" });
+  const b = makeEntry("lore:b", { "lore:a": "ally_of, needs", d: "needs_any" });
+  assert.equal(linkNeedsSide(a, b.ref, b), "both");
+  assert.equal(linkNeedsSide(a, b.ref, null), "source");
+  assert.equal(linkNeedsSide(makeEntry(a.ref, { b: "owns" }), b.ref, b), "target");
+  assert.equal(linkNeedsSide(makeEntry(a.ref, {}), b.ref, null), "none");
+  const edit = (needsSide: NeedsSide, overrides: Partial<Parameters<typeof computeEditedLinkUpdates>[0]> = {}) =>
+    computeEditedLinkUpdates({
+      sourceEntry: a,
+      targetEntry: b,
+      targetRef: b.ref,
+      relation: "part_of",
+      initialRelation: "part_of",
+      needsSide,
+      bothWays: true,
+      wasBothWays: true,
+      ...overrides,
+    });
+  assert.throws(() => edit("both"), /Pick one needs direction/);
+  for (const side of ["source", "target", "none"] as const) {
+    const updates = edit(side);
+    const sourceRels = updates[0]!.relationships;
+    const targetRels = updates[1]?.relationships ?? b.relationships;
+    assert.equal(sourceRels.b, side === "source" ? "part_of, needs_any" : "part_of");
+    assert.equal(targetRels["lore:a"], side === "target" ? "ally_of, needs" : "ally_of");
+    assert.equal(sourceRels.c, "needs_any");
+    assert.equal(targetRels.d, "needs_any");
+  }
+  // Turning off Both ways removes only the reverse base; a selected reverse gate survives.
+  assert.equal(edit("target", { bothWays: false })[1]?.relationships["lore:a"], "needs");
+  assert.equal(edit("none", { bothWays: false })[1]?.relationships["lore:a"], undefined);
+  assert.equal(
+    edit("target", { bothWays: false, wasBothWays: false })[1]?.relationships["lore:a"] ?? b.relationships["lore:a"],
+    "ally_of, needs",
+  );
+  assert.equal(edit("none", { relation: "owns" })[1]?.relationships["lore:a"], "owns");
+  // Flipping standalone needs removes the source link, preserving any reverse base relation.
+  const standalone = makeEntry("lore:a", { "lore:b": "needs_any", c: "needs_any" });
+  const emptyTarget = makeEntry("lore:b", { d: "needs_any" });
+  const flipped = edit("target", {
+    sourceEntry: standalone,
+    targetEntry: emptyTarget,
+    relation: "needs",
+    initialRelation: "needs",
+    bothWays: false,
+    wasBothWays: false,
+  });
+  assert.deepEqual(flipped[0]?.relationships, { c: "needs_any" });
+  assert.deepEqual(flipped[1]?.relationships, { d: "needs_any", a: "needs_any" });
+  assert.equal(
+    edit("target", { sourceEntry: standalone, relation: "needs", initialRelation: "needs", bothWays: false })[1]
+      ?.relationships["lore:a"] ?? b.relationships["lore:a"],
+    "ally_of, needs",
+  );
+  assert.equal(
+    edit("source", { sourceEntry: standalone, relation: "needs", initialRelation: "needs", bothWays: false })[0]
+      ?.relationships["lore:b"],
+    "needs_any",
+  );
+  assert.deepEqual(
+    edit("none", {
+      sourceEntry: standalone,
+      targetEntry: emptyTarget,
+      relation: "related_to",
+      initialRelation: "needs",
+      bothWays: true,
+      wasBothWays: false,
+    })[1]?.relationships,
+    { d: "needs_any", a: "related_to" },
+  );
+  assert.equal(
+    edit("source", {
+      sourceEntry: makeEntry(a.ref, { "char:fel": "ally_of" }),
+      targetRef: "char:fel",
+      targetEntry: null,
+      relation: "ally_of",
+      initialRelation: "ally_of",
+      bothWays: false,
+      wasBothWays: false,
+    })[0]?.relationships["char:fel"],
+    "ally_of, needs",
+  );
+  assert.deepEqual(a.relationships, { b: "part_of, needs_any", c: "needs_any" }, "updates never mutate the snapshot");
+  assert.equal(findRawRelationshipKey(b, a.ref), "lore:a");
   for (const bothWays of [false, true]) {
     const owner = { ...template, ref: "lore:a", relationships: { b: "part_of", c: "needs_any" } };
     const target = {
@@ -173,8 +367,8 @@ async function needsInspectorCases() {
       targetRef: target.ref,
       relation: "part_of",
       initialRelation: "part_of",
-      needs: true,
-      initialNeeds: false,
+      needsSide: "source" as const,
+      initialNeedsSide: "none" as const,
       bothWays,
       wasBothWays: bothWays,
     };
@@ -197,6 +391,7 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       "formatRelationshipValue",
       "parseRelationshipValue",
       "toRelationshipKey",
+      "computeEditedLinkUpdates",
       "onBatchSaveRelationships",
       "onSaveRelationships",
       "maybeAutoExcludeCardForRepresents",
@@ -217,6 +412,7 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       formatRelationshipValue,
       parseRelationshipValue,
       toRelationshipKey,
+      computeEditedLinkUpdates,
       async (batch: typeof updates) => {
         updates.push(...batch);
         return true;
@@ -230,7 +426,8 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       { error: assert.fail },
     );
     await module.exports.handleSaveEditedLink();
-    assert.equal(updates.length, 1, "gate-only edits save only the owning entry");
+    assert.equal(updates.length, bothWays ? 2 : 1, "changing gate direction also clears the reverse gate");
+    if (bothWays) assert.equal(updates[1]?.relationships.a, "ally_of");
     assert.equal(updates[0]?.relationships.b, "part_of, needs_any", "owner's OR mode survives");
     owner.relationships.b = "part_of, needs_any";
     updates.length = 0;
@@ -241,6 +438,279 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       "flip keeps destination gate ownership",
     );
     assert.equal(updates[1]?.relationships.b, "needs_any", "flip leaves source gate with its owner");
+  }
+}
+
+function loadHandlers<T>(code: string, names: string[], bindings: Record<string, unknown>): T {
+  const module = { exports: {} as T };
+  const transformed = transformSync(`${code}\nexport { ${names.join(", ")} };`, { loader: "ts", format: "cjs" }).code;
+  new Function("module", "exports", ...Object.keys(bindings), transformed)(
+    module,
+    module.exports,
+    ...Object.values(bindings),
+  );
+  return module.exports;
+}
+
+async function linkCreationCases() {
+  const source = readFileSync(
+    "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/GraphInspector.tsx",
+    "utf8",
+  );
+  const slice = (start: string, end: string) =>
+    source.slice(source.indexOf(`  const ${start} =`), source.indexOf(`  const ${end} =`));
+  const code =
+    slice("oppositeNeedsGate", "isSectionOpen") +
+    slice("changeLinkRelation", "canPromoteForOther") +
+    slice("handleAddExplicit", "handleSaveEditedLink");
+  for (const direction of ["outgoing", "incoming"] as const) {
+    for (const opposite of [false, true]) {
+      const a = {
+        ...nodes[0],
+        ref: "lore:a",
+        relationships: direction === "incoming" && opposite ? { "lore:b": "part_of, needs_any" } : {},
+      } as LmEntryNode;
+      const b = {
+        ...nodes[0],
+        ref: "lore:b",
+        relationships: direction === "outgoing" && opposite ? { a: "needs" } : {},
+      } as LmEntryNode;
+      const errors: string[] = [];
+      const saves: Record<string, string>[] = [];
+      const handlers = loadHandlers<{
+        handleAddExplicit(): Promise<void>;
+        handlePromoteMention(ref: string): Promise<void>;
+        changeLinkRelation(rel: string): void;
+      }>(code, ["handleAddExplicit", "handlePromoteMention", "changeLinkRelation"], {
+        allNodesByRef: new Map([
+          [a.ref, a],
+          [b.ref, b],
+        ]),
+        activeNode: a,
+        effectiveOwner: a,
+        addTargetRef: b.ref,
+        linkRelation: "needs",
+        linkDirection: direction,
+        linkableTargets: [b],
+        ownerNeeds: entryNeedsGates(a.relationships),
+        stubByEntityRef: new Map(),
+        cardStub: null,
+        findRawRelationshipKey,
+        entryNeedsGates,
+        formatRelationshipValue,
+        parseRelationshipValue,
+        toRelationshipKey,
+        SYMMETRIC_RELATIONS,
+        toast: { error: (message: string) => errors.push(message) },
+        setAddTargetRef() {},
+        setLinkRelation() {},
+        setLinkDirection() {},
+        onSaveRelationships: async (_entry: LmEntryNode, relationships: Record<string, string>) => {
+          saves.push(relationships);
+          return true;
+        },
+      });
+      await handlers.handleAddExplicit();
+      await handlers.handlePromoteMention(b.ref);
+      assert.equal(saves.length, opposite ? 0 : 2);
+      assert.equal(errors.length, opposite ? 2 : 0);
+      if (opposite) assert.match(errors[0]!, /Edit the existing link to pick a direction/);
+    }
+  }
+  const base = nodes[0] as LmEntryNode;
+  for (const [target, represented, nextRel, preserved] of [
+    [{ ...base, ref: "lore:target" }, false, "needs", true],
+    [{ ...base, ref: "lore:target" }, false, "part_of", true],
+    [{ ...base, ref: "lore:target" }, false, "represents", false],
+    [{ nodeType: "character", ref: "char:c" }, false, "represents", true],
+    [{ nodeType: "persona", ref: "persona:p" }, true, "represents", false],
+    [{ nodeType: "character", ref: "char:c" }, false, "part_of", false],
+  ] as const) {
+    let selected = target.ref;
+    let direction = "both";
+    const { changeLinkRelation } = loadHandlers<{ changeLinkRelation(rel: string): void }>(
+      slice("changeLinkRelation", "handlePromoteMention"),
+      ["changeLinkRelation"],
+      {
+        allNodesByRef: new Map([[target.ref, target]]),
+        addTargetRef: target.ref,
+        activeNode: base,
+        stubByEntityRef: represented ? new Map([[target.ref, base]]) : new Map(),
+        SYMMETRIC_RELATIONS,
+        setLinkRelation() {},
+        setAddTargetRef: (ref: string) => {
+          selected = ref;
+        },
+        setLinkDirection: (update: string | ((current: string) => string)) => {
+          direction = typeof update === "function" ? update(direction) : update;
+        },
+      },
+    );
+    changeLinkRelation(nextRel);
+    assert.equal(selected, preserved ? target.ref : "");
+    if (nextRel === "needs") assert.equal(direction, "outgoing");
+  }
+}
+
+async function transferCases() {
+  const source = readFileSync(
+    "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/EntryReaderModal.tsx",
+    "utf8",
+  );
+  const code = source.slice(
+    source.indexOf("  const handleTransfer ="),
+    source.indexOf("  const handleApplyEditTemplate ="),
+  );
+  for (const scenario of [
+    "move",
+    "unsupported-remap",
+    "locked",
+    "remap-failure",
+    "copy",
+    "copy-failure",
+    "transfer-failure",
+    "dirty",
+    "busy",
+    "same-book",
+    "missing-id",
+  ] as const) {
+    const operation = scenario.startsWith("copy") || scenario === "same-book" ? "copy" : "move";
+    const node = {
+      ...nodes[0],
+      id: "old",
+      ref: "lore:old",
+      lorebookId: "source",
+      relationships: { "char:c": "represents", "persona:p": "represents, needs", b: "part_of, needs_any" },
+    } as LmEntryNode;
+    const calls: string[] = [];
+    const notices: Array<[string, string]> = [];
+    const busy: boolean[] = [];
+    const { handleTransfer } = loadHandlers<{ handleTransfer(operation: "move" | "copy"): Promise<void> }>(
+      code,
+      ["handleTransfer"],
+      {
+        isLore: true,
+        busy: scenario === "busy",
+        hasUnsavedChanges: scenario === "dirty",
+        node,
+        transferTargetLorebookId: scenario === "same-book" ? "source" : "target",
+        destinationBooks: [{ id: "target", name: "World" }],
+        setTransferring: (value: boolean) => busy.push(value),
+        parseRelationshipValue,
+        fetchLiveStatus: async () => ({
+          liveRetrieval: scenario !== "unsupported-remap",
+          canUpdateEntries: scenario !== "unsupported-remap",
+        }),
+        transferLorebookEntryApi: async (input: unknown) => {
+          calls.push("transfer");
+          assert.deepEqual(input, {
+            sourceLorebookId: "source",
+            targetLorebookId: scenario === "same-book" ? "source" : "target",
+            entryId: "old",
+            operation,
+          });
+          if (scenario === "transfer-failure") throw new Error("Transfer failed");
+          return { createdId: scenario === "missing-id" ? null : "new" };
+        },
+        remapMovedEntryLinksApi: async (oldId: string, newId: string) => {
+          calls.push("remap");
+          assert.deepEqual([oldId, newId], ["old", "new"]);
+          if (scenario === "remap-failure") throw new Error("Remap failed");
+          return { remapped: 3, skippedLocked: scenario === "locked" ? 1 : 0 };
+        },
+        patchLorebookEntry: async (book: string, id: string, patch: unknown) => {
+          calls.push("clean");
+          assert.equal(id, "new");
+          assert.equal(book, scenario === "same-book" ? "source" : "target");
+          assert.deepEqual(patch, { relationships: { b: "part_of, needs_any" } });
+          if (scenario === "copy-failure") throw new Error("Cleanup failed");
+        },
+        toast: Object.fromEntries(
+          ["error", "warning", "success"].map((kind) => [kind, (message: string) => notices.push([kind, message])]),
+        ),
+        onClose: () => calls.push("close"),
+        onEntryTransferred: (info: unknown) => {
+          calls.push("refresh");
+          assert.deepEqual(info, {
+            operation,
+            oldEntryRef: "lore:old",
+            createdId: scenario === "missing-id" ? null : "new",
+            targetLorebookId: scenario === "same-book" ? "source" : "target",
+          });
+        },
+      },
+    );
+    await handleTransfer(operation);
+    if (scenario === "dirty" || scenario === "busy") {
+      assert.deepEqual(calls, []);
+      continue;
+    }
+    assert.deepEqual(busy, [true, false]);
+    if (scenario === "unsupported-remap") {
+      assert.deepEqual(calls, []);
+      assert.equal(notices[0]?.[0], "error");
+      continue;
+    }
+    if (scenario === "transfer-failure") {
+      assert.deepEqual(calls, ["transfer"]);
+      assert.equal(notices[0]?.[0], "error");
+      continue;
+    }
+    assert.deepEqual(calls, [
+      "transfer",
+      ...(scenario === "missing-id" ? [] : [operation === "copy" ? "clean" : "remap"]),
+      "close",
+      "refresh",
+    ]);
+    assert.equal(
+      notices[0]?.[0],
+      ["locked", "remap-failure", "copy-failure", "missing-id"].includes(scenario) ? "warning" : "success",
+    );
+    assert.ok(node.relationships["char:c"], "copy cleanup does not mutate original stub");
+  }
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; options?: RequestInit }> = [];
+  let responseBody: unknown = { created: [{ id: "new" }] };
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), options });
+    return new Response(JSON.stringify(responseBody));
+  };
+  try {
+    assert.deepEqual(
+      await transferLorebookEntryApi({
+        sourceLorebookId: "book/a",
+        targetLorebookId: "target",
+        entryId: "old",
+        operation: "move",
+      }),
+      { createdId: "new" },
+    );
+    assert.equal(requests[0]?.url, "/api/lorebooks/book%2Fa/entries/transfer");
+    assert.equal(requests[0]?.options?.method, "POST");
+    assert.equal((requests[0]?.options?.headers as Record<string, string>)["x-marinara-csrf"], "1");
+    assert.deepEqual(JSON.parse(String(requests[0]?.options?.body)), {
+      targetLorebookId: "target",
+      entryIds: ["old"],
+      operation: "move",
+    });
+    responseBody = { created: [{ id: 4 }] };
+    assert.deepEqual(
+      await transferLorebookEntryApi({
+        sourceLorebookId: "source",
+        targetLorebookId: "target",
+        entryId: "old",
+        operation: "copy",
+      }),
+      { createdId: null },
+    );
+    responseBody = { remapped: 3, skippedLocked: 1 };
+    assert.deepEqual(await remapMovedEntryLinksApi("old", "new"), responseBody);
+    assert.equal(requests[2]?.url, "/api/lorebook-manager/entries/remap-links");
+    assert.deepEqual(JSON.parse(String(requests[2]?.options?.body)), { oldEntryId: "old", newEntryId: "new" });
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: "Locked" }), { status: 409 });
+    await assert.rejects(() => remapMovedEntryLinksApi("old", "new"), /Locked/);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 }
 
@@ -2004,7 +2474,7 @@ async function runMutationChecks() {
   assert.ok(errors.includes("Saved, but Marinara Engine couldn't refresh its lorebook list."));
 }
 
-Promise.all([runStoreChecks(), runMutationChecks(), needsInspectorCases()])
+Promise.all([runStoreChecks(), runMutationChecks(), needsInspectorCases(), linkCreationCases(), transferCases()])
   .then(() => {
     console.log("lorebook-manager-graph.regression: all assertions passed");
   })

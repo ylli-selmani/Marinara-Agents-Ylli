@@ -1,3 +1,4 @@
+import { computeEditedLinkUpdates, findRawRelationshipKey, linkNeedsSide, type NeedsSide } from "./link-edit-helpers";
 import { buildUnifiedMentionGroups } from "./inspector-mentions";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { StubEntryModal } from "./StubEntryModal";
@@ -71,14 +72,6 @@ function nodeSnippet(node: LmGraphNode | undefined): string {
   return raw.length > 220 ? `${raw.slice(0, 219)}…` : raw;
 }
 
-function findRawRelationshipKey(entry: LmEntryNode | null | undefined, targetRef: string): string | null {
-  if (!entry) return null;
-  for (const key of Object.keys(entry.relationships)) {
-    if (parseEntityRef(key)?.ref === targetRef) return key;
-  }
-  return null;
-}
-
 function CollapsibleSection({
   title,
   count,
@@ -122,8 +115,8 @@ type EditingLinkState = {
   relation: string;
   /** Relation when editing started; a mutual pair may hold a different relation on its reverse side. */
   initialRelation: string;
-  needs: boolean;
-  initialNeeds: boolean;
+  needsSide: NeedsSide;
+  initialNeedsSide: NeedsSide;
   bothWays: boolean;
   wasBothWays: boolean;
 };
@@ -371,17 +364,25 @@ export function GraphInspector({
 
   const toLinkTargetOption = (target: LmEntryNode | LmEntityNode): LinkTargetOption | null => {
     if (target.nodeType === "lore") {
-      const isCardStub = representedCardIds(target.relationships).length > 0;
-      const isPersonaStub = representedPersonaIds(target.relationships).length > 0;
+      const cardIds = representedCardIds(target.relationships);
+      const personaIds = representedPersonaIds(target.relationships);
       return {
         ref: target.ref,
         name: target.name,
         nodeType: "lore",
-        lorebookName: isCardStub
-          ? `Card stub · ${target.lorebookName}`
-          : isPersonaStub
-            ? `Persona stub · ${target.lorebookName}`
+        lorebookName: target.lorebookName,
+        group: cardIds.length ? "Character Cards" : personaIds.length ? "Personas" : "Entries",
+        description: cardIds.length
+          ? `Character Card · ${target.lorebookName}`
+          : personaIds.length
+            ? `Persona · ${target.lorebookName}`
             : target.lorebookName,
+        searchAlias: (cardIds.length
+          ? cardIds.map((id) => allNodesByRef.get(`char:${id}`)?.name)
+          : personaIds.map((id) => allNodesByRef.get(`persona:${id}`)?.name)
+        )
+          .filter(Boolean)
+          .join(" "),
       };
     }
     if (target.nodeType === "character" || target.nodeType === "persona") {
@@ -401,7 +402,7 @@ export function GraphInspector({
       )
       .sort((a, b) => a.name.localeCompare(b.name))
       .flatMap((target) => toLinkTargetOption(target) ?? []);
-  }, [activeNode.nodeType, activeNode.ref, cardStub, payload.nodes]);
+  }, [activeNode.nodeType, activeNode.ref, cardStub, payload.nodes, allNodesByRef]);
 
   const linkableTargets = useMemo(() => {
     if (activeNode.nodeType === "lorebook" || !effectiveOwner) return [];
@@ -436,7 +437,7 @@ export function GraphInspector({
 
   const linkTargetOptions = useMemo<LinkTargetOption[]>(
     () => linkableTargets.flatMap((target) => toLinkTargetOption(target) ?? []),
-    [linkableTargets],
+    [linkableTargets, allNodesByRef],
   );
 
   const addTargetNode = addTargetRef ? allNodesByRef.get(addTargetRef) : undefined;
@@ -452,27 +453,96 @@ export function GraphInspector({
     const parsed = parseRelationshipValue(raw);
     return (
       <>
-        {parsed.relation ?? "needs"}
+        {parsed.relation || (!parsed.needs ? "needs" : null)}
         {parsed.needs ? (
-          <span className="ml-1 rounded border border-amber-500/50 px-1 text-[0.6rem] text-amber-500">
+          <span
+            className={`${parsed.relation ? "ml-1 " : ""}rounded border border-amber-500/50 px-1 text-[0.6rem] text-amber-500`}
+          >
             {parsed.needs === "any" ? "needs (any)" : "needs"}
           </span>
         ) : null}
       </>
     );
   };
-  const renderNeedsCheckbox = () =>
-    editingLink && editingLink.sourceRef === effectiveOwner?.ref && editingLink.relation.trim() !== "represents" ? (
-      <label className="flex w-full items-center gap-1 text-amber-500">
-        <input
-          type="checkbox"
-          checked={editingLink.needs || editingLink.relation.trim() === "needs"}
-          disabled={editingLink.relation.trim() === "needs"}
-          onChange={(event) => setEditingLink({ ...editingLink, needs: event.target.checked })}
-        />
-        Requires {allNodesByRef.get(editingLink.targetRef)?.name ?? editingLink.targetRef} active (needs)
-      </label>
-    ) : null;
+  const renderNeedsGate = () => {
+    if (!editingLink || editingLink.relation.trim() === "represents") return null;
+    const source = allNodesByRef.get(editingLink.sourceRef);
+    const target = allNodesByRef.get(editingLink.targetRef);
+    if (source?.nodeType !== "lore") return null;
+    const sourceName = source.name;
+    const targetName = target?.name ?? editingLink.targetRef;
+    const choices: Array<{ side: NeedsSide; label: string }> = [
+      { side: "none", label: "None" },
+      { side: "source", label: `${sourceName} needs ${targetName}` },
+      ...(target?.nodeType === "lore" ? [{ side: "target" as const, label: `${targetName} needs ${sourceName}` }] : []),
+    ];
+    return (
+      <div className="flex w-full flex-wrap items-center gap-1 text-amber-500">
+        <span>Needs gate:</span>
+        {choices.map(({ side, label }) => (
+          <button
+            key={side}
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small"
+            aria-pressed={editingLink.needsSide === side}
+            disabled={side === "none" && editingLink.relation.trim() === "needs"}
+            onClick={() => setEditingLink({ ...editingLink, needsSide: side })}
+          >
+            {label}
+          </button>
+        ))}
+        {editingLink.needsSide === "both" ? (
+          <p>Deadlock: both entries currently require each other — pick one side or None.</p>
+        ) : null}
+      </div>
+    );
+  };
+
+  const openLinkEditor = (
+    section: EditingLinkState["section"],
+    sourceRef: string,
+    targetRef: string,
+    raw: string,
+    mutual: boolean,
+  ) => {
+    const sourceNode = allNodesByRef.get(sourceRef);
+    const targetNode = allNodesByRef.get(targetRef);
+    const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
+    const targetEntry = targetNode?.nodeType === "lore" ? targetNode : null;
+    const needsSide = linkNeedsSide(sourceEntry, targetRef, targetEntry);
+    const relation = parseRelationshipValue(raw).relation ?? "needs";
+    setEditingLink({
+      ownerRef: effectiveOwner?.ref ?? activeNode.ref,
+      section,
+      sourceRef,
+      targetRef,
+      relation,
+      initialRelation: relation,
+      needsSide,
+      initialNeedsSide: needsSide,
+      bothWays: mutual && relation !== "needs",
+      wasBothWays: mutual,
+    });
+  };
+
+  const changeEditedRelation = (value: string) => {
+    if (!editingLink) return;
+    setEditingLink({
+      ...editingLink,
+      relation: value,
+      bothWays: value.trim() === "needs" ? false : editingLink.bothWays,
+      needsSide: value.trim() === "needs" && editingLink.needsSide === "none" ? "source" : editingLink.needsSide,
+    });
+  };
+
+  const oppositeNeedsGate = (source: LmEntryNode, target: LmEntryNode) => {
+    const reverseKey = findRawRelationshipKey(target, source.ref);
+    if (!parseRelationshipValue(target.relationships[reverseKey ?? ""] ?? "").needs) return false;
+    toast.error(
+      `${target.name} already has a needs gate for ${source.name}. Edit the existing link to pick a direction.`,
+    );
+    return true;
+  };
 
   const isSectionOpen = (sectionKey: string, count: number) => {
     const stateKey = `${activeNode.ref}::${sectionKey}`;
@@ -513,8 +583,18 @@ export function GraphInspector({
 
   const changeLinkRelation = (nextRel: string) => {
     setLinkRelation(nextRel);
-    setAddTargetRef("");
-    if (nextRel === "represents") {
+    const target = allNodesByRef.get(addTargetRef);
+    if (nextRel.trim() === "represents") {
+      if (
+        target &&
+        ((target.nodeType !== "character" && target.nodeType !== "persona") ||
+          activeNode.nodeType !== "lore" ||
+          stubByEntityRef.has(target.ref))
+      )
+        setAddTargetRef("");
+    } else if (target && target.nodeType !== "lore") setAddTargetRef("");
+    if (nextRel.trim() === "needs") setLinkDirection((current) => (current === "both" ? "outgoing" : current));
+    if (nextRel.trim() === "represents") {
       setLinkDirection(activeNode.nodeType === "lore" ? "outgoing" : "incoming");
     } else {
       setLinkDirection((current) =>
@@ -550,6 +630,11 @@ export function GraphInspector({
     }
 
     if (!srcEntry || !dstEntry) return;
+    if (
+      rel === "needs" &&
+      (linkDirection === "incoming" ? oppositeNeedsGate(dstEntry, srcEntry) : oppositeNeedsGate(srcEntry, dstEntry))
+    )
+      return;
     if (linkDirection === "both" && rel !== "needs") {
       if (findRawRelationshipKey(srcEntry, dstEntry.ref) || findRawRelationshipKey(dstEntry, srcEntry.ref)) {
         toast.error("Link already exists; edit it under ID links.");
@@ -662,6 +747,13 @@ export function GraphInspector({
       return;
     }
 
+    if (
+      rel === "needs" &&
+      (linkDirection === "incoming"
+        ? oppositeNeedsGate(targetNode, effectiveOwner)
+        : oppositeNeedsGate(effectiveOwner, targetNode))
+    )
+      return;
     let saved: boolean;
     if (linkDirection === "both" && rel !== "represents" && rel !== "needs") {
       const reverseKey =
@@ -702,52 +794,19 @@ export function GraphInspector({
 
   const handleSaveEditedLink = async () => {
     if (!editingLink) return;
-    const { sourceRef, targetRef, relation, initialRelation, bothWays, wasBothWays, needs } = editingLink;
+    if (editingLink.needsSide === "both") return;
+    const { sourceRef, targetRef, relation } = editingLink;
     const sourceNode = allNodesByRef.get(sourceRef);
     const targetNode = allNodesByRef.get(targetRef);
     const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
     const targetEntry = targetNode?.nodeType === "lore" ? targetNode : null;
-    const sourceKey = findRawRelationshipKey(sourceEntry, targetRef);
-    if (!sourceEntry || !sourceKey) {
+    if (!sourceEntry || !findRawRelationshipKey(sourceEntry, targetRef)) {
       toast.error("That link changed or was removed.");
       setEditingLink(null);
       return;
     }
-
-    const updates = new Map<string, { entry: LmEntryNode; relationships: Record<string, string> }>();
-    const ensure = (entry: LmEntryNode) => {
-      if (!updates.has(entry.ref)) {
-        updates.set(entry.ref, { entry, relationships: { ...entry.relationships } });
-      }
-      return updates.get(entry.ref)!.relationships;
-    };
-
-    ensure(sourceEntry)[sourceKey] = formatRelationshipValue(
-      relation,
-      (needs || relation.trim() === "needs") && relation.trim() !== "represents"
-        ? entryNeedsGates(sourceEntry.relationships).mode
-        : null,
-    );
-    if (
-      targetEntry &&
-      (bothWays !== wasBothWays ||
-        (bothWays && relation !== initialRelation) ||
-        (wasBothWays && relation.trim() === "needs"))
-    ) {
-      const targetRels = ensure(targetEntry);
-      const revKey = findRawRelationshipKey(targetEntry, sourceRef);
-      // An unchanged mutual pair keeps its own reverse relation (A owns B / B related_to A stays that way);
-      // the reverse side is only rewritten when Both ways is newly applied or the relation was edited.
-      if (bothWays && relation.trim() !== "needs" && (!wasBothWays || relation !== initialRelation)) {
-        const reverseNeeds = revKey ? parseRelationshipValue(targetRels[revKey] ?? "").needs : null;
-        targetRels[revKey ?? toRelationshipKey(sourceRef)] = formatRelationshipValue(relation, reverseNeeds);
-      } else if ((!bothWays || relation.trim() === "needs") && wasBothWays && revKey) {
-        const reverseNeeds = parseRelationshipValue(targetRels[revKey] ?? "").needs;
-        if (reverseNeeds) targetRels[revKey] = formatRelationshipValue(null, reverseNeeds);
-        else delete targetRels[revKey];
-      }
-    }
-    const saved = await onBatchSaveRelationships([...updates.values()]);
+    const updates = computeEditedLinkUpdates({ ...editingLink, sourceEntry, targetEntry });
+    const saved = await onBatchSaveRelationships(updates);
     if (!saved) return;
     await maybeAutoExcludeCardForRepresents(sourceEntry, targetRef, relation);
     clearEditingLinkIfCurrent(sourceRef, targetRef);
@@ -1341,6 +1400,14 @@ export function GraphInspector({
               {() =>
                 explicitGroups.mutual.map((item) => {
                   const rowId = `mut-${item.outKey}`;
+                  const outParsed = parseRelationshipValue(item.outRel);
+                  const inParsed = parseRelationshipValue(item.inRel);
+                  const relationLabel =
+                    outParsed.relation && inParsed.relation && outParsed.relation === inParsed.relation
+                      ? `${outParsed.relation} ↔`
+                      : outParsed.relation || inParsed.relation
+                        ? `${outParsed.relation ?? "—"} ↔ ${inParsed.relation ?? "—"}`
+                        : "↔";
                   const ownerRef = effectiveOwner?.ref ?? activeNode.ref;
                   const isEditing =
                     editingLink?.ownerRef === ownerRef &&
@@ -1360,7 +1427,25 @@ export function GraphInspector({
                           <span className="font-medium">{item.otherName}</span>
                           <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
                             {" "}
-                            ({renderRelationship(item.outRel)} ↔ {renderRelationship(item.inRel)})
+                            ({relationLabel})
+                            {outParsed.needs || inParsed.needs ? (
+                              <span
+                                className={`ml-1 rounded border border-amber-500/50 px-1 text-[0.6rem] ${outParsed.needs && inParsed.needs ? "text-orange-500" : "text-amber-500"}`}
+                                title={
+                                  outParsed.needs && inParsed.needs
+                                    ? "Mutual needs deadlocks both entries — edit to pick one direction"
+                                    : outParsed.needs
+                                      ? `${activeNode.name} requires ${item.otherName} active`
+                                      : `${item.otherName} requires ${activeNode.name} active`
+                                }
+                              >
+                                {outParsed.needs && inParsed.needs
+                                  ? "both need ⚠"
+                                  : outParsed.needs
+                                    ? `this needs${outParsed.needs === "any" ? " (any)" : ""}`
+                                    : `needs this${inParsed.needs === "any" ? " (any)" : ""}`}
+                              </span>
+                            ) : null}
                           </span>
                         </button>
                         {effectiveOwner ? (
@@ -1370,18 +1455,7 @@ export function GraphInspector({
                               className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                               aria-label={`Edit link to ${item.otherName}`}
                               onClick={() =>
-                                setEditingLink({
-                                  ownerRef: effectiveOwner.ref,
-                                  section: "mutual",
-                                  sourceRef: effectiveOwner.ref,
-                                  targetRef: item.otherRef,
-                                  relation: parseRelationshipValue(item.outRel).relation ?? "needs",
-                                  initialRelation: parseRelationshipValue(item.outRel).relation ?? "needs",
-                                  needs: parseRelationshipValue(item.outRel).needs !== null,
-                                  initialNeeds: parseRelationshipValue(item.outRel).needs !== null,
-                                  bothWays: true,
-                                  wasBothWays: true,
-                                })
+                                openLinkEditor("mutual", effectiveOwner.ref, item.otherRef, item.outRel, true)
                               }
                             >
                               <Pencil size="0.72rem" />
@@ -1403,17 +1477,10 @@ export function GraphInspector({
                           <RelationPicker
                             ariaLabel="Edit relation type"
                             value={editingLink.relation}
-                            onChange={(value) =>
-                              setEditingLink({
-                                ...editingLink,
-                                relation: value,
-                                bothWays: value === "needs" ? false : editingLink.bothWays,
-                                needs: value === "needs" || editingLink.needs,
-                              })
-                            }
+                            onChange={changeEditedRelation}
                             fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
                           />
-                          {renderNeedsCheckbox()}
+                          {renderNeedsGate()}
                           {targetCanBeBidirect ? (
                             <label className="flex items-center gap-1">
                               <input
@@ -1428,6 +1495,7 @@ export function GraphInspector({
                           <button
                             type="button"
                             className="mari-chrome-control mari-chrome-control--small"
+                            disabled={editingLink.needsSide === "both"}
                             onClick={() => void handleSaveEditedLink()}
                           >
                             <Check size="0.7rem" />
@@ -1486,18 +1554,7 @@ export function GraphInspector({
                               className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                               aria-label={`Edit link to ${item.targetName}`}
                               onClick={() =>
-                                setEditingLink({
-                                  ownerRef: effectiveOwner.ref,
-                                  section: "outgoing",
-                                  sourceRef: effectiveOwner.ref,
-                                  targetRef: item.targetRef,
-                                  relation: parseRelationshipValue(item.relation).relation ?? "needs",
-                                  initialRelation: parseRelationshipValue(item.relation).relation ?? "needs",
-                                  needs: parseRelationshipValue(item.relation).needs !== null,
-                                  initialNeeds: parseRelationshipValue(item.relation).needs !== null,
-                                  bothWays: false,
-                                  wasBothWays: false,
-                                })
+                                openLinkEditor("outgoing", effectiveOwner.ref, item.targetRef, item.relation, false)
                               }
                             >
                               <Pencil size="0.72rem" />
@@ -1519,17 +1576,10 @@ export function GraphInspector({
                           <RelationPicker
                             ariaLabel="Edit relation type"
                             value={editingLink.relation}
-                            onChange={(value) =>
-                              setEditingLink({
-                                ...editingLink,
-                                relation: value,
-                                bothWays: value === "needs" ? false : editingLink.bothWays,
-                                needs: value === "needs" || editingLink.needs,
-                              })
-                            }
+                            onChange={changeEditedRelation}
                             fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
                           />
-                          {renderNeedsCheckbox()}
+                          {renderNeedsGate()}
                           {targetCanBeBidirect ? (
                             <>
                               <button
@@ -1557,6 +1607,7 @@ export function GraphInspector({
                           <button
                             type="button"
                             className="mari-chrome-control mari-chrome-control--small"
+                            disabled={editingLink.needsSide === "both"}
                             onClick={() => void handleSaveEditedLink()}
                           >
                             <Check size="0.7rem" />
@@ -1617,18 +1668,7 @@ export function GraphInspector({
                               className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                               aria-label={`Edit link from ${item.sourceName}`}
                               onClick={() =>
-                                setEditingLink({
-                                  ownerRef,
-                                  section: "incoming",
-                                  sourceRef: item.sourceRef,
-                                  targetRef: item.targetRef,
-                                  relation: parseRelationshipValue(item.relation).relation ?? "needs",
-                                  initialRelation: parseRelationshipValue(item.relation).relation ?? "needs",
-                                  needs: parseRelationshipValue(item.relation).needs !== null,
-                                  initialNeeds: parseRelationshipValue(item.relation).needs !== null,
-                                  bothWays: false,
-                                  wasBothWays: false,
-                                })
+                                openLinkEditor("incoming", item.sourceRef, item.targetRef, item.relation, false)
                               }
                             >
                               <Pencil size="0.72rem" />
@@ -1650,17 +1690,10 @@ export function GraphInspector({
                           <RelationPicker
                             ariaLabel="Edit relation type"
                             value={editingLink.relation}
-                            onChange={(value) =>
-                              setEditingLink({
-                                ...editingLink,
-                                relation: value,
-                                bothWays: value === "needs" ? false : editingLink.bothWays,
-                                needs: value === "needs" || editingLink.needs,
-                              })
-                            }
+                            onChange={changeEditedRelation}
                             fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
                           />
-                          {renderNeedsCheckbox()}
+                          {renderNeedsGate()}
                           {targetCanBeBidirect ? (
                             <>
                               <button
@@ -1688,6 +1721,7 @@ export function GraphInspector({
                           <button
                             type="button"
                             className="mari-chrome-control mari-chrome-control--small"
+                            disabled={editingLink.needsSide === "both"}
                             onClick={() => void handleSaveEditedLink()}
                           >
                             <Check size="0.7rem" />
@@ -1772,7 +1806,7 @@ export function GraphInspector({
               onChange={(value) => setAddTargetRef(value)}
               placeholder={
                 linkTargetOptions.length > 0
-                  ? "Pick lorebook entry or stub…"
+                  ? "Pick entry, card, or persona…"
                   : `No eligible targets for "${linkRelation.trim() || "related_to"}"`
               }
               fallbackClassName="mari-chrome-field min-w-0 flex-1 rounded px-2 py-1 text-xs"

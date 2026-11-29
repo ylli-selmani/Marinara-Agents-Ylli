@@ -52,11 +52,43 @@ export function RelationPicker({
   );
 }
 
+export type LinkTargetGroup = "Character Cards" | "Personas" | "Entries";
+
 export interface LinkTargetOption {
   ref: string;
   name: string;
   nodeType: "lore" | "character" | "persona";
   lorebookName?: string;
+  group?: LinkTargetGroup;
+  description?: string;
+  searchAlias?: string;
+}
+
+const LINK_TARGET_GROUPS: readonly LinkTargetGroup[] = ["Character Cards", "Personas", "Entries"];
+
+export function buildLinkTargetSelectOptions(targets: readonly LinkTargetOption[]): HostSelectOption[] {
+  return targets
+    .map((target) => ({
+      value: target.ref,
+      label: target.name,
+      description:
+        target.description ??
+        (target.nodeType === "lore"
+          ? target.lorebookName
+          : target.nodeType === "character"
+            ? "Character Card"
+            : "Persona"),
+      searchText: [target.name, target.lorebookName ?? "", target.description ?? "", target.searchAlias ?? ""]
+        .filter(Boolean)
+        .join(" "),
+      group:
+        target.group ??
+        (target.nodeType === "character" ? "Character Cards" : target.nodeType === "persona" ? "Personas" : "Entries"),
+    }))
+    .sort(
+      (a, b) =>
+        LINK_TARGET_GROUPS.indexOf(a.group) - LINK_TARGET_GROUPS.indexOf(b.group) || a.label.localeCompare(b.label),
+    );
 }
 
 /**
@@ -77,14 +109,7 @@ export function LinkTargetPicker({
   fallbackClassName: string;
 }) {
   const HostSelect = getHostComponents().Select;
-  const options: HostSelectOption[] = targets.map((target) => ({
-    value: target.ref,
-    label: target.name,
-    description:
-      target.nodeType === "lore" ? target.lorebookName : target.nodeType === "character" ? "Character Card" : "Persona",
-    searchText: `${target.name} ${target.lorebookName ?? ""}`,
-    group: target.nodeType === "lore" ? "Entries" : target.nodeType === "character" ? "Character Cards" : "Personas",
-  }));
+  const options = buildLinkTargetSelectOptions(targets);
 
   if (HostSelect) {
     return (
@@ -108,12 +133,19 @@ export function LinkTargetPicker({
       className={fallbackClassName}
     >
       <option value="">{placeholder}</option>
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-          {option.description ? ` · ${option.description}` : ""}
-        </option>
-      ))}
+      {LINK_TARGET_GROUPS.map((group) => {
+        const members = options.filter((option) => option.group === group);
+        return members.length ? (
+          <optgroup key={group} label={group}>
+            {members.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+                {option.description ? ` · ${option.description}` : ""}
+              </option>
+            ))}
+          </optgroup>
+        ) : null;
+      })}
     </select>
   );
 }

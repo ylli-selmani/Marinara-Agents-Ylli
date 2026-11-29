@@ -6,6 +6,7 @@ import {
   parseRelationshipValue,
   representedCardIds,
   representedPersonaIds,
+  toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
   classifyEntryWithFallback,
@@ -416,6 +417,80 @@ export function setLiveRetrievalRegistered(value: boolean): void {
 const creatingStubs = new Set<string>();
 
 export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
+  app.post("/entries/remap-links", async (request, reply) => {
+    try {
+      const body = asRecord(request.body);
+      const oldEntryId = asString(body.oldEntryId).trim();
+      const newEntryId = asString(body.newEntryId).trim();
+      if (!oldEntryId || !newEntryId || oldEntryId === newEntryId) {
+        throw new CompendiumStoreError("Distinct oldEntryId and newEntryId are required", 400);
+      }
+      const runtime = getLorebookManagerRuntime();
+      if (!runtime.resources.updateLorebookEntry) {
+        throw new CompendiumStoreError("Updating entries needs a newer Marinara Engine (Capability API 1.839)", 501);
+      }
+      const books = await runtime.resources.listLorebooks();
+      const candidates: Array<{ bookId: string; id: string }> = [];
+      for (const book of books) {
+        for (const rawEntry of book.entries) {
+          const entry = asRecord(rawEntry);
+          const id = asString(entry.id);
+          if (!id || id === oldEntryId || id === newEntryId) continue;
+          const data = entry.data === undefined ? entry : asRecord(entry.data);
+          const relationships = asRecord(data.relationships);
+          if (
+            Object.keys(relationships).some((key) => {
+              const ref = parseEntityRef(key);
+              return ref?.kind === "lore" && ref.id === oldEntryId;
+            })
+          ) {
+            candidates.push({ bookId: book.id, id });
+          }
+        }
+      }
+      let remapped = 0;
+      let skippedLocked = 0;
+      const newKey = toRelationshipKey(`lore:${newEntryId}`);
+      for (const { bookId, id } of candidates) {
+        // Re-read just before patching so an unrelated edit made mid-loop stays intact.
+        const freshBooks = await runtime.resources.listLorebooks([bookId]);
+        const freshBook = freshBooks.find((book) => book.id === bookId) ?? freshBooks[0];
+        const freshRaw = freshBook?.entries.find((rawEntry) => asString(asRecord(rawEntry).id) === id);
+        if (!freshRaw) continue;
+        const freshEntry = asRecord(freshRaw);
+        const freshData = freshEntry.data === undefined ? freshEntry : asRecord(freshEntry.data);
+        const relationships = asRecord(freshData.relationships);
+        const keys = Object.keys(relationships).filter((key) => {
+          const ref = parseEntityRef(key);
+          return ref?.kind === "lore" && ref.id === oldEntryId;
+        });
+        if (!keys.length) continue;
+        const nextRelationships = { ...relationships };
+        const hasTargetKey = Object.keys(nextRelationships).some((existingKey) => {
+          const existingRef = parseEntityRef(existingKey);
+          return existingRef?.kind === "lore" && existingRef.id === newEntryId;
+        });
+        for (const key of keys) {
+          if (!hasTargetKey && !Object.hasOwn(nextRelationships, newKey)) {
+            nextRelationships[newKey] = relationships[key];
+          }
+          delete nextRelationships[key];
+        }
+        try {
+          const updated = await runtime.resources.updateLorebookEntry(id, { relationships: nextRelationships });
+          if (updated) remapped++;
+          else skippedLocked++;
+        } catch (error) {
+          skippedLocked++;
+          runtime.logger?.warn("[lorebook-manager] Could not remap entry links for %s: %s", id, error);
+        }
+      }
+      return { remapped, skippedLocked };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
   app.get("/graph", async (request) => {
     const query = request.query as { lorebookIds?: unknown; characterIds?: unknown; personaIds?: unknown } | undefined;
     return buildLorebookManagerGraphPayload({
@@ -536,8 +611,10 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/status", async () => {
     const resources = getLorebookManagerRuntime().resources;
+    const canUpdateEntries = typeof resources.updateLorebookEntry === "function";
     return {
-      liveRetrieval: liveRetrievalRegistered && typeof resources.updateLorebookEntry === "function",
+      liveRetrieval: liveRetrievalRegistered && canUpdateEntries,
+      canUpdateEntries,
     };
   });
 

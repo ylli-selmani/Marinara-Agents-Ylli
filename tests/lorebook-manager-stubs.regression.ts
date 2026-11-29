@@ -537,9 +537,12 @@ async function main() {
     type Reply = { code(status: number): Reply; send(body: unknown): unknown };
     type Handler = (request: { body: unknown }, reply: Reply) => Promise<unknown>;
     const posts = new Map<string, Handler>();
+    const gets = new Map<string, Handler>();
     await lorebookManagerRoutes(
       {
-        get() {},
+        get(path: string, handler: Handler) {
+          gets.set(path, handler);
+        },
         post(path: string, handler: Handler) {
           posts.set(path, handler);
         },
@@ -549,7 +552,7 @@ async function main() {
       } as never,
       {},
     );
-    const post = async (body: unknown) => {
+    const post = async (body: unknown, path = "/stubs") => {
       let status = 200;
       const reply: Reply = {
         code(value) {
@@ -560,7 +563,7 @@ async function main() {
           return body;
         },
       };
-      const data = await posts.get("/stubs")!({ body }, reply);
+      const data = await posts.get(path)!({ body }, reply);
       return { status, data };
     };
     const body = { compendiumId: compendium.id, characterId: "aster", lorebookId: "world" };
@@ -814,6 +817,82 @@ async function main() {
       personaSim.activated.some((a) => a.entry.ref === felHouse.ref && a.reasons.some((r) => r.kind === "primed")),
       "active Persona stub primes linked secondary keys cleanly",
     );
+    // D6.1: moving an entry repairs ID links across the entire library.
+    const remap = (body: unknown) => post(body, "/entries/remap-links");
+    for (const invalid of [
+      undefined,
+      null,
+      {},
+      { oldEntryId: "old" },
+      { oldEntryId: 1, newEntryId: "new" },
+      { oldEntryId: "old", newEntryId: " " },
+      { oldEntryId: " same ", newEntryId: "same" },
+    ]) {
+      assert.equal((await remap(invalid)).status, 400);
+    }
+    assert.equal((await remap({ oldEntryId: "old", newEntryId: "new" })).status, 501);
+    const remapBooks = [
+      {
+        id: "first",
+        data: {},
+        entries: [
+          { id: "bare", relationships: { old: "part_of, needs", "char:old": "represents", other: "owns" } },
+          { id: "prefixed", data: { relationships: { "lore:old": "needs_any" } } },
+          { id: "collision", relationships: { old: "needs", "lore:old": "owns", new: "ally_of, needs_any" } },
+          { id: "old", relationships: { old: "needs" } },
+          { id: "new", relationships: { old: "needs" } },
+          { id: "locked", relationships: { old: "part_of" } },
+        ],
+      },
+      {
+        id: "second",
+        data: {},
+        entries: [
+          { id: "missing", relationships: { old: "owns" } },
+          { id: "after-lock", relationships: { "lore:old": "part_of, needs_any" } },
+          { id: "unlinked", relationships: { elsewhere: "related_to" } },
+          { id: "empty" },
+        ],
+      },
+    ];
+    const writes: Array<{ id: string; relationships: unknown }> = [];
+    const warnings: unknown[] = [];
+    runtime.resources.listLorebooks = async (ids?: string[]) =>
+      ids ? remapBooks.filter((book) => ids.includes(book.id)) : remapBooks;
+    runtime.logger.warn = (...args) => {
+      warnings.push(args);
+    };
+    runtime.resources.updateLorebookEntry = async (id, patch) => {
+      if (id === "bare") {
+        // Simulate a concurrent edit landing on another book before the loop reaches it.
+        (remapBooks[1]!.entries[1]!.relationships as Record<string, string>).concurrent = "ally_of";
+      }
+      if (id === "locked") throw new Error("Entry is locked");
+      if (id === "missing") return null;
+      writes.push({ id, relationships: patch.relationships });
+      return { id, lorebookId: "first", data: patch };
+    };
+    assert.deepEqual(await remap({ oldEntryId: " old ", newEntryId: " new " }), {
+      status: 200,
+      data: { remapped: 4, skippedLocked: 2 },
+    });
+    assert.deepEqual(writes, [
+      { id: "bare", relationships: { "char:old": "represents", other: "owns", new: "part_of, needs" } },
+      { id: "prefixed", relationships: { new: "needs_any" } },
+      { id: "collision", relationships: { new: "ally_of, needs_any" } },
+      { id: "after-lock", relationships: { concurrent: "ally_of", new: "part_of, needs_any" } },
+    ]);
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(
+      remapBooks[0]!.entries[0]!.relationships,
+      { old: "part_of, needs", "char:old": "represents", other: "owns" },
+      "does not mutate resource snapshots",
+    );
+    const statusBody = (await gets.get("/status")!(
+      { body: undefined },
+      { code: () => ({}) as Reply, send: (b) => b },
+    )) as { canUpdateEntries?: boolean };
+    assert.equal(statusBody.canUpdateEntries, true);
   } finally {
     resetLiveClaims();
     release();

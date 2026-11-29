@@ -10,7 +10,16 @@ import type {
   LmLorebookSummary,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { parseSheetLines, sheetFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
-import { createEntryApi, type LmEntryPatch } from "./api";
+import {
+  createEntryApi,
+  fetchLiveStatus,
+  patchLorebookEntry,
+  transferLorebookEntryApi,
+  remapMovedEntryLinksApi,
+  type LmEntryPatch,
+} from "./api";
+import { parseRelationshipValue } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
+import { toast } from "sonner";
 import { getHostComponents } from "./host-components";
 
 const SELECTIVE_LOGIC_OPTIONS = [
@@ -56,6 +65,14 @@ export interface EntryReaderModalProps {
   node: LmGraphNode | null;
   initialMode: "read" | "edit";
   saving: boolean;
+  lorebooks?: readonly LmLorebookSummary[];
+  compendiumLorebookIds?: readonly string[];
+  onEntryTransferred?: (info: {
+    operation: "move" | "copy";
+    oldEntryRef: string;
+    createdId: string | null;
+    targetLorebookId: string;
+  }) => void;
   onClose: () => void;
   onOpenLorebook?: (lorebookId: string, entryId?: string) => void;
   onOpenCharacter?: (characterId: string) => void;
@@ -67,12 +84,27 @@ export function EntryReaderModal({
   node,
   initialMode,
   saving,
+  lorebooks,
+  compendiumLorebookIds,
+  onEntryTransferred,
   onClose,
   onOpenLorebook,
   onOpenCharacter,
   onOpenPersona,
   onUpdateEntry,
 }: EntryReaderModalProps) {
+  const [transferTargetLorebookId, setTransferTargetLorebookId] = useState("");
+  const [transferring, setTransferring] = useState(false);
+  const busy = saving || transferring;
+  const destinationBooks = [...(lorebooks ?? [])].sort(
+    (a, b) =>
+      Number(compendiumLorebookIds?.includes(b.id) ?? false) - Number(compendiumLorebookIds?.includes(a.id) ?? false) ||
+      a.name.localeCompare(b.name),
+  );
+  const defaultTransferTarget =
+    node?.nodeType === "lore"
+      ? (destinationBooks.find((book) => book.id !== node.lorebookId)?.id ?? node.lorebookId)
+      : "";
   const [mode, setMode] = useState<"read" | "edit">(initialMode);
   const [name, setName] = useState("");
   const [tag, setTag] = useState("");
@@ -137,19 +169,23 @@ export function EntryReaderModal({
     }
   }, [node, initialMode, resetDraftFromNode]);
 
+  useEffect(() => {
+    setTransferTargetLorebookId(defaultTransferTarget);
+  }, [node?.ref, mode, defaultTransferTarget]);
+
   const HostModal = getHostComponents().Modal;
 
   useEffect(() => {
     if (!node || HostModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) {
+      if (event.key === "Escape" && !busy) {
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [HostModal, node, onClose, saving]);
+  }, [HostModal, node, onClose, busy]);
 
   if (!node || typeof document === "undefined") return null;
 
@@ -157,6 +193,96 @@ export function EntryReaderModal({
   const lorebookId = node.nodeType === "lore" ? node.lorebookId : node.nodeType === "lorebook" ? node.id : null;
   const editResolvedFamily = isLore ? classifyEntryWithFallback(tag, node.lorebookCategory).family : null;
   const editTemplateFields = editResolvedFamily ? sheetFields(editResolvedFamily) : [];
+
+  const draft = {
+    name,
+    tag,
+    keysText,
+    secondaryKeysText,
+    description,
+    content,
+    enabled,
+    constant,
+    selective,
+    selectiveLogic,
+  };
+  const hasUnsavedChanges = Object.entries(draft).some(([key, value]) => value !== baselineRef.current[key]);
+
+  const handleTransfer = async (operation: "move" | "copy") => {
+    if (
+      !isLore ||
+      busy ||
+      hasUnsavedChanges ||
+      !transferTargetLorebookId ||
+      (operation === "move" && transferTargetLorebookId === node.lorebookId)
+    )
+      return;
+    setTransferring(true);
+    if (operation === "move") {
+      try {
+        const status = await fetchLiveStatus();
+        if (status.canUpdateEntries === false) {
+          toast.error("Moving entries while preserving ID links needs Marinara Engine Capability API 1.839 or newer.");
+          setTransferring(false);
+          return;
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not verify entry link remap support");
+        setTransferring(false);
+        return;
+      }
+    }
+    let createdId: string | null;
+    try {
+      ({ createdId } = await transferLorebookEntryApi({
+        sourceLorebookId: node.lorebookId,
+        targetLorebookId: transferTargetLorebookId,
+        entryId: node.id,
+        operation,
+      }));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not transfer entry");
+      setTransferring(false);
+      return;
+    }
+    const destination =
+      destinationBooks.find((book) => book.id === transferTargetLorebookId)?.name ?? transferTargetLorebookId;
+    let remapped = 0;
+    let warning = "";
+    if (operation === "move") {
+      if (createdId && createdId !== node.id) {
+        try {
+          const result = await remapMovedEntryLinksApi(node.id, createdId);
+          remapped = result.remapped;
+          if (result.skippedLocked)
+            warning = `${result.skippedLocked} entries could not be updated; their links need repair.`;
+        } catch (error) {
+          warning = `Links could not be updated: ${error instanceof Error ? error.message : "unknown error"}.`;
+        }
+      } else if (!createdId) warning = "Engine returned no new entry ID; incoming links could not be updated.";
+    } else {
+      const cleaned = Object.fromEntries(
+        Object.entries(node.relationships).filter(
+          ([, value]) => parseRelationshipValue(value).relation !== "represents",
+        ),
+      );
+      if (Object.keys(cleaned).length !== Object.keys(node.relationships).length) {
+        if (createdId) {
+          try {
+            await patchLorebookEntry(transferTargetLorebookId, createdId, { relationships: cleaned });
+          } catch (error) {
+            warning = `The copy still has card/persona bindings; remove its represents links: ${error instanceof Error ? error.message : "unknown error"}.`;
+          }
+        } else warning = "Engine returned no new entry ID; the copy's represents links need removal.";
+      }
+    }
+    const message = `${operation === "move" ? "Moved" : "Copied"} "${node.name}" to ${destination}${operation === "move" ? ` (updated ${remapped} links)` : ""}`;
+    if (warning) toast.warning(`${message}. ${warning}`);
+    else toast.success(message);
+    setTransferring(false);
+    onClose();
+    onEntryTransferred?.({ operation, oldEntryRef: node.ref, createdId, targetLorebookId: transferTargetLorebookId });
+  };
 
   const handleApplyEditTemplate = () => {
     if (editTemplateFields.length === 0) return;
@@ -172,7 +298,7 @@ export function EntryReaderModal({
   };
 
   const handleSave = async () => {
-    if (!isLore) return;
+    if (!isLore || busy) return;
     const base = baselineRef.current;
     const patch: LmEntryPatch = {};
     if (name !== base.name) patch.name = name.trim() || node.name;
@@ -209,6 +335,7 @@ export function EntryReaderModal({
       {isLore && mode === "read" ? (
         <button
           type="button"
+          disabled={busy}
           className="mari-chrome-control mari-chrome-control--small"
           onClick={() => {
             resetDraftFromNode(node);
@@ -222,6 +349,7 @@ export function EntryReaderModal({
       {onOpenLorebook && lorebookId ? (
         <button
           type="button"
+          disabled={busy}
           className="mari-chrome-control mari-chrome-control--small"
           onClick={() => {
             onOpenLorebook(lorebookId, node.nodeType === "lore" ? node.id : undefined);
@@ -235,6 +363,7 @@ export function EntryReaderModal({
       {onOpenCharacter && node.nodeType === "character" ? (
         <button
           type="button"
+          disabled={busy}
           className="mari-chrome-control mari-chrome-control--small"
           onClick={() => {
             onOpenCharacter(node.id);
@@ -248,6 +377,7 @@ export function EntryReaderModal({
       {onOpenPersona && node.nodeType === "persona" ? (
         <button
           type="button"
+          disabled={busy}
           className="mari-chrome-control mari-chrome-control--small"
           onClick={() => {
             onOpenPersona(node.id);
@@ -269,7 +399,7 @@ export function EntryReaderModal({
             <span className="block font-medium text-[var(--muted-foreground)]">Name</span>
             <input
               type="text"
-              disabled={saving}
+              disabled={busy}
               value={name}
               onChange={(event) => setName(event.target.value)}
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
@@ -280,7 +410,7 @@ export function EntryReaderModal({
             <div className="flex gap-1.5">
               <LmSelect
                 label="Tag preset"
-                disabled={saving}
+                disabled={busy}
                 value={TAG_PRESETS.some((p) => p.value === tag) ? tag : "__custom__"}
                 onChange={(nextValue) => {
                   if (nextValue !== "__custom__") setTag(nextValue);
@@ -298,7 +428,7 @@ export function EntryReaderModal({
                 id="lm-entry-custom-tag"
                 aria-describedby="lm-entry-tag-hint"
                 type="text"
-                disabled={saving}
+                disabled={busy}
                 value={tag}
                 placeholder="custom tag…"
                 onChange={(event) => setTag(event.target.value)}
@@ -311,7 +441,7 @@ export function EntryReaderModal({
             {editTemplateFields.length > 0 ? (
               <button
                 type="button"
-                disabled={saving}
+                disabled={busy}
                 onClick={handleApplyEditTemplate}
                 className="mari-chrome-control mari-chrome-control--small"
               >
@@ -326,7 +456,7 @@ export function EntryReaderModal({
             <span className="block font-medium text-[var(--muted-foreground)]">Primary keywords (comma-separated)</span>
             <input
               type="text"
-              disabled={saving}
+              disabled={busy}
               value={keysText}
               onChange={(event) => setKeysText(event.target.value)}
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
@@ -338,7 +468,7 @@ export function EntryReaderModal({
             </span>
             <input
               type="text"
-              disabled={saving}
+              disabled={busy}
               value={secondaryKeysText}
               onChange={(event) => setSecondaryKeysText(event.target.value)}
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
@@ -350,7 +480,7 @@ export function EntryReaderModal({
           <label className="flex items-center gap-1.5 pt-4">
             <input
               type="checkbox"
-              disabled={saving}
+              disabled={busy}
               checked={selective}
               onChange={(event) => setSelective(event.target.checked)}
             />
@@ -360,7 +490,7 @@ export function EntryReaderModal({
             <span className="block font-medium text-[var(--muted-foreground)]">Selective logic</span>
             <LmSelect
               label="Selective logic"
-              disabled={saving || !selective}
+              disabled={busy || !selective}
               value={selectiveLogic}
               onChange={(nextValue) => setSelectiveLogic(nextValue as EngineSelectiveLogic)}
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
@@ -373,7 +503,7 @@ export function EntryReaderModal({
           <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
           <textarea
             rows={2}
-            disabled={saving}
+            disabled={busy}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             className="mari-chrome-field w-full rounded p-2 text-xs disabled:opacity-60"
@@ -384,19 +514,19 @@ export function EntryReaderModal({
           <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
           <textarea
             rows={8}
-            disabled={saving}
+            disabled={busy}
             value={content}
             onChange={(event) => setContent(event.target.value)}
             className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed disabled:opacity-60"
           />
         </label>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="space-y-3 pt-1">
           <div className="flex items-center gap-4">
             <label className="flex items-center gap-1.5">
               <input
                 type="checkbox"
-                disabled={saving}
+                disabled={busy}
                 checked={enabled}
                 onChange={(event) => setEnabled(event.target.checked)}
               />
@@ -405,17 +535,59 @@ export function EntryReaderModal({
             <label className="flex items-center gap-1.5">
               <input
                 type="checkbox"
-                disabled={saving}
+                disabled={busy}
                 checked={constant}
                 onChange={(event) => setConstant(event.target.checked)}
               />
               <span>Constant</span>
             </label>
           </div>
-          <div className="flex items-center gap-2">
+          {lorebooks && lorebooks.length > 0 ? (
+            <div className="space-y-1 rounded border border-[var(--border)] p-2">
+              <span className="block font-medium">Move or copy to lorebook</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <LmSelect
+                  label="Destination lorebook"
+                  value={transferTargetLorebookId}
+                  onChange={setTransferTargetLorebookId}
+                  disabled={busy}
+                  options={destinationBooks.map((book) => ({
+                    value: book.id,
+                    label: `${book.name}${book.id === node.lorebookId ? " (current)" : ""}`,
+                    group: compendiumLorebookIds?.includes(book.id) ? "Compendium" : "Library",
+                  }))}
+                />
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  disabled={
+                    busy ||
+                    hasUnsavedChanges ||
+                    !transferTargetLorebookId ||
+                    transferTargetLorebookId === node.lorebookId
+                  }
+                  onClick={() => void handleTransfer("move")}
+                >
+                  Move
+                </button>
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  disabled={busy || hasUnsavedChanges || !transferTargetLorebookId}
+                  onClick={() => void handleTransfer("copy")}
+                >
+                  Copy
+                </button>
+              </div>
+              {hasUnsavedChanges ? (
+                <p className="text-[var(--muted-foreground)]">Save or cancel edits first to move or copy.</p>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              disabled={saving}
+              disabled={busy}
               className="mari-chrome-control mari-chrome-control--small"
               onClick={() => {
                 resetDraftFromNode(node);
@@ -426,7 +598,7 @@ export function EntryReaderModal({
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={busy}
               className="mari-chrome-control mari-chrome-control--small font-medium"
               onClick={() => void handleSave()}
             >
@@ -520,7 +692,15 @@ export function EntryReaderModal({
 
   if (HostModal) {
     return (
-      <HostModal open onClose={onClose} title={node.name} width="max-w-2xl" mobileFullscreen>
+      <HostModal
+        open
+        onClose={() => {
+          if (!busy) onClose();
+        }}
+        title={node.name}
+        width="max-w-2xl"
+        mobileFullscreen
+      >
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
             <span className="text-xs text-[var(--muted-foreground)]">{subtitle}</span>
@@ -537,7 +717,7 @@ export function EntryReaderModal({
       style={{ zIndex: 1100 }}
       className="fixed inset-0 flex items-center justify-center bg-black/60 p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
       <div
@@ -557,6 +737,7 @@ export function EntryReaderModal({
               type="button"
               aria-label="Close"
               className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+              disabled={busy}
               onClick={onClose}
             >
               <X size="0.875rem" />

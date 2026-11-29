@@ -47,7 +47,7 @@ import {
 } from "./api";
 import { ActivityPanel } from "./ActivityPanel";
 import { CompendiumModal } from "./CompendiumModal";
-import { CreateEntryModal } from "./EntryReaderModal";
+import { CreateEntryModal, type EntryReaderModalProps } from "./EntryReaderModal";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 import { FAMILY_META, LorebookGraph } from "./LorebookGraph";
 import { ReviewPanel, type ReviewDraftCache } from "./ReviewPanel";
@@ -312,6 +312,26 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     () => new Set(activeCompendium ? activeCompendium.lorebookIds : (managedLorebookIds ?? [])),
     [activeCompendium, managedLorebookIds],
   );
+  const handleEntryTransferred: NonNullable<EntryReaderModalProps["onEntryTransferred"]> = ({
+    operation,
+    oldEntryRef,
+    createdId,
+    targetLorebookId,
+  }) => {
+    void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] });
+    void notifyLorebooksChanged();
+    if (operation === "move")
+      setSelectedNodeRef((current) =>
+        current === oldEntryRef
+          ? createdId && managedSet.has(targetLorebookId)
+            ? `lore:${createdId}`
+            : null
+          : current,
+      );
+  };
+
   const allBooksManaged = Boolean(
     payload && payload.lorebooks.length > 0 && payload.lorebooks.every((book) => managedSet.has(book.id)),
   );
@@ -1005,6 +1025,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
           ) : payload ? (
             view === "graph" ? (
               <LorebookGraph
+                onEntryTransferred={handleEntryTransferred}
                 compendium={activeCompendium}
                 onLorebooksChanged={notifyLorebooksChanged}
                 payload={payload}
@@ -1048,6 +1069,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               />
             ) : view === "simulate" ? (
               <SimulatePanel
+                onEntryTransferred={handleEntryTransferred}
+                compendiumLorebookIds={activeCompendium?.lorebookIds}
                 payload={payload}
                 managedLorebookIds={managedSet}
                 config={simConfig}

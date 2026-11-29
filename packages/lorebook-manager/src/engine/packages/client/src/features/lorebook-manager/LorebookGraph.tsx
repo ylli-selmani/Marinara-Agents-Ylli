@@ -58,7 +58,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
 import { useFillHeight } from "./useFillHeight";
-import { EntryReaderModal } from "./EntryReaderModal";
+import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
 import { GraphInspector } from "./GraphInspector";
 import type { SimGraphHighlight } from "./SimulatePanel";
 
@@ -648,11 +648,13 @@ export interface LorebookGraphProps {
     updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }>,
   ) => Promise<boolean>;
   onUpdateEntry: (entry: LmEntryNode, patch: LmEntryPatch) => Promise<void>;
+  onEntryTransferred?: EntryReaderModalProps["onEntryTransferred"];
 }
 
 export function LorebookGraph({
   compendium,
   onLorebooksChanged,
+  onEntryTransferred,
   payload,
   selectedLorebookIds,
   collapsedLorebookIds,
@@ -2147,6 +2149,9 @@ export function LorebookGraph({
       </div>
 
       <EntryReaderModal
+        lorebooks={payload.lorebooks}
+        compendiumLorebookIds={compendium?.lorebookIds}
+        onEntryTransferred={onEntryTransferred}
         node={readerNode}
         initialMode={readerState?.mode ?? "read"}
         saving={Boolean(readerNode && savingRefs.has(readerNode.ref))}

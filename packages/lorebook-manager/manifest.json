@@ -49,8 +49,8 @@
     },
     {
       "path": "client.js",
-      "sha256": "ce1a94b2a6cbc25cd4b7b396e5e76fdd7902f25532a54ab651a9e061a98514b9",
-      "bytes": 309492
+      "sha256": "e00653e12f553ddc55aaf25699d12273fba2a52ec605b7edf7e606ca50fc7a36",
+      "bytes": 308424
     }
   ],
   "permissions": [

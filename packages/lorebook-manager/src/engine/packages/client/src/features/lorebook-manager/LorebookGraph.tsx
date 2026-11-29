@@ -19,6 +19,7 @@ import {
   Minus,
   Package,
   Plus,
+  RefreshCw,
   RotateCcw,
   ScrollText,
   Shield,
@@ -627,6 +628,9 @@ const GraphNodeView = memo(function GraphNodeView({
 type GraphMark = "none" | "untidied" | "unlinked";
 
 export interface LorebookGraphProps {
+  onCreateEntry?: () => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   compendium?: LmCompendium | null;
   onLorebooksChanged?: () => Promise<void>;
   payload: LmGraphPayload;
@@ -652,6 +656,9 @@ export interface LorebookGraphProps {
 }
 
 export function LorebookGraph({
+  onCreateEntry,
+  onRefresh,
+  refreshing,
   compendium,
   onLorebooksChanged,
   onEntryTransferred,
@@ -1627,21 +1634,44 @@ export function LorebookGraph({
           />
           Personas
         </button>
+        {onCreateEntry ? (
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small ml-auto whitespace-nowrap"
+            onClick={onCreateEntry}
+          >
+            <Plus aria-hidden="true" size="0.875rem" />
+            Entry
+          </button>
+        ) : null}
       </div>
 
       {shown.nodes.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] p-6 text-sm text-[var(--muted-foreground)]">
           <span>No nodes match the current lorebook or filter selection.</span>
-          {expanded ? (
-            <button
-              type="button"
-              className="mari-chrome-control mari-chrome-control--small"
-              onClick={() => setExpanded(false)}
-            >
-              <Minimize size="0.875rem" />
-              Exit full screen
-            </button>
-          ) : null}
+          <div className="flex items-center gap-1.5">
+            {onRefresh ? (
+              <button
+                type="button"
+                disabled={refreshing}
+                className="mari-chrome-control mari-chrome-control--small"
+                onClick={onRefresh}
+              >
+                <RefreshCw aria-hidden="true" size="0.875rem" className={refreshing ? "animate-spin" : ""} />
+                Refresh
+              </button>
+            ) : null}
+            {expanded ? (
+              <button
+                type="button"
+                className="mari-chrome-control mari-chrome-control--small"
+                onClick={() => setExpanded(false)}
+              >
+                <Minimize size="0.875rem" />
+                Exit full screen
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : (
         <div data-lm-graph-workspace className="flex min-h-0 min-w-0 flex-col gap-3 lg:flex-row lg:items-start">
@@ -1740,6 +1770,18 @@ export function LorebookGraph({
               >
                 {expanded ? <Minimize size="0.875rem" /> : <Maximize size="0.875rem" />}
               </button>
+              {onRefresh ? (
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+                  aria-label="Refresh graph"
+                  title="Refresh graph & suggestions"
+                  onClick={onRefresh}
+                >
+                  <RefreshCw aria-hidden="true" size="0.875rem" className={refreshing ? "animate-spin" : ""} />
+                </button>
+              ) : null}
             </div>
 
             <svg

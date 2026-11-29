@@ -24,6 +24,7 @@ export type SimGraphHighlight = {
 };
 
 export interface SimulatePanelProps {
+  embedded?: boolean;
   payload: LmGraphPayload;
   managedLorebookIds: ReadonlySet<string>;
   config: LmRetrievalInput;
@@ -43,9 +44,6 @@ const SIM_STYLE = `
 [data-lm-sim-grid] {
   display: grid;
   gap: 0.875rem;
-}
-[data-lm-sim-results] {
-  overflow-y: auto;
 }
 @media (min-width: 64rem) {
   [data-lm-sim-grid] {
@@ -119,6 +117,7 @@ function ClampedNumberInput({
 }
 
 export function SimulatePanel({
+  embedded = false,
   onEntryTransferred,
   compendiumLorebookIds,
   payload,
@@ -132,7 +131,7 @@ export function SimulatePanel({
   onInspectNode,
   semanticEnabled = false,
 }: SimulatePanelProps) {
-  const fillRef = useFillHeight<HTMLDivElement>();
+  const fillRef = useFillHeight<HTMLDivElement>({ enabled: !embedded });
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
   const [showSuppressed, setShowSuppressed] = useState(true);
   const [readerState, setReaderState] = useState<{ ref: string; mode: "read" | "edit" } | null>(null);
@@ -422,7 +421,7 @@ export function SimulatePanel({
       <div
         ref={fillRef}
         data-lm-sim-results
-        className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--card)]/70 p-3.5"
+        className={`space-y-3 rounded-lg border border-[var(--border)] bg-[var(--card)]/70 p-3.5 ${embedded ? "" : "overflow-y-auto"}`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">

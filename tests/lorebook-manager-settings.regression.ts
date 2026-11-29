@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+import { transformSync } from "esbuild";
+import * as settingsHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import {
+  cardStateFields,
   normalizeSheetOverrides,
   LM_SHEET_TEMPLATES,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
@@ -445,7 +449,260 @@ async function storeAndLivePath() {
   }
 }
 
+// Render the maintained TSX with the same lightweight host substitutes as the picker regressions.
+function settingsNavigationCases() {
+  type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+  const hooks: unknown[] = [];
+  let hookIndex = 0;
+  let effects: Array<() => void> = [];
+  const react = {
+    useState(initial: unknown) {
+      const index = hookIndex++;
+      if (!(index in hooks)) hooks[index] = typeof initial === "function" ? initial() : initial;
+      return [hooks[index], (next: unknown) => (hooks[index] = typeof next === "function" ? next(hooks[index]) : next)];
+    },
+    useEffect: (effect: () => void) => effects.push(effect),
+    useMemo: (compute: () => unknown) => compute(),
+    useCallback: (callback: unknown) => callback,
+    useRef: (current: unknown) => ({ current }),
+  };
+  const createElement = (type: unknown, props: Record<string, unknown>, ...children: unknown[]): Element => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity),
+  });
+  const load = (file: string, dependencies: Record<string, unknown>) => {
+    const module = { exports: {} as Record<string, (props: Record<string, unknown>) => Element> };
+    const { code } = transformSync(
+      readFileSync(
+        `packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/${file}.tsx`,
+        "utf8",
+      ),
+      { loader: "tsx", format: "cjs", jsxFactory: "createElement", jsxFragment: '"fragment"' },
+    );
+    new Function("require", "module", "exports", "createElement", code)(
+      (name: string) => (name === "react" ? react : (dependencies[name] ?? {})),
+      module,
+      module.exports,
+      createElement,
+    );
+    return (props: Record<string, unknown>) => {
+      hookIndex = 0;
+      effects = [];
+      return module.exports[file]!(props);
+    };
+  };
+  const all = (element: Element): Element[] => [
+    element,
+    ...element.children.flatMap((child) =>
+      child && typeof child === "object" && "props" in child ? all(child as Element) : [],
+    ),
+  ];
+  const find = (tree: Element, key: string, value: unknown) => {
+    const element = all(tree).find((element) => element.props[key] === value);
+    assert.ok(element, `Rendered ${key}=${value}`);
+    return element;
+  };
+  const click = (element: Element) => (element.props.onClick as () => void)();
+  const saved = {
+    recall: DEFAULT_RECALL_SETTINGS,
+    archivist: settingsHelpers.DEFAULT_ARCHIVIST_SETTINGS,
+    crawler: settingsHelpers.DEFAULT_CRAWLER_SETTINGS,
+    prompts: {},
+    sheets: {},
+  };
+  const settings = load("SettingsPanel", {
+    "@tanstack/react-query": { useQuery: () => ({ data: saved }), useQueryClient: () => ({}) },
+    "./api": { lmQueryKeys: { settings: ["settings"] } },
+    "./useFillHeight": { useFillHeight: () => () => {} },
+    "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
+    "../../../../shared/src/features/agents/lorebook-manager/sheets.js": { normalizeSheetOverrides },
+    "../../../../shared/src/features/agents/lorebook-manager/prompts.js": {
+      normalizePromptOverrides: (value: unknown) => value,
+    },
+  });
+  const changes: string[] = [];
+  const props = { compendiums: [], onTabChange: (tab: string) => changes.push(tab) };
+  settings(props);
+  effects.forEach((effect) => effect());
+  let tree = settings(props);
+  const tabIds = () =>
+    all(tree)
+      .filter((element) => element.props.role === "tab")
+      .map((element) => element.props.id);
+  const globalTabs = ["recall", "archivist", "crawler", "prompts", "sheets", "troubleshooting"].map(
+    (id) => `lm-settings-tab-${id}`,
+  );
+  assert.deepEqual(tabIds(), globalTabs);
+  const simulatePanel = createElement("scene", {});
+  tree = settings({ ...props, tab: "simulate", simulatePanel });
+  assert.deepEqual(tabIds(), [...globalTabs.slice(0, -1), "lm-settings-tab-simulate", globalTabs.at(-1)]);
+  assert.equal(find(tree, "id", "lm-settings-tab-simulate").props["aria-selected"], true);
+  assert.equal(find(tree, "id", "lm-settings-panel-simulate").props.hidden, false);
+  assert.equal(find(tree, "data-lm-settings-reassurance", true).props.hidden, true);
+  assert.ok(find(tree, "id", "lm-settings-panel-simulate").children.includes(simulatePanel));
+  tree = settings({ ...props, tab: "recall", simulatePanel });
+  assert.ok(
+    !find(tree, "id", "lm-settings-panel-simulate").children.includes(simulatePanel),
+    "hidden Simulate tab does not mount SimulatePanel in the background",
+  );
+  tree = settings({ ...props, tab: "simulate", simulatePanel });
+  click(find(tree, "id", "lm-settings-tab-crawler"));
+  assert.deepEqual(changes, ["crawler"]);
+  tree = settings({ ...props, tab: "simulate", simulatePanel });
+  assert.equal(
+    find(tree, "id", "lm-settings-tab-simulate").props["aria-selected"],
+    true,
+    "controlled tab wins over clicks",
+  );
+  tree = settings(props);
+  assert.equal(
+    find(tree, "id", "lm-settings-tab-crawler").props["aria-selected"],
+    true,
+    "clicks also update internal state",
+  );
+  tree = settings({ ...props, tab: "simulate" });
+  assert.equal(
+    find(tree, "id", "lm-settings-tab-recall").props["aria-selected"],
+    true,
+    "missing scene falls back to Recall",
+  );
+  assert.equal(find(tree, "data-lm-settings-reassurance", true).props.hidden, false);
+  tree = settings({ ...props, simulatePanel });
+  click(find(tree, "id", "lm-settings-tab-simulate"));
+  tree = settings(props);
+  assert.deepEqual(tabIds(), globalTabs, "removing the scene removes its tab");
+  assert.equal(
+    find(tree, "id", "lm-settings-panel-recall").props.hidden,
+    false,
+    "uncontrolled Simulate also falls back",
+  );
+
+  hooks.length = 0;
+  const graphRequests: unknown[] = [];
+  const scopes: string[] = [];
+  const invalidations: unknown[] = [];
+  let refreshes = 0;
+  const graphPayload = payloadOf([lore("entry", "Entry")]);
+  const detail = load("LorebookManagerDetail", {
+    "@tanstack/react-query": {
+      useQuery: ({ queryKey, queryFn }: { queryKey: string; queryFn: () => unknown }) => {
+        if (queryKey === "graph") {
+          queryFn();
+          return { data: graphPayload, isFetching: true, refetch: () => refreshes++ };
+        }
+        return { data: queryKey === "settings" ? saved : queryKey === "compendiums" ? [] : undefined };
+      },
+      useQueryClient: () => ({ invalidateQueries: (query: unknown) => invalidations.push(query) }),
+    },
+    "./api": {
+      lmQueryKeys: {
+        settings: "settings",
+        compendiums: "compendiums",
+        runs: "runs",
+        proposalsRoot: "proposals-root",
+        proposals: () => "proposals",
+        chatBinding: () => "binding",
+        graph: (scope: string) => {
+          scopes.push(scope);
+          return "graph";
+        },
+      },
+      fetchLorebookManagerGraph: (params: unknown) => graphRequests.push(params),
+    },
+    "./host-components": { getHostComponents: () => ({}) },
+    "./useEntryMutations": { useEntryMutations: () => ({ savingRefs: new Set() }) },
+    "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
+    "./SettingsPanel": { SettingsPanel: "settings-panel" },
+    "./LorebookGraph": { LorebookGraph: "graph-panel" },
+    "./SimulatePanel": { SimulatePanel: "simulate-panel" },
+  });
+  const detailProps = { props: { engineHeader: true } };
+  tree = detail(detailProps);
+  const libraryRequest = graphRequests.at(-1);
+  const button = (label: string) => {
+    const element = all(tree).find((element) => element.type === "button" && element.children.includes(label));
+    assert.ok(element, `Rendered button ${label}`);
+    return element;
+  };
+  click(button("Settings"));
+  tree = detail(detailProps);
+  assert.equal(scopes.at(-1), "__library_meta__");
+  assert.deepEqual(graphRequests.at(-1), libraryRequest, "global Settings keeps the Library graph request");
+  assert.deepEqual((libraryRequest as { lorebookIds: string[] }).lorebookIds, []);
+  assert.equal(all(tree).find((element) => element.type === "settings-panel")!.props.simulatePanel, undefined);
+  click(button("Compendiums"));
+  tree = detail(detailProps);
+  click(button("Ad-hoc Playground"));
+  tree = detail(detailProps);
+  assert.ok(find(tree, "title", "All Compendiums"));
+  const viewButtons = find(
+    tree,
+    "className",
+    "flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] p-0.5",
+  ).children as Element[];
+  assert.deepEqual(
+    viewButtons.map((element) => element.children.find((child) => typeof child === "string")),
+    ["Graph", "Activity", "Review", "Settings"],
+  );
+  assert.ok(find(tree, "type", "search"));
+  const hasScope = () => all(tree).some((element) => element.children.includes("Managed lorebooks:"));
+  assert.equal(hasScope(), true);
+  const graph = all(tree).find((element) => element.type === "graph-panel")!;
+  assert.equal(graph.props.refreshing, true);
+  (graph.props.onRefresh as () => void)();
+  assert.equal(refreshes, 1);
+  assert.deepEqual(invalidations, [{ queryKey: "runs" }, { queryKey: "proposals-root" }]);
+  (graph.props.onBackToSimulate as () => void)();
+  tree = detail(detailProps);
+  const workbenchSettings = all(tree).find((element) => element.type === "settings-panel")!;
+  assert.equal(workbenchSettings.props.tab, "simulate");
+  assert.equal((workbenchSettings.props.simulatePanel as Element).props.embedded, true);
+  assert.equal(hasScope(), true, "Simulate keeps the scene scope visible");
+  (workbenchSettings.props.onTabChange as (tab: string) => void)("recall");
+  tree = detail(detailProps);
+  assert.equal(hasScope(), false, "global defaults hide the scene scope");
+  for (const label of ["Activity", "Review", "Settings"]) {
+    click(button(label));
+    tree = detail(detailProps);
+    assert.ok(!all(tree).some((element) => element.props.type === "search"));
+    assert.equal(hasScope(), false, `${label} hides the scene scope`);
+    click(find(tree, "title", "Back to graph"));
+    tree = detail(detailProps);
+    assert.ok(
+      all(tree).some((element) => element.type === "graph-panel"),
+      `${label} returns to the graph hub`,
+    );
+  }
+
+  hooks.length = 0;
+  const heightEnabled: boolean[] = [];
+  const simulate = load("SimulatePanel", {
+    "@tanstack/react-query": { useQuery: () => ({ data: saved }) },
+    "./api": { lmQueryKeys: { semanticScores: () => "scores" } },
+    "./useFillHeight": { useFillHeight: ({ enabled }: { enabled: boolean }) => heightEnabled.push(enabled) },
+    "../../../../shared/src/features/agents/lorebook-manager/retrieval.js": { simulateLorebookRetrieval },
+    "../../../../shared/src/features/agents/lorebook-manager/sheets.js": { cardStateFields },
+  });
+  const simulationProps = {
+    payload: graphPayload,
+    managedLorebookIds: new Set(["book"]),
+    config: { queryText: "", activeCharacterIds: [], tokenBudget: 2000 },
+  };
+  for (const embedded of [undefined, true, false]) {
+    tree = simulate({ ...simulationProps, embedded });
+    const results = find(tree, "data-lm-sim-results", true);
+    assert.equal(heightEnabled.at(-1), !embedded, "embedded results use the Settings viewport height");
+    assert.equal(
+      String(results.props.className).includes("overflow-y-auto"),
+      !embedded,
+      "only standalone results scroll internally",
+    );
+  }
+}
+
 async function main() {
+  settingsNavigationCases();
   pureHelpers();
   sharedWordKnobs();
   await storeAndLivePath();

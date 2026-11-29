@@ -6,22 +6,17 @@ import {
   ArrowLeft,
   BookMarked,
   Check,
-  FlaskConical,
-  Focus,
   FolderOpen,
   Inbox,
-  List,
   Maximize2,
   Minimize2,
   Network,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { buildLorebookGraph } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmCompendium,
   LmEntityNode,
@@ -49,10 +44,10 @@ import { ActivityPanel } from "./ActivityPanel";
 import { CompendiumModal } from "./CompendiumModal";
 import { CreateEntryModal, type EntryReaderModalProps } from "./EntryReaderModal";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
-import { FAMILY_META, LorebookGraph } from "./LorebookGraph";
+import { LorebookGraph } from "./LorebookGraph";
 import { ReviewPanel, type ReviewDraftCache } from "./ReviewPanel";
 import { useEntryMutations } from "./useEntryMutations";
-import { SettingsPanel } from "./SettingsPanel";
+import { SettingsPanel, type SettingsTab } from "./SettingsPanel";
 import { SimulatePanel, type SimGraphHighlight } from "./SimulatePanel";
 import type { CapabilityProps } from "./types";
 
@@ -126,8 +121,9 @@ function writeStoredManagedBooks(ids: readonly string[]): void {
 
 export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   const queryClient = useQueryClient();
-  const [surface, setSurface] = useState<"library" | "workbench">("library");
-  const [view, setView] = useState<"graph" | "list" | "simulate" | "activity" | "review" | "settings">("graph");
+  const [surface, setSurface] = useState<"library" | "workbench" | "settings">("library");
+  const [view, setView] = useState<"graph" | "activity" | "review" | "settings">("graph");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("recall");
   const [search, setSearch] = useState("");
   const [managedLorebookIds, setManagedLorebookIds] = useState<string[] | null>(() => readStoredManagedBooks());
   const [collapsedLorebookIds, setCollapsedLorebookIds] = useState<Set<string>>(() => new Set());
@@ -266,12 +262,12 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   }, [activeCompendium, applyCompendiumSettings, compendiumsQuery.isLoading, selectedCompendiumId]);
 
   const requestedLorebookIds =
-    surface === "library" ? [] : activeCompendium ? activeCompendium.lorebookIds : (managedLorebookIds ?? []);
-  const requestedCharacterIds = surface === "library" || !activeCompendium ? null : activeCompendium.characterIds;
-  const requestedPersonaIds = surface === "library" || !activeCompendium ? null : activeCompendium.personaIds;
+    surface !== "workbench" ? [] : activeCompendium ? activeCompendium.lorebookIds : (managedLorebookIds ?? []);
+  const requestedCharacterIds = surface !== "workbench" || !activeCompendium ? null : activeCompendium.characterIds;
+  const requestedPersonaIds = surface !== "workbench" || !activeCompendium ? null : activeCompendium.personaIds;
 
   const scopeKey =
-    surface === "library"
+    surface !== "workbench"
       ? "__library_meta__"
       : activeCompendium
         ? `comp:${activeCompendium.id}:r${activeCompendium.revision}`
@@ -290,6 +286,11 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   });
 
   const payload = graphQuery.data;
+  const handleRefresh = () => {
+    void graphQuery.refetch();
+    void queryClient.invalidateQueries({ queryKey: lmQueryKeys.runs });
+    void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
+  };
   const lorebooksById = useMemo(
     () => new Map((payload?.lorebooks ?? []).map((book) => [book.id, book])),
     [payload?.lorebooks],
@@ -372,34 +373,6 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
       return next;
     });
   };
-
-  const listNodes = useMemo(() => {
-    if (!payload) return [];
-    return buildLorebookGraph(payload, {
-      lorebookIds: managedSet,
-      collapsedLorebookIds,
-      search,
-    }).nodes.sort((a, b) => a.name.localeCompare(b.name));
-  }, [payload, managedSet, collapsedLorebookIds, search]);
-
-  const incidentCounts = useMemo(() => {
-    const map = new Map<string, { explicit: number; mention: number }>();
-    if (!payload) return map;
-    const bump = (ref: string, field: "explicit" | "mention") => {
-      const entry = map.get(ref);
-      if (entry) entry[field] += 1;
-      else map.set(ref, field === "explicit" ? { explicit: 1, mention: 0 } : { explicit: 0, mention: 1 });
-    };
-    for (const edge of payload.explicitEdges) {
-      bump(edge.sourceRef, "explicit");
-      if (edge.targetRef !== edge.sourceRef) bump(edge.targetRef, "explicit");
-    }
-    for (const edge of payload.mentionEdges) {
-      bump(edge.sourceRef, "mention");
-      if (edge.targetRef !== edge.sourceRef) bump(edge.targetRef, "mention");
-    }
-    return map;
-  }, [payload]);
 
   const openCompendiumWorkbench = (compendium: LmCompendium | null) => {
     // Opened by hand: it stays open when the chat changes (only binding-opened ones close).
@@ -582,6 +555,17 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               </button>
               <button
                 type="button"
+                className="mari-chrome-control mari-chrome-control--small"
+                onClick={() => {
+                  setSettingsTab((current) => (current === "simulate" ? "recall" : current));
+                  setSurface("settings");
+                }}
+              >
+                <SlidersHorizontal aria-hidden="true" size="0.875rem" />
+                Settings
+              </button>
+              <button
+                type="button"
                 className="mari-chrome-control mari-chrome-control--small font-medium"
                 onClick={() => setCompendiumModal({ open: true, editing: null })}
               >
@@ -746,131 +730,128 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             </div>
           )}
         </div>
+      ) : surface === "settings" ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small"
+              onClick={() => setSurface("library")}
+            >
+              <ArrowLeft aria-hidden="true" size="0.75rem" />
+              Compendiums
+            </button>
+          </div>
+          <SettingsPanel
+            compendiums={compendiums}
+            tab={settingsTab === "simulate" ? "recall" : settingsTab}
+            onTabChange={setSettingsTab}
+          />
+        </div>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                onClick={() => setSurface("library")}
-              >
-                <ArrowLeft aria-hidden="true" size="0.75rem" />
-                Compendiums
-              </button>
-
-              <div className="relative min-w-[11rem] flex-1 max-w-xs">
-                <Search
-                  aria-hidden="true"
-                  size="0.875rem"
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search entries, keys, cards, tags…"
-                  className="mari-chrome-field h-9 w-full rounded-lg pl-8 pr-3 text-sm md:text-xs"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {HostSelect ? (
-                  <div className="min-w-[10.5rem]">
-                    <HostSelect
-                      value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
-                      options={compendiumOptions}
-                      onChange={handleSelectCompendium}
-                      label="Compendium scope"
-                      placeholder="Ad-hoc Playground"
-                      className="mari-chrome-field h-9 rounded-lg px-2.5 text-xs"
-                    />
-                  </div>
-                ) : (
-                  <label className="flex items-center gap-1.5 text-xs">
-                    <BookMarked aria-hidden="true" size="0.875rem" className="text-[var(--muted-foreground)]" />
-                    <select
-                      aria-label="Compendium scope"
-                      value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
-                      onChange={(event) => handleSelectCompendium(event.target.value)}
-                      className="mari-chrome-field h-9 rounded-lg px-2 text-xs"
-                    >
-                      {compendiumOptions.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              {view !== "graph" ? (
                 <button
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small"
-                  onClick={() => setCompendiumModal({ open: true, editing: null })}
+                  onClick={() => setView("graph")}
+                  title="Back to graph"
                 >
-                  <Plus aria-hidden="true" size="0.875rem" />
-                  New
+                  <ArrowLeft aria-hidden="true" size="0.75rem" />
+                  Graph
                 </button>
-                {activeCompendium ? (
-                  <button
-                    type="button"
-                    className="mari-chrome-control mari-chrome-control--small"
-                    onClick={() => setCompendiumModal({ open: true, editing: activeCompendium })}
-                  >
-                    <Pencil aria-hidden="true" size="0.75rem" />
-                    Edit
-                  </button>
-                ) : null}
-                {chatId && activeCompendium ? (
-                  <button
-                    type="button"
-                    disabled={bindingBusy}
-                    aria-pressed={boundHere}
-                    onClick={() => void handleBindCompendium(activeCompendium)}
-                    title={
-                      boundHere
-                        ? `Unbind "${activeCompendium.name}" from ${props.chatName || "this chat"}`
-                        : `Use "${activeCompendium.name}" by default in ${props.chatName || "this chat"}`
-                    }
-                    className="mari-chrome-control mari-chrome-control--small"
-                  >
-                    {boundHere ? (
-                      <Check aria-hidden="true" size="0.75rem" />
-                    ) : (
-                      <BookMarked aria-hidden="true" size="0.75rem" />
-                    )}
-                    {boundHere ? `Bound: ${props.chatName || "chat"}` : `Bind to ${props.chatName || "chat"}`}
-                  </button>
-                ) : null}
-              </div>
-
-              {payload && payload.lorebooks.length > 0 ? (
+              ) : (
                 <button
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small"
-                  onClick={() => setCreateEntryOpen(true)}
+                  onClick={() => setSurface("library")}
+                  title="All Compendiums"
                 >
-                  <Plus aria-hidden="true" size="0.875rem" />
-                  Entry
+                  <FolderOpen aria-hidden="true" size="0.75rem" />
+                  Compendiums
+                </button>
+              )}
+              {HostSelect ? (
+                <div className="min-w-[9.5rem]">
+                  <HostSelect
+                    value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
+                    options={compendiumOptions}
+                    onChange={handleSelectCompendium}
+                    label="Compendium scope"
+                    placeholder="Ad-hoc Playground"
+                    className="mari-chrome-field h-9 rounded-lg px-2.5 text-xs"
+                  />
+                </div>
+              ) : (
+                <label className="flex items-center gap-1.5 text-xs">
+                  <BookMarked aria-hidden="true" size="0.875rem" className="text-[var(--muted-foreground)]" />
+                  <select
+                    aria-label="Compendium scope"
+                    value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
+                    onChange={(event) => handleSelectCompendium(event.target.value)}
+                    className="mari-chrome-field h-9 rounded-lg px-2 text-xs"
+                  >
+                    {compendiumOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {activeCompendium ? (
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+                  aria-label="Edit Compendium"
+                  title="Edit Compendium"
+                  onClick={() => setCompendiumModal({ open: true, editing: activeCompendium })}
+                >
+                  <Pencil aria-hidden="true" size="0.75rem" />
                 </button>
               ) : null}
-
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                disabled={graphQuery.isFetching}
-                onClick={() => {
-                  void graphQuery.refetch();
-                  void queryClient.invalidateQueries({ queryKey: lmQueryKeys.runs });
-                  void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
-                }}
-              >
-                <RefreshCw aria-hidden="true" size="0.875rem" className={graphQuery.isFetching ? "animate-spin" : ""} />
-                Refresh
-              </button>
+              {chatId && activeCompendium ? (
+                <button
+                  type="button"
+                  disabled={bindingBusy}
+                  aria-pressed={boundHere}
+                  onClick={() => void handleBindCompendium(activeCompendium)}
+                  title={
+                    boundHere
+                      ? `Bound to ${props.chatName || "this chat"} — click to unbind`
+                      : `Bind to ${props.chatName || "this chat"}`
+                  }
+                  className="mari-chrome-control mari-chrome-control--small"
+                >
+                  {boundHere ? (
+                    <Check aria-hidden="true" size="0.75rem" />
+                  ) : (
+                    <BookMarked aria-hidden="true" size="0.75rem" />
+                  )}
+                  {boundHere ? "Bound" : "Bind"}
+                </button>
+              ) : null}
+              {view === "graph" ? (
+                <div className="relative min-w-[10rem] flex-1 max-w-xs">
+                  <Search
+                    aria-hidden="true"
+                    size="0.875rem"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
+                  />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search entries, keys, cards, tags…"
+                    className="mari-chrome-field h-9 w-full rounded-lg pl-8 pr-3 text-sm md:text-xs"
+                  />
+                </div>
+              ) : null}
             </div>
 
-            <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">
+            <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">
               <button
                 type="button"
                 className="mari-chrome-control mari-chrome-control--small"
@@ -879,24 +860,6 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               >
                 <Network aria-hidden="true" size="0.875rem" />
                 Graph
-              </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                aria-pressed={view === "list"}
-                onClick={() => setView("list")}
-              >
-                <List aria-hidden="true" size="0.875rem" />
-                List
-              </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                aria-pressed={view === "simulate"}
-                onClick={() => setView("simulate")}
-              >
-                <FlaskConical aria-hidden="true" size="0.875rem" />
-                Simulate
               </button>
               <button
                 type="button"
@@ -933,7 +896,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             </div>
           </div>
 
-          {payload &&
+          {(view === "graph" || (view === "settings" && settingsTab === "simulate")) &&
+          payload &&
           (activeCompendium
             ? visibleLorebooks.length > 0 || activeCompendium.lorebookIds.length === 0
             : payload.lorebooks.length > 0) ? (
@@ -1019,8 +983,21 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               Loading lorebook graph…
             </div>
           ) : graphQuery.error ? (
-            <div role="alert" className="rounded-lg border border-[var(--destructive)]/40 p-4 text-sm">
-              {graphQuery.error instanceof Error ? graphQuery.error.message : "Could not load lorebook graph"}
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--destructive)]/40 p-4 text-sm"
+            >
+              <span>
+                {graphQuery.error instanceof Error ? graphQuery.error.message : "Could not load lorebook graph"}
+              </span>
+              <button
+                type="button"
+                disabled={graphQuery.isFetching}
+                className="mari-chrome-control mari-chrome-control--small"
+                onClick={handleRefresh}
+              >
+                Try again
+              </button>
             </div>
           ) : payload ? (
             view === "graph" ? (
@@ -1040,7 +1017,13 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 onSelectNodeRef={setSelectedNodeRef}
                 simHighlight={simHighlight}
                 onClearSimHighlight={() => setSimHighlight(null)}
-                onBackToSimulate={() => setView("simulate")}
+                onRefresh={handleRefresh}
+                refreshing={graphQuery.isFetching}
+                onCreateEntry={payload.lorebooks.length > 0 ? () => setCreateEntryOpen(true) : undefined}
+                onBackToSimulate={() => {
+                  setSettingsTab("simulate");
+                  setView("settings");
+                }}
                 savingRefs={savingRefs}
                 onSaveRelationships={saveRelationships}
                 onBatchSaveRelationships={batchSaveRelationships}
@@ -1056,8 +1039,35 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 }}
               />
             ) : view === "settings" ? (
-              <SettingsPanel compendiums={compendiums} />
-            ) : view === "review" ? (
+              <SettingsPanel
+                compendiums={compendiums}
+                tab={settingsTab}
+                onTabChange={setSettingsTab}
+                simulatePanel={
+                  <SimulatePanel
+                    embedded
+                    onEntryTransferred={handleEntryTransferred}
+                    compendiumLorebookIds={activeCompendium?.lorebookIds}
+                    payload={payload}
+                    managedLorebookIds={managedSet}
+                    config={simConfig}
+                    onChangeConfig={setSimConfig}
+                    savingRefs={savingRefs}
+                    onOpenLorebook={props.onOpenLorebook}
+                    onUpdateEntry={updateEntry}
+                    onHighlightOnGraph={(highlight) => {
+                      setSimHighlight(highlight);
+                      setView("graph");
+                    }}
+                    semanticEnabled={activeCompendium?.retrievalSettings.semanticEnabled ?? false}
+                    onInspectNode={(ref) => {
+                      setSelectedNodeRef(ref);
+                      setView("graph");
+                    }}
+                  />
+                }
+              />
+            ) : (
               <ReviewPanel
                 draftCache={reviewDraftCache.current}
                 payload={payload}
@@ -1067,73 +1077,6 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   setView("graph");
                 }}
               />
-            ) : view === "simulate" ? (
-              <SimulatePanel
-                onEntryTransferred={handleEntryTransferred}
-                compendiumLorebookIds={activeCompendium?.lorebookIds}
-                payload={payload}
-                managedLorebookIds={managedSet}
-                config={simConfig}
-                onChangeConfig={setSimConfig}
-                savingRefs={savingRefs}
-                onOpenLorebook={props.onOpenLorebook}
-                onUpdateEntry={updateEntry}
-                onHighlightOnGraph={(highlight) => {
-                  setSimHighlight(highlight);
-                  setView("graph");
-                }}
-                semanticEnabled={activeCompendium?.retrievalSettings.semanticEnabled ?? false}
-                onInspectNode={(ref) => {
-                  setSelectedNodeRef(ref);
-                  setView("graph");
-                }}
-              />
-            ) : (
-              <div className="flex flex-col divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
-                {listNodes.length === 0 ? (
-                  <div className="p-6 text-sm text-[var(--muted-foreground)]">No matching entries.</div>
-                ) : (
-                  listNodes.map((node) => {
-                    const counts = incidentCounts.get(node.ref);
-                    const explicitCount = counts?.explicit ?? 0;
-                    const mentionCount = counts?.mention ?? 0;
-                    return (
-                      <div key={node.ref} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate font-medium">{node.name}</span>
-                            <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
-                              {node.nodeType === "lore"
-                                ? `${node.lorebookName} · ${FAMILY_META[node.family].label}`
-                                : node.nodeType === "lorebook"
-                                  ? `Lorebook (${node.entryCount})`
-                                  : node.nodeType}
-                            </span>
-                          </div>
-                          {node.description ? (
-                            <p className="mt-0.5 truncate text-xs text-[var(--muted-foreground)]">{node.description}</p>
-                          ) : null}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--muted-foreground)]">
-                          <span>{explicitCount} links</span>
-                          <span>{mentionCount} mentions</span>
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            onClick={() => {
-                              setSelectedNodeRef(node.ref);
-                              setView("graph");
-                            }}
-                          >
-                            <Focus aria-hidden="true" size="0.75rem" />
-                            Graph
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
             )
           ) : null}
         </>

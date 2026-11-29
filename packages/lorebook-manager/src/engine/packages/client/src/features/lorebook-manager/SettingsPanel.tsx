@@ -3,7 +3,7 @@ import {
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { SheetFields } from "./SheetFields";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Eraser, Loader2, RotateCcw, Save, Sparkles } from "lucide-react";
@@ -39,33 +39,42 @@ import { confirmWithHostOrBrowser } from "./host-components";
 import { PromptFields } from "./PromptFields";
 import { RecallFields } from "./RecallFields";
 
-type SettingsTab = "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "troubleshooting";
-
-const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
-  { id: "recall", label: "Recall" },
-  { id: "archivist", label: "Archivist" },
-  { id: "crawler", label: "Crawler" },
-  { id: "prompts", label: "Prompts" },
-  { id: "sheets", label: "Sheets" },
-  { id: "troubleshooting", label: "Troubleshooting" },
-];
+export type SettingsTab = "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "simulate" | "troubleshooting";
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export interface SettingsPanelProps {
   compendiums: readonly LmCompendium[];
+  tab?: SettingsTab;
+  onTabChange?: (tab: SettingsTab) => void;
+  simulatePanel?: ReactNode;
 }
 
 /**
  * The settings hub, after Long-Term Memory's Memory Settings: the defaults every Compendium uses unless it sets its
  * own, one Save for the whole page (Recall, Archivist and Crawler together), and the maintenance actions.
  */
-export function SettingsPanel({ compendiums }: SettingsPanelProps) {
+export function SettingsPanel({ compendiums, tab: controlledTab, onTabChange, simulatePanel }: SettingsPanelProps) {
   const fillRef = useFillHeight<HTMLElement>();
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
   const saved = settingsQuery.data ?? null;
-  const [tab, setTab] = useState<SettingsTab>("recall");
+  const [internalTab, setInternalTab] = useState<SettingsTab>("recall");
+  const requestedTab = controlledTab ?? internalTab;
+  const activeTab: SettingsTab = requestedTab === "simulate" && !simulatePanel ? "recall" : requestedTab;
+  const setTab = (next: SettingsTab) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
+  const tabs: Array<{ id: SettingsTab; label: string }> = [
+    { id: "recall", label: "Recall" },
+    { id: "archivist", label: "Archivist" },
+    { id: "crawler", label: "Crawler" },
+    { id: "prompts", label: "Prompts" },
+    { id: "sheets", label: "Sheets" },
+    ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : []),
+    { id: "troubleshooting", label: "Troubleshooting" },
+  ];
   const [draft, setDraft] = useState<LmRecallSettings | null>(null);
   const [archivistDraft, setArchivistDraft] = useState<LmArchivistSettings | null>(null);
   const [crawlerDraft, setCrawlerDraft] = useState<LmCrawlerSettings | null>(null);
@@ -90,6 +99,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
     crawler: crawlerDirty,
     prompts: promptsDirty,
     sheets: sheetsDirty,
+    simulate: false,
     troubleshooting: false,
   };
   // Follow the server while nothing is edited (first load, a save, a reset, a refetch).
@@ -296,14 +306,14 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         aria-label="Settings sections"
         className="flex w-fit items-center gap-1 rounded-lg border border-[var(--border)] p-0.5"
       >
-        {SETTINGS_TABS.map((item) => (
+        {tabs.map((item) => (
           <button
             key={item.id}
             id={`lm-settings-tab-${item.id}`}
             type="button"
             role="tab"
-            aria-selected={tab === item.id}
-            aria-pressed={tab === item.id}
+            aria-selected={activeTab === item.id}
+            aria-pressed={activeTab === item.id}
             aria-controls={`lm-settings-panel-${item.id}`}
             onClick={() => setTab(item.id)}
             className="mari-chrome-control mari-chrome-control--small"
@@ -319,7 +329,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         ))}
       </div>
 
-      <p data-lm-settings-reassurance className="text-[var(--muted-foreground)]">
+      <p data-lm-settings-reassurance hidden={activeTab === "simulate"} className="text-[var(--muted-foreground)]">
         Used by every Compendium unless it sets its own
         {customCount === 1
           ? " (1 Compendium sets some of its own; edit it in that Compendium)"
@@ -341,7 +351,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         id="lm-settings-panel-recall"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-recall"
-        hidden={tab !== "recall"}
+        hidden={activeTab !== "recall"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <RecallFields
@@ -358,7 +368,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         id="lm-settings-panel-archivist"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-archivist"
-        hidden={tab !== "archivist"}
+        hidden={activeTab !== "archivist"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <ArchivistFields
@@ -375,7 +385,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         id="lm-settings-panel-crawler"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-crawler"
-        hidden={tab !== "crawler"}
+        hidden={activeTab !== "crawler"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <CrawlerFields
@@ -392,7 +402,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         id="lm-settings-panel-prompts"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-prompts"
-        hidden={tab !== "prompts"}
+        hidden={activeTab !== "prompts"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <PromptFields
@@ -409,7 +419,7 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         id="lm-settings-panel-sheets"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-sheets"
-        hidden={tab !== "sheets"}
+        hidden={activeTab !== "sheets"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <SheetFields
@@ -422,11 +432,22 @@ export function SettingsPanel({ compendiums }: SettingsPanelProps) {
         />
       </div>
 
+      {simulatePanel ? (
+        <div
+          id="lm-settings-panel-simulate"
+          role="tabpanel"
+          aria-labelledby="lm-settings-tab-simulate"
+          hidden={activeTab !== "simulate"}
+        >
+          {activeTab === "simulate" ? simulatePanel : null}
+        </div>
+      ) : null}
+
       <div
         id="lm-settings-panel-troubleshooting"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-troubleshooting"
-        hidden={tab !== "troubleshooting"}
+        hidden={activeTab !== "troubleshooting"}
         className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <div className="space-y-1">

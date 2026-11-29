@@ -1,6 +1,6 @@
 # Lorebook Manager
 
-Lorebook Manager adds an interactive graph and list workbench over your existing Marinara Engine lorebooks, Character Cards, and Personas. It stores explicit entry-to-entry and entry-to-card links in each entry's standard `relationships` map, detects keyword and name mentions across entry text in local code, and lets you inspect or edit entries directly without an external tool or separate database.
+Lorebook Manager adds an interactive graph workbench over your existing Marinara Engine lorebooks, Character Cards, and Personas. It stores explicit entry-to-entry and entry-to-card links in each entry's standard `relationships` map, detects keyword and name mentions across entry text in local code, and lets you inspect or edit entries directly without an external tool or separate database.
 
 ## Before you start
 
@@ -16,10 +16,14 @@ To open the workbench, go to **Agents → Lorebook Manager**. It renders inside 
 
 ## Try it
 
-1. Select one or more books in the **Managed lorebooks** bar (or click the collapse icon beside an active book pill to fold a whole book into a single hub node). Switch between **Graph** and **List** at the top right, filter by category pills or **Hide unlinked**, and adjust the **Spacing** slider. You can also drag any node to pin it and click **Reset dragged node positions** in the top-right zoom controls to restore automatic placement.
+1. Open a Compendium, or choose **Ad-hoc Playground** and select books in the **Managed lorebooks** bar. Click the collapse icon beside an active book pill to fold a whole book into a single hub node. In **Graph**, filter by category pills or **Hide unlinked**, and adjust the **Spacing** slider. You can also drag any node to pin it and click **Reset dragged node positions** in the top-right zoom controls to restore automatic placement.
 2. Click any node to open the inspector, or double-click a node to toggle **Focus (2-hop)** around its neighbors (**Show all** or **Whole graph** exits focus mode). Click **Read full** for untruncated text, **Edit** to change the entry's name, tag, keywords, description, or content, or **Open lorebook** to jump to that book in Marinara Engine's editor.
 3. Under **ID links** and **Add ID link**, pick a target and relation to create a manual link, or click the edit icon on an existing link to change its relation, toggle **Both ways**, or click **Flip**.
 4. Use the relation and direction controls under **Add ID link** for both manual links and **Promote** actions under **Detected mentions**. Un-stubbed cards and personas show these controls under **Detected mentions**. Choose **This → Other**, **Other → This** or **Both ↔**, then click **Promote** on a row to save its link. The dashed mention disappears from **Detected mentions** and turns into a solid link under **ID links** with directional or double-headed arrows that highlight by relation type when hovered or selected.
+
+Use **Entry** beside the graph's category filters to create an entry, and **Refresh graph** in the canvas controls to refresh the graph and suggestions. The top bar opens **Graph**, **Activity**, **Review**, and **Settings**. From Activity, Review, or Settings, the top-left **Graph** button returns to the graph; from Graph, **Compendiums** opens the library.
+
+Open **Settings** from the Compendiums library to edit global defaults. Inside a workbench, **Settings → Simulate** tests the selected Compendium or ad-hoc scene. **Highlight on Graph** shows the simulation results on the graph; the highlight banner's **Simulate** button returns to the simulation.
 
 When Review shows that every entry is tidied, **Force re-tidy** clears the Crawler's progress for the selected Compendium and runs a fresh batch after confirmation. Applied edits stay intact.
 

@@ -1,4 +1,6 @@
+import { CategoriesFields } from "./CategoriesFields";
 import { PlacementFields } from "./PlacementFields";
+import { useCompactViewport } from "./useCompactViewport";
 import { normalizePlacementSettings } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import type {
   LmGraphNode,
@@ -8,7 +10,6 @@ import {
   normalizeSheetOverrides,
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
-import { SheetFields } from "./SheetFields";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -46,7 +47,7 @@ import { PromptFields } from "./PromptFields";
 import { RecallFields } from "./RecallFields";
 
 export type SettingsTab =
-  "placement" | "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "simulate" | "troubleshooting";
+  "recall" | "categories" | "placement" | "archivist" | "crawler" | "prompts" | "simulate" | "troubleshooting";
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -69,11 +70,13 @@ export function SettingsPanel({
   onTabChange,
   simulatePanel,
 }: SettingsPanelProps) {
-  const fillRef = useFillHeight<HTMLElement>();
+  const compact = useCompactViewport();
+  const fillRef = useFillHeight<HTMLElement>({ enabled: !compact });
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
   const saved = settingsQuery.data ?? null;
   const [internalTab, setInternalTab] = useState<SettingsTab>("recall");
+  const [focusCategoryId, setFocusCategoryId] = useState<string | null>(null);
   const requestedTab = controlledTab ?? internalTab;
   const activeTab: SettingsTab = requestedTab === "simulate" && !simulatePanel ? "recall" : requestedTab;
   const setTab = (next: SettingsTab) => {
@@ -82,11 +85,11 @@ export function SettingsPanel({
   };
   const tabs: Array<{ id: SettingsTab; label: string }> = [
     { id: "recall", label: "Recall" },
+    { id: "categories", label: "Categories" },
     { id: "placement", label: "Placement" },
     { id: "archivist", label: "Archivist" },
     { id: "crawler", label: "Crawler" },
     { id: "prompts", label: "Prompts" },
-    { id: "sheets", label: "Sheets" },
     ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : []),
     { id: "troubleshooting", label: "Troubleshooting" },
   ];
@@ -115,12 +118,12 @@ export function SettingsPanel({
   );
   const dirty = placementDirty || recallDirty || archivistDirty || crawlerDirty || promptsDirty || sheetsDirty;
   const tabDirty: Record<SettingsTab, boolean> = {
+    categories: placementDirty || sheetsDirty,
     placement: placementDirty,
     recall: recallDirty,
     archivist: archivistDirty,
     crawler: crawlerDirty,
     prompts: promptsDirty,
-    sheets: sheetsDirty,
     simulate: false,
     troubleshooting: false,
   };
@@ -276,10 +279,10 @@ export function SettingsPanel({
       data-lm-surface="settings"
       className="space-y-3 pr-1 text-xs"
       ref={fillRef}
-      style={{ overflowY: "auto" }}
+      style={compact ? undefined : { overflowY: "auto" }}
     >
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 py-1 ${dirty ? "sticky top-0 z-10 bg-[var(--background)]" : ""}`}
+        className={`flex flex-wrap items-center justify-between gap-2 py-1 ${dirty ? "sticky top-0 z-10 bg-[var(--background)]/95 backdrop-blur-sm" : ""}`}
       >
         <h2 id="lm-settings-title" className="text-sm font-semibold">
           Settings
@@ -330,7 +333,7 @@ export function SettingsPanel({
       <div
         role="tablist"
         aria-label="Settings sections"
-        className="flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border border-[var(--border)] p-0.5"
+        className="flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border)] p-0.5 sm:w-fit sm:flex-wrap"
       >
         {tabs.map((item) => (
           <button
@@ -342,7 +345,7 @@ export function SettingsPanel({
             aria-pressed={activeTab === item.id}
             aria-controls={`lm-settings-panel-${item.id}`}
             onClick={() => setTab(item.id)}
-            className="mari-chrome-control mari-chrome-control--small"
+            className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
           >
             {item.label}
             {tabDirty[item.id] ? (
@@ -374,6 +377,30 @@ export function SettingsPanel({
       </p>
 
       <div
+        id="lm-settings-panel-categories"
+        role="tabpanel"
+        aria-labelledby="lm-settings-tab-categories"
+        hidden={activeTab !== "categories"}
+        className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
+      >
+        <CategoriesFields
+          placement={placementDraft}
+          sheets={sheetsDraft}
+          nodes={nodes}
+          disabled={busy !== null}
+          focusCategoryId={focusCategoryId}
+          onChangePlacement={(value) => {
+            setPlacementDraft(value);
+            setJustSaved(false);
+          }}
+          onChangeSheets={(next) => {
+            setSheetsDraft(next);
+            setJustSaved(false);
+          }}
+        />
+      </div>
+
+      <div
         id="lm-settings-panel-placement"
         role="tabpanel"
         aria-labelledby="lm-settings-tab-placement"
@@ -386,6 +413,10 @@ export function SettingsPanel({
             onChange={(value) => {
               setPlacementDraft(value);
               setJustSaved(false);
+            }}
+            onOpenCategory={(categoryId) => {
+              setFocusCategoryId(categoryId);
+              setTab("categories");
             }}
           />
         </fieldset>
@@ -454,23 +485,6 @@ export function SettingsPanel({
           disabled={busy !== null}
           onChange={(next) => {
             setPromptsDraft(next);
-            setJustSaved(false);
-          }}
-        />
-      </div>
-
-      <div
-        id="lm-settings-panel-sheets"
-        role="tabpanel"
-        aria-labelledby="lm-settings-tab-sheets"
-        hidden={activeTab !== "sheets"}
-        className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
-      >
-        <SheetFields
-          value={sheetsDraft}
-          disabled={busy !== null}
-          onChange={(next) => {
-            setSheetsDraft(next);
             setJustSaved(false);
           }}
         />

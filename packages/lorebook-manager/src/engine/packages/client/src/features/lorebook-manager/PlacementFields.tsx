@@ -1,18 +1,22 @@
 import { useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GripVertical } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GripVertical, Plus, RotateCcw } from "lucide-react";
 import {
+  DEFAULT_PLACEMENT_GROUPS,
   defaultWrapTagForGroup,
   normalizePlacementSettings,
   PLACEMENT_GROUP_COLORS,
   resolveEntryPlacementGroup,
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
-import type {
-  LmEntryNode,
-  LmGraphNode,
-  LmPlacementGroupConfig,
-  LmPlacementSettings,
-  LmPlacementSlot,
+import {
+  ENTITY_FAMILIES,
+  type EntityFamily,
+  type LmEntryNode,
+  type LmGraphNode,
+  type LmPlacementGroupConfig,
+  type LmPlacementSettings,
+  type LmPlacementSlot,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { categoryColorHex, categoryIconComponent } from "./category-icons";
 import { LmSelect } from "./LmSelect";
 
 const slots = [
@@ -27,10 +31,12 @@ export function PlacementFields({
   value,
   nodes = [],
   onChange,
+  onOpenCategory,
 }: {
   value: LmPlacementSettings;
   nodes?: readonly LmGraphNode[];
   onChange: (value: LmPlacementSettings) => void;
+  onOpenCategory?: (categoryId: string) => void;
 }) {
   const [dragged, setDragged] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -63,6 +69,52 @@ export function PlacementFields({
     });
   const anyExpanded = groups.some((group) => expandedIds.has(group.id));
 
+  const addGroup = () => {
+    let number = 1;
+    while (groups.some((g) => g.id === `custom-${number}`)) number++;
+    const id = `custom-${number}`;
+    onChange({
+      ...placement,
+      groups: [
+        ...groups,
+        {
+          id,
+          label: `Custom ${number}`,
+          slot: placement.defaultSlot,
+          outletName: id,
+          wrapTag: defaultWrapTagForGroup(id, id),
+          masterEntryId: null,
+          custom: true,
+          showFrame: true,
+          color: PLACEMENT_GROUP_COLORS[groups.length % PLACEMENT_GROUP_COLORS.length],
+        },
+      ],
+    });
+    setExpandedIds((previous) => new Set(previous).add(id));
+  };
+
+  const resetOrder = () => {
+    const existingById = new Map(placement.groups.map((group) => [group.id, group]));
+    const builtins = DEFAULT_PLACEMENT_GROUPS.map((def) => {
+      const existing = existingById.get(def.id);
+      return {
+        ...(existing ?? def),
+        slot: "before" as const,
+        masterEntryId: null,
+      };
+    });
+    const customGroups = placement.groups
+      .filter((group) => !DEFAULT_PLACEMENT_GROUPS.some((def) => def.id === group.id))
+      .map((group) => ({ ...group, slot: "before" as const, masterEntryId: null }));
+    onChange(
+      normalizePlacementSettings({
+        headingMode: "when_missing",
+        defaultSlot: "before",
+        groups: [...builtins, ...customGroups],
+      }),
+    );
+  };
+
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
@@ -94,17 +146,31 @@ export function PlacementFields({
         </label>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[var(--muted-foreground)]">
-          A matching preset {"{{outlet::name}}"} takes priority. Outlet only groups wait for that outlet. Drag rows or
-          use the arrows to reorder.
+        <p className="max-w-2xl text-[var(--muted-foreground)]">
+          A matching preset {"{{outlet::name}}"} takes priority. Outlet only groups wait for that outlet. Drag rows by
+          their header or use the arrows to reorder.
         </p>
-        <button
-          type="button"
-          className="mari-chrome-control mari-chrome-control--small shrink-0"
-          onClick={() => setExpandedIds(anyExpanded ? new Set() : new Set(groups.map((group) => group.id)))}
-        >
-          {anyExpanded ? "Collapse all" : "Expand all"}
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button type="button" className="mari-chrome-control mari-chrome-control--small" onClick={addGroup}>
+            <Plus aria-hidden="true" size="0.75rem" />
+            Add group
+          </button>
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small shrink-0"
+            onClick={() => setExpandedIds(anyExpanded ? new Set() : new Set(groups.map((group) => group.id)))}
+          >
+            {anyExpanded ? "Collapse all" : "Expand all"}
+          </button>
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small text-[var(--muted-foreground)]"
+            onClick={resetOrder}
+          >
+            <RotateCcw aria-hidden="true" size="0.75rem" />
+            Reset order
+          </button>
+        </div>
       </div>
       <div className="grid gap-3 xl:grid-cols-3" aria-label="Placement and order">
         {slots.map((slot) => (
@@ -123,23 +189,28 @@ export function PlacementFields({
             {groups
               .filter((g) => g.slot === slot.value)
               .map((group, index, peers) => {
-                const matching = entries.filter(
-                  (entry) => resolveEntryPlacementGroup(entry, { ...placement, groups }).id === group.id,
-                );
+                const isBuiltin = ENTITY_FAMILIES.includes(group.id as EntityFamily);
+                const fallbackFamily: EntityFamily = isBuiltin ? (group.id as EntityFamily) : "lore";
+                const Icon = categoryIconComponent(group.icon, fallbackFamily);
+                const color = categoryColorHex(group, fallbackFamily);
+                const matching =
+                  entries.length > 0
+                    ? entries.filter(
+                        (entry) => resolveEntryPlacementGroup(entry, { ...placement, groups }).id === group.id,
+                      )
+                    : [];
                 const manualEntries = Object.entries(placement.entryGroups ?? {}).filter(([, id]) => id === group.id);
-                const autoCount = matching.filter((entry) => placement.entryGroups?.[entry.id] !== group.id).length;
+                const autoCount =
+                  entries.length > 0
+                    ? matching.filter((entry) => placement.entryGroups?.[entry.id] !== group.id).length
+                    : 0;
                 const manualCount = manualEntries.length;
                 const expanded = expandedIds.has(group.id);
                 const summaryTitle = `${matching.length} ${matching.length === 1 ? "entry" : "entries"} (${autoCount} by category/tag, ${manualCount} manual overrides)`;
                 return (
                   <div
                     key={group.id}
-                    draggable
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("text/plain", group.id);
-                      setDragged(group.id);
-                    }}
-                    onDragEnd={() => setDragged(null)}
+                    onDragOver={(event) => event.preventDefault()}
                     onDrop={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -159,7 +230,15 @@ export function PlacementFields({
                     }}
                     className="rounded border border-[var(--border)] bg-[var(--background)]"
                   >
-                    <div className="flex items-center gap-1 px-2 py-1.5">
+                    <div
+                      draggable
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData("text/plain", group.id);
+                        setDragged(group.id);
+                      }}
+                      onDragEnd={() => setDragged(null)}
+                      className="flex items-center gap-1 px-2 py-1.5"
+                    >
                       <GripVertical
                         size="0.8125rem"
                         className="shrink-0 cursor-grab text-[var(--muted-foreground)]"
@@ -197,81 +276,61 @@ export function PlacementFields({
                         ) : (
                           <ChevronRight size="0.8125rem" className="shrink-0 text-[var(--muted-foreground)]" />
                         )}
-                        {group.color ? (
-                          <span
-                            aria-hidden="true"
-                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/20"
-                            style={{ background: group.color }}
-                          />
-                        ) : null}
+                        <Icon aria-hidden="true" size="0.8125rem" className="shrink-0" style={{ color }} />
                         <strong className="min-w-0 truncate">{group.label}</strong>
                       </button>
-                      <span
-                        className="shrink-0 rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] tabular-nums text-[var(--muted-foreground)]"
-                        title={summaryTitle}
-                      >
-                        {matching.length}
-                      </span>
                       {group.wrapTag ? (
                         <span
-                          className="hidden max-w-24 truncate rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--muted-foreground)] sm:inline"
+                          className="hidden max-w-24 shrink-0 truncate rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--muted-foreground)] sm:inline"
                           title={`Wrapper: <${group.wrapTag}>…</${group.wrapTag}>`}
                         >
                           {`<${group.wrapTag}>`}
+                        </span>
+                      ) : null}
+                      {entries.length > 0 ? (
+                        <span
+                          className="w-9 shrink-0 rounded border border-[var(--border)] px-1 py-0.5 text-center text-[0.625rem] tabular-nums text-[var(--muted-foreground)]"
+                          title={summaryTitle}
+                        >
+                          {matching.length}
                         </span>
                       ) : null}
                     </div>
                     {expanded ? (
                       <div className="space-y-2.5 border-t border-[var(--border)] p-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[var(--muted-foreground)]">
-                          <span>{summaryTitle}</span>
+                          <span>{entries.length > 0 ? summaryTitle : "Order & slot overrides"}</span>
                           <span className="font-mono">{`{{outlet::${group.outletName}}}`}</span>
                         </div>
-                        {group.custom ? (
-                          <label className="block space-y-1">
-                            <span>Group label</span>
-                            <input
-                              className={inputClass}
-                              value={group.label}
-                              onChange={(event) => update(group.id, { label: event.target.value })}
-                            />
-                          </label>
-                        ) : null}
-                        <div className="space-y-1">
-                          <span className="block font-medium">Graph frame color</span>
-                          <p className="text-[var(--muted-foreground)]">
-                            Sets the tinted background frame on the Graph. Picking a color on a built-in category also
-                            displays its frame.
-                          </p>
-                          <div
-                            className="flex flex-wrap items-center gap-1 pt-0.5"
-                            role="group"
-                            aria-label={`Frame color for ${group.label}`}
-                          >
-                            <button
-                              type="button"
-                              className="mari-chrome-control mari-chrome-control--small"
-                              aria-pressed={!group.color}
-                              onClick={() => update(group.id, { color: undefined })}
-                            >
-                              Auto
-                            </button>
-                            {PLACEMENT_GROUP_COLORS.map((color) => (
-                              <button
-                                key={color}
-                                type="button"
-                                aria-label={`${group.label} color ${color}`}
-                                aria-pressed={group.color === color}
-                                onClick={() => update(group.id, { color })}
-                                className="h-6 w-6 rounded-full border-2"
-                                style={{
-                                  background: color,
-                                  borderColor: group.color === color ? "var(--foreground)" : "transparent",
-                                }}
-                              />
-                            ))}
-                          </div>
-                        </div>
+                        <label className="block space-y-1">
+                          <span>Move to</span>
+                          <LmSelect
+                            label={`Move ${group.label} to`}
+                            className={inputClass}
+                            value={group.slot}
+                            options={slots}
+                            onChange={(slot) => update(group.id, { slot: slot as LmPlacementSlot })}
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span>Master entry</span>
+                          <LmSelect
+                            label={`Master entry for ${group.label}`}
+                            className={inputClass}
+                            value={group.masterEntryId ?? ""}
+                            options={[
+                              { value: "", label: "None" },
+                              ...matching.map((entry) => ({
+                                value: entry.id,
+                                label: `${entry.name} · ${entry.lorebookName}`,
+                              })),
+                              ...(group.masterEntryId && !matching.some((entry) => entry.id === group.masterEntryId)
+                                ? [{ value: group.masterEntryId, label: "Saved entry (not loaded)" }]
+                                : []),
+                            ]}
+                            onChange={(masterEntryId) => update(group.id, { masterEntryId: masterEntryId || null })}
+                          />
+                        </label>
                         <div className="space-y-1">
                           <span className="block font-medium">Manual entry overrides ({manualCount})</span>
                           <p className="text-[var(--muted-foreground)]">
@@ -333,72 +392,33 @@ export function PlacementFields({
                             }}
                           />
                         </div>
-                        <label className="block space-y-1">
-                          <span>Move to</span>
-                          <LmSelect
-                            label={`Move ${group.label} to`}
-                            className={inputClass}
-                            value={group.slot}
-                            options={slots}
-                            onChange={(slot) => update(group.id, { slot: slot as LmPlacementSlot })}
-                          />
-                        </label>
-                        <label className="block space-y-1">
-                          <span>Outlet name</span>
-                          <input
-                            className={inputClass}
-                            value={group.outletName}
-                            onChange={(event) => update(group.id, { outletName: event.target.value })}
-                          />
-                          <span className="text-[var(--muted-foreground)]">{`{{outlet::${group.outletName}}}`}</span>
-                        </label>
-                        <label className="block space-y-1">
-                          <span>Wrapper tag</span>
-                          <input
-                            className={inputClass}
-                            value={group.wrapTag}
-                            placeholder="e.g. characters (blank = no wrapper)"
-                            onChange={(event) => update(group.id, { wrapTag: event.target.value })}
-                          />
-                          <span className="text-[var(--muted-foreground)]">
-                            {group.wrapTag ? `<${group.wrapTag}>…</${group.wrapTag}>` : "No wrapper"}
-                          </span>
-                        </label>
-                        <label className="block space-y-1">
-                          <span>Master entry</span>
-                          <LmSelect
-                            label={`Master entry for ${group.label}`}
-                            className={inputClass}
-                            value={group.masterEntryId ?? ""}
-                            options={[
-                              { value: "", label: "None" },
-                              ...matching.map((entry) => ({
-                                value: entry.id,
-                                label: `${entry.name} · ${entry.lorebookName}`,
-                              })),
-                              ...(group.masterEntryId && !matching.some((entry) => entry.id === group.masterEntryId)
-                                ? [{ value: group.masterEntryId, label: "Saved entry (not loaded)" }]
-                                : []),
-                            ]}
-                            onChange={(masterEntryId) => update(group.id, { masterEntryId: masterEntryId || null })}
-                          />
-                        </label>
-                        {group.custom && placement.groups.some((g) => g.id === group.id) ? (
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            onClick={() =>
-                              onChange(
-                                normalizePlacementSettings({
-                                  ...placement,
-                                  groups: placement.groups.filter((g) => g.id !== group.id),
-                                }),
-                              )
-                            }
-                          >
-                            Delete custom group
-                          </button>
-                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {onOpenCategory ? (
+                            <button
+                              type="button"
+                              className="mari-chrome-control mari-chrome-control--small"
+                              onClick={() => onOpenCategory(group.id)}
+                            >
+                              Edit category (name, icon, color, wrapper, sheet) →
+                            </button>
+                          ) : null}
+                          {group.custom && placement.groups.some((g) => g.id === group.id) ? (
+                            <button
+                              type="button"
+                              className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)]"
+                              onClick={() =>
+                                onChange(
+                                  normalizePlacementSettings({
+                                    ...placement,
+                                    groups: placement.groups.filter((g) => g.id !== group.id),
+                                  }),
+                                )
+                              }
+                            >
+                              Delete custom group
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
                     ) : null}
                   </div>
@@ -407,34 +427,6 @@ export function PlacementFields({
           </section>
         ))}
       </div>
-      <button
-        type="button"
-        className="mari-chrome-control mari-chrome-control--small"
-        onClick={() => {
-          let number = 1;
-          while (groups.some((g) => g.id === `custom-${number}`)) number++;
-          const id = `custom-${number}`;
-          onChange({
-            ...placement,
-            groups: [
-              ...groups,
-              {
-                id,
-                label: `Custom ${number}`,
-                slot: placement.defaultSlot,
-                outletName: id,
-                wrapTag: defaultWrapTagForGroup(id, id),
-                masterEntryId: null,
-                custom: true,
-                color: PLACEMENT_GROUP_COLORS[groups.length % PLACEMENT_GROUP_COLORS.length],
-              },
-            ],
-          });
-          setExpandedIds((previous) => new Set(previous).add(id));
-        }}
-      >
-        + Add group
-      </button>
     </div>
   );
 }

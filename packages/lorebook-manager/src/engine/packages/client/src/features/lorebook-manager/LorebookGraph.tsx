@@ -55,6 +55,7 @@ import {
   type LmGraphEdge,
   type LmGraphNode,
   type LmGraphPayload,
+  type LmPlacementGroupConfig,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -66,7 +67,9 @@ import {
   PLACEMENT_GROUP_COLORS,
   resolveEntryPlacementGroup,
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
+import { categoryDisplayLabel, categoryIconComponent } from "./category-icons";
 import { fetchSettings, saveSettingsApi, fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
+import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
 import { GraphInspector } from "./GraphInspector";
@@ -172,7 +175,7 @@ function hexPoints(radius: number): string {
   return points.join(" ");
 }
 
-function nodeIcon(node: LmGraphNode): LucideIcon {
+function nodeIcon(node: LmGraphNode, group?: LmPlacementGroupConfig): LucideIcon {
   if (node.nodeType === "lorebook") {
     const category = node.category.trim().toLowerCase();
     if (category === "world") return Globe;
@@ -183,15 +186,17 @@ function nodeIcon(node: LmGraphNode): LucideIcon {
   }
   if (node.nodeType === "persona") return UserCheck;
   if (node.nodeType === "character") return User;
+  if (group?.icon) return categoryIconComponent(group.icon, node.inferredFamily ?? node.family);
   return FAMILY_META[node.inferredFamily ?? node.family]?.icon ?? ScrollText;
 }
 
 const familyColour = (family: EntityFamily) => `var(--lm-graph-${family})`;
 
-function nodeColour(node: LmGraphNode): string {
+function nodeColour(node: LmGraphNode, group?: LmPlacementGroupConfig): string {
   if (node.nodeType === "lorebook") return "var(--primary)";
   if (node.nodeType === "character") return "var(--lm-graph-card)";
   if (node.nodeType === "persona") return "var(--lm-graph-persona)";
+  if (group?.color) return group.color;
   return familyColour(node.inferredFamily ?? node.family);
 }
 
@@ -244,6 +249,12 @@ export const GRAPH_STYLE = `
   background-color: var(--lm-graph-canvas);
   background-image: radial-gradient(var(--lm-graph-grid-dot) 1px, transparent 1.2px);
   background-size: 22px 22px;
+}
+@media (max-width: 639px) {
+  [data-lm-graph]:not([data-lm-graph-expanded="true"]) [data-lm-graph-canvas] {
+    height: clamp(320px, 56dvh, 480px);
+    min-height: 320px;
+  }
 }
 [data-lm-graph-divider] {
   align-self: center;
@@ -386,6 +397,7 @@ type GraphNodeViewProps = {
   /** Picked by the toolbar's Mark select (Not tidied, No ID links). */
   marked?: boolean;
   showLabel: boolean;
+  categoryGroup?: LmPlacementGroupConfig;
   actions: NodeActions;
 };
 
@@ -402,11 +414,12 @@ const GraphNodeView = memo(function GraphNodeView({
   dimmedBySim,
   marked,
   showLabel,
+  categoryGroup,
   actions,
 }: GraphNodeViewProps) {
   const radius = drawnRadius(node, seated);
-  const Icon = nodeIcon(node);
-  const colour = nodeColour(node);
+  const Icon = nodeIcon(node, categoryGroup);
+  const colour = nodeColour(node, categoryGroup);
   const isBook = node.nodeType === "lorebook";
   const isCard = node.nodeType === "character";
   const isPersona = node.nodeType === "persona";
@@ -795,7 +808,8 @@ export function LorebookGraph({
 
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const rootRef = useFillHeight<HTMLDivElement>({ enabled: !expanded });
+  const compact = useCompactViewport();
+  const rootRef = useFillHeight<HTMLDivElement>({ enabled: !expanded && !compact });
   const legendRef = useRef<HTMLDivElement>(null);
   const nodeRefs = useRef(new Map<string, SVGGElement>());
   const pointers = useRef(new Map<number, GraphPoint>());
@@ -1632,6 +1646,7 @@ export function LorebookGraph({
               simRole={simRole}
               dimmedBySim={dimmedBySim}
               marked={marked}
+              categoryGroup={node.nodeType === "lore" ? resolveEntryPlacementGroup(node, placement) : undefined}
               showLabel={
                 seats.has(node.ref)
                   ? selected || hoverRef === node.ref
@@ -1790,13 +1805,19 @@ export function LorebookGraph({
     return { explicit, mention };
   }, [shown.edges]);
 
+  const activeCategoryGroup =
+    activeNode?.nodeType === "lore" ? resolveEntryPlacementGroup(activeNode, placement) : undefined;
   const inspectorCard = activeNode ? (
     <GraphInspector
       activeNode={activeNode}
       compendium={compendium}
       onLorebooksChanged={onLorebooksChanged}
-      nodeColour={nodeColour(activeNode)}
-      familyLabel={FAMILY_META[activeNode.family].label}
+      nodeColour={nodeColour(activeNode, activeCategoryGroup)}
+      familyLabel={
+        activeCategoryGroup && ENTITY_FAMILIES.includes(activeCategoryGroup.id as EntityFamily)
+          ? categoryDisplayLabel(activeCategoryGroup, activeCategoryGroup.id as EntityFamily)
+          : (activeCategoryGroup?.label ?? FAMILY_META[activeNode.family].label)
+      }
       payload={payload}
       allNodesByRef={allNodesByRef}
       canvasWrap={wrap}
@@ -1845,15 +1866,17 @@ export function LorebookGraph({
     >
       <style>{GRAPH_STYLE}</style>
 
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
         {ENTITY_FAMILIES.map((family) => {
-          const meta = FAMILY_META[family];
+          const group = placement.groups.find((candidate) => candidate.id === family);
+          const pillLabel = categoryDisplayLabel(group, family);
+          const pillColour = group?.color ?? familyColour(family);
           const hidden = hiddenFamilies.has(family);
           return (
             <button
               key={family}
               type="button"
-              className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
+              className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
               aria-pressed={!hidden}
               onClick={() => toggleFamily(family)}
             >
@@ -1861,22 +1884,22 @@ export function LorebookGraph({
                 aria-hidden="true"
                 className="inline-block size-2.5 shrink-0 rounded-full"
                 style={{
-                  background: hidden ? "transparent" : familyColour(family),
-                  boxShadow: hidden ? `inset 0 0 0 2px ${familyColour(family)}` : undefined,
+                  background: hidden ? "transparent" : pillColour,
+                  boxShadow: hidden ? `inset 0 0 0 2px ${pillColour}` : undefined,
                   opacity: hidden ? 0.65 : 1,
                 }}
               />
-              {meta.label}
+              {pillLabel}
               <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{counts.get(family) ?? 0}</span>
             </button>
           );
         })}
 
-        <span aria-hidden="true" data-lm-graph-divider />
+        <span aria-hidden="true" data-lm-graph-divider className="shrink-0" />
 
         <button
           type="button"
-          className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
+          className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
           aria-pressed={showCharacters}
           onClick={() => setShowCharacters((value) => !value)}
         >
@@ -1889,7 +1912,7 @@ export function LorebookGraph({
         </button>
         <button
           type="button"
-          className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
+          className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
           aria-pressed={showPersonas}
           onClick={() => setShowPersonas((value) => !value)}
         >
@@ -1903,7 +1926,7 @@ export function LorebookGraph({
         {onCreateEntry ? (
           <button
             type="button"
-            className="mari-chrome-control mari-chrome-control--small ml-auto whitespace-nowrap"
+            className="mari-chrome-control mari-chrome-control--small ml-auto shrink-0 whitespace-nowrap"
             onClick={onCreateEntry}
           >
             <Plus aria-hidden="true" size="0.875rem" />
@@ -2630,6 +2653,8 @@ export function LorebookGraph({
       <EntryReaderModal
         lorebooks={payload.lorebooks}
         compendiumLorebookIds={compendium?.lorebookIds}
+        placementGroups={placement.groups}
+        sheetOverrides={settingsQuery.data?.sheets}
         onEntryTransferred={onEntryTransferred}
         node={readerNode}
         initialMode={readerState?.mode ?? "read"}

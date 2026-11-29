@@ -2665,7 +2665,13 @@ async function groupingGestureCases() {
         return { ...settings, placement: input.placement, revision: settings.revision + 1 };
       },
     },
+    "./useCompactViewport": { useCompactViewport: () => false },
     "./useFillHeight": { useFillHeight: () => ({ current: null }) },
+    "./category-icons": {
+      categoryDisplayLabel: (group: { label?: string } | undefined, family: string) =>
+        group?.label?.trim() || `${family[0]!.toUpperCase()}${family.slice(1)}s`,
+      categoryIconComponent: () => "icon",
+    },
     "./graph-navigation": { pushGraphHistory, pruneGraphHistory },
     "../../../../shared/src/features/agents/lorebook-manager/graph-model.js": graphHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,

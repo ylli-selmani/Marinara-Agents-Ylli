@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   applyEntryHeading,
+  CATEGORY_ICON_KEYS,
   computeGroupFrames,
   defaultWrapTagForGroup,
   isPlacementGroupFramed,
@@ -11,6 +12,10 @@ import {
   remapPlacementEntryId,
   resolveEntryPlacementGroup,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
+import {
+  normalizeSheetOverrides,
+  sheetFields,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
 import {
   compareMutexCandidates,
   estimateEntryTokens,
@@ -164,15 +169,39 @@ assert.equal(
 );
 const family = plainPlacement.groups.find((g) => g.id === "ability")!;
 assert.equal(isPlacementGroupFramed(family, plainPlacement), false);
+assert.equal(
+  isPlacementGroupFramed({ ...family, color: "#10b981" }, plainPlacement),
+  false,
+  "category color no longer auto-enables graph frames",
+);
+assert.equal(isPlacementGroupFramed({ ...family, custom: true, showFrame: false }, plainPlacement), false);
 for (const patch of [
   { custom: true },
-  { color: "#10b981" },
+  { showFrame: true },
   { slot: "after" as const },
   { slot: "outlet_only" as const },
   { id: "outlet:abilities" },
   { id: "tag:memories" },
 ])
   assert.equal(isPlacementGroupFramed({ ...family, ...patch }, plainPlacement), true);
+
+const styled = normalizePlacementSettings({
+  groups: [
+    { id: "character", label: "Cast", icon: CATEGORY_ICON_KEYS[10], color: "#f43f5e", showFrame: false },
+    { id: "lore", icon: "not-a-real-icon" },
+  ],
+});
+assert.equal(styled.groups.find((g) => g.id === "character")?.icon, "heart");
+assert.equal(styled.groups.find((g) => g.id === "character")?.showFrame, false);
+assert.equal(styled.groups.find((g) => g.id === "lore")?.icon, undefined);
+
+const customSheets = normalizeSheetOverrides({
+  Relationships: [" Bond ", "bond", "Trust"],
+  lore: ["Ignored"],
+});
+assert.deepEqual(customSheets, { relationships: ["Bond", "Trust"] });
+assert.deepEqual(sheetFields("relationships", customSheets), ["Bond", "Trust"]);
+assert.deepEqual(sheetFields("lore", customSheets), []);
 const remappedPlacement = remapPlacementEntryId(
   normalizePlacementSettings({
     groups: [{ id: "party", label: "Party", custom: true, masterEntryId: "assigned" }],

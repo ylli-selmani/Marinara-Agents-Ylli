@@ -527,610 +527,614 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-4 py-3">
-      <style>{LIBRARY_STYLE}</style>
+    <div data-lm-scroll-root className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-2.5 px-2.5 py-2 sm:gap-3 sm:px-4 sm:py-3">
+        <style>{LIBRARY_STYLE}</style>
 
-      {!props.engineHeader ? (
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h1 className="text-lg font-semibold">Lorebook Manager</h1>
-            <p className="text-xs text-[var(--muted-foreground)]">
-              Multi-lorebook knowledge graph over existing Engine entries, Character Cards, and Personas.
-            </p>
-          </div>
-          {props.onClose ? (
-            <button type="button" className="mari-chrome-control mari-chrome-control--small" onClick={props.onClose}>
-              Back
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {surface === "library" ? (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)]/70 p-4">
-            <div className="space-y-1">
-              <h2 className="text-base font-semibold">Compendiums</h2>
+        {!props.engineHeader ? (
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h1 className="text-lg font-semibold">Lorebook Manager</h1>
               <p className="text-xs text-[var(--muted-foreground)]">
-                Bundle lorebooks, Character Cards, Personas, and token budgets per world or campaign. Your underlying
-                lorebooks and cards stay untouched.
+                Multi-lorebook knowledge graph over existing Engine entries, Character Cards, and Personas.
               </p>
-              {chatId ? (
-                <p className="text-xs text-[var(--foreground)]">
-                  Current chat: <span className="font-medium">{props.chatName || chatId}</span>
-                  {chatBindingQuery.data?.compendiumId
-                    ? ` · Bound to "${compendiums.find((c) => c.id === chatBindingQuery.data?.compendiumId)?.name ?? chatBindingQuery.data.compendiumId}"`
-                    : " · No Compendium bound yet"}
-                </p>
-              ) : null}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                onClick={() => openCompendiumWorkbench(null)}
-              >
-                <Network aria-hidden="true" size="0.875rem" />
-                Ad-hoc Playground
+            {props.onClose ? (
+              <button type="button" className="mari-chrome-control mari-chrome-control--small" onClick={props.onClose}>
+                Back
               </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                onClick={() => {
-                  setSettingsTab((current) => (current === "simulate" ? "recall" : current));
-                  setSurface("settings");
-                }}
-              >
-                <SlidersHorizontal aria-hidden="true" size="0.875rem" />
-                Settings
-              </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small font-medium"
-                onClick={() => setCompendiumModal({ open: true, editing: null })}
-              >
-                <Plus aria-hidden="true" size="0.875rem" />
-                New Compendium
-              </button>
-            </div>
+            ) : null}
           </div>
+        ) : null}
 
-          {compendiumsQuery.isLoading ? (
-            <div className="rounded-xl border border-[var(--border)] p-6 text-sm text-[var(--muted-foreground)]">
-              Loading Compendiums…
-            </div>
-          ) : compendiumsQuery.isError ? (
-            <div className="flex flex-col items-start gap-3 rounded-xl border border-[var(--border)] p-6">
-              <p className="text-sm text-[var(--muted-foreground)]">
-                Couldn't load your Compendiums.{" "}
-                {compendiumsQuery.error instanceof Error ? compendiumsQuery.error.message : ""}
-              </p>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                onClick={() => void compendiumsQuery.refetch()}
-              >
-                Try again
-              </button>
-            </div>
-          ) : compendiums.length === 0 ? (
-            <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--card)]/40 p-6">
+        {surface === "library" ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)]/70 p-4">
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold">No Compendiums yet</h3>
-                <p className="max-w-xl text-xs text-[var(--muted-foreground)]">
-                  Create a Compendium to group specific lorebooks together with just the Character Cards, Personas, and
-                  token budget that belong in that setting — or jump into the Ad-hoc Playground to inspect your full
-                  library right away.
+                <h2 className="text-base font-semibold">Compendiums</h2>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Bundle lorebooks, Character Cards, Personas, and token budgets per world or campaign. Your underlying
+                  lorebooks and cards stay untouched.
                 </p>
+                {chatId ? (
+                  <p className="text-xs text-[var(--foreground)]">
+                    Current chat: <span className="font-medium">{props.chatName || chatId}</span>
+                    {chatBindingQuery.data?.compendiumId
+                      ? ` · Bound to "${compendiums.find((c) => c.id === chatBindingQuery.data?.compendiumId)?.name ?? chatBindingQuery.data.compendiumId}"`
+                      : " · No Compendium bound yet"}
+                  </p>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  onClick={() => openCompendiumWorkbench(null)}
+                >
+                  <Network aria-hidden="true" size="0.875rem" />
+                  Ad-hoc Playground
+                </button>
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  onClick={() => {
+                    setSettingsTab((current) => (current === "simulate" ? "recall" : current));
+                    setSurface("settings");
+                  }}
+                >
+                  <SlidersHorizontal aria-hidden="true" size="0.875rem" />
+                  Settings
+                </button>
                 <button
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small font-medium"
                   onClick={() => setCompendiumModal({ open: true, editing: null })}
                 >
                   <Plus aria-hidden="true" size="0.875rem" />
-                  Create first Compendium
-                </button>
-                <button
-                  type="button"
-                  className="mari-chrome-control mari-chrome-control--small"
-                  onClick={() => openCompendiumWorkbench(null)}
-                >
-                  <FolderOpen aria-hidden="true" size="0.875rem" />
-                  Open Ad-hoc Playground
+                  New Compendium
                 </button>
               </div>
             </div>
-          ) : (
-            <div data-lm-compendium-grid>
-              {compendiums.map((comp) => {
-                const isBoundToChat = Boolean(chatId && chatBindingQuery.data?.compendiumId === comp.id);
-                const bookNames = comp.lorebookIds.map((id) => lorebooksById.get(id)?.name ?? id).slice(0, 3);
-                const extraBooks = Math.max(0, comp.lorebookIds.length - bookNames.length);
-                return (
-                  <div
-                    key={comp.id}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)]/75 p-4"
+
+            {compendiumsQuery.isLoading ? (
+              <div className="rounded-xl border border-[var(--border)] p-6 text-sm text-[var(--muted-foreground)]">
+                Loading Compendiums…
+              </div>
+            ) : compendiumsQuery.isError ? (
+              <div className="flex flex-col items-start gap-3 rounded-xl border border-[var(--border)] p-6">
+                <p className="text-sm text-[var(--muted-foreground)]">
+                  Couldn't load your Compendiums.{" "}
+                  {compendiumsQuery.error instanceof Error ? compendiumsQuery.error.message : ""}
+                </p>
+                <button
+                  type="button"
+                  className="mari-chrome-control mari-chrome-control--small"
+                  onClick={() => void compendiumsQuery.refetch()}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : compendiums.length === 0 ? (
+              <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--card)]/40 p-6">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold">No Compendiums yet</h3>
+                  <p className="max-w-xl text-xs text-[var(--muted-foreground)]">
+                    Create a Compendium to group specific lorebooks together with just the Character Cards, Personas,
+                    and token budget that belong in that setting — or jump into the Ad-hoc Playground to inspect your
+                    full library right away.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small font-medium"
+                    onClick={() => setCompendiumModal({ open: true, editing: null })}
                   >
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="truncate text-sm font-semibold">{comp.name}</h3>
-                          {comp.description ? (
-                            <p className="mt-0.5 line-clamp-2 text-xs text-[var(--muted-foreground)]">
-                              {comp.description}
-                            </p>
+                    <Plus aria-hidden="true" size="0.875rem" />
+                    Create first Compendium
+                  </button>
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small"
+                    onClick={() => openCompendiumWorkbench(null)}
+                  >
+                    <FolderOpen aria-hidden="true" size="0.875rem" />
+                    Open Ad-hoc Playground
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div data-lm-compendium-grid>
+                {compendiums.map((comp) => {
+                  const isBoundToChat = Boolean(chatId && chatBindingQuery.data?.compendiumId === comp.id);
+                  const bookNames = comp.lorebookIds.map((id) => lorebooksById.get(id)?.name ?? id).slice(0, 3);
+                  const extraBooks = Math.max(0, comp.lorebookIds.length - bookNames.length);
+                  return (
+                    <div
+                      key={comp.id}
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)]/75 p-4"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-semibold">{comp.name}</h3>
+                            {comp.description ? (
+                              <p className="mt-0.5 line-clamp-2 text-xs text-[var(--muted-foreground)]">
+                                {comp.description}
+                              </p>
+                            ) : null}
+                          </div>
+                          {isBoundToChat ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--primary)]/50 bg-[var(--primary)]/10 px-1.5 py-0.5 text-[0.6875rem] font-medium">
+                              <Check size="0.7rem" />
+                              Chat active
+                            </span>
                           ) : null}
                         </div>
-                        {isBoundToChat ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--primary)]/50 bg-[var(--primary)]/10 px-1.5 py-0.5 text-[0.6875rem] font-medium">
-                            <Check size="0.7rem" />
-                            Chat active
-                          </span>
+
+                        <div className="text-[0.6875rem] text-[var(--muted-foreground)]">
+                          {comp.lorebookIds.length} lorebook{comp.lorebookIds.length === 1 ? "" : "s"} ·{" "}
+                          {comp.characterIds.length} card{comp.characterIds.length === 1 ? "" : "s"} ·{" "}
+                          {comp.personaIds.length} persona{comp.personaIds.length === 1 ? "" : "s"} ·{" "}
+                          {comp.retrievalSettings.tokenBudget} tok budget
+                        </div>
+
+                        {bookNames.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {bookNames.map((bookName, idx) => (
+                              <span
+                                key={`${comp.id}-b-${idx}`}
+                                className="rounded border border-[var(--border)] bg-[var(--background)]/40 px-1.5 py-0.5 text-[0.6875rem] text-[var(--muted-foreground)]"
+                              >
+                                {bookName}
+                              </span>
+                            ))}
+                            {extraBooks > 0 ? (
+                              <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--muted-foreground)]">
+                                +{extraBooks} more
+                              </span>
+                            ) : null}
+                          </div>
                         ) : null}
                       </div>
 
-                      <div className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                        {comp.lorebookIds.length} lorebook{comp.lorebookIds.length === 1 ? "" : "s"} ·{" "}
-                        {comp.characterIds.length} card{comp.characterIds.length === 1 ? "" : "s"} ·{" "}
-                        {comp.personaIds.length} persona{comp.personaIds.length === 1 ? "" : "s"} ·{" "}
-                        {comp.retrievalSettings.tokenBudget} tok budget
-                      </div>
-
-                      {bookNames.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {bookNames.map((bookName, idx) => (
-                            <span
-                              key={`${comp.id}-b-${idx}`}
-                              className="rounded border border-[var(--border)] bg-[var(--background)]/40 px-1.5 py-0.5 text-[0.6875rem] text-[var(--muted-foreground)]"
-                            >
-                              {bookName}
-                            </span>
-                          ))}
-                          {extraBooks > 0 ? (
-                            <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--muted-foreground)]">
-                              +{extraBooks} more
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)] pt-2.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          className="mari-chrome-control mari-chrome-control--small font-medium"
-                          onClick={() => openCompendiumWorkbench(comp)}
-                        >
-                          <FolderOpen aria-hidden="true" size="0.75rem" />
-                          Open
-                        </button>
-                        {chatId ? (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)] pt-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={bindingBusy}
-                            aria-pressed={isBoundToChat}
-                            className="mari-chrome-control mari-chrome-control--small"
-                            onClick={() => void handleBindCompendium(comp)}
+                            className="mari-chrome-control mari-chrome-control--small font-medium"
+                            onClick={() => openCompendiumWorkbench(comp)}
                           >
-                            {isBoundToChat ? (
-                              <Check aria-hidden="true" size="0.75rem" />
-                            ) : (
-                              <BookMarked aria-hidden="true" size="0.75rem" />
-                            )}
-                            {isBoundToChat ? "Bound" : "Use in chat"}
+                            <FolderOpen aria-hidden="true" size="0.75rem" />
+                            Open
                           </button>
-                        ) : null}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label={`Edit ${comp.name}`}
-                          className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-                          onClick={() => setCompendiumModal({ open: true, editing: comp })}
-                        >
-                          <Pencil aria-hidden="true" size="0.75rem" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingCompendium}
-                          aria-label={`Delete ${comp.name}`}
-                          className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon text-[var(--destructive)]"
-                          onClick={() => void handleDeleteFromLibraryCard(comp)}
-                        >
-                          <Trash2 aria-hidden="true" size="0.75rem" />
-                        </button>
+                          {chatId ? (
+                            <button
+                              type="button"
+                              disabled={bindingBusy}
+                              aria-pressed={isBoundToChat}
+                              className="mari-chrome-control mari-chrome-control--small"
+                              onClick={() => void handleBindCompendium(comp)}
+                            >
+                              {isBoundToChat ? (
+                                <Check aria-hidden="true" size="0.75rem" />
+                              ) : (
+                                <BookMarked aria-hidden="true" size="0.75rem" />
+                              )}
+                              {isBoundToChat ? "Bound" : "Use in chat"}
+                            </button>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Edit ${comp.name}`}
+                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+                            onClick={() => setCompendiumModal({ open: true, editing: comp })}
+                          >
+                            <Pencil aria-hidden="true" size="0.75rem" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingCompendium}
+                            aria-label={`Delete ${comp.name}`}
+                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon text-[var(--destructive)]"
+                            onClick={() => void handleDeleteFromLibraryCard(comp)}
+                          >
+                            <Trash2 aria-hidden="true" size="0.75rem" />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      ) : surface === "settings" ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              className="mari-chrome-control mari-chrome-control--small"
-              onClick={() => setSurface("library")}
-            >
-              <ArrowLeft aria-hidden="true" size="0.75rem" />
-              Compendiums
-            </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
-          <SettingsPanel
-            nodes={payload?.nodes}
-            compendiums={compendiums}
-            tab={settingsTab === "simulate" ? "recall" : settingsTab}
-            onTabChange={setSettingsTab}
-          />
-        </div>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-              {view !== "graph" ? (
+        ) : surface === "settings" ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                className="mari-chrome-control mari-chrome-control--small"
+                onClick={() => setSurface("library")}
+              >
+                <ArrowLeft aria-hidden="true" size="0.75rem" />
+                Compendiums
+              </button>
+            </div>
+            <SettingsPanel
+              nodes={payload?.nodes}
+              compendiums={compendiums}
+              tab={settingsTab === "simulate" ? "recall" : settingsTab}
+              onTabChange={setSettingsTab}
+            />
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                {view !== "graph" ? (
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small"
+                    onClick={() => setView("graph")}
+                    title="Back to graph"
+                  >
+                    <ArrowLeft aria-hidden="true" size="0.75rem" />
+                    Graph
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small"
+                    onClick={() => setSurface("library")}
+                    title="All Compendiums"
+                  >
+                    <FolderOpen aria-hidden="true" size="0.75rem" />
+                    Compendiums
+                  </button>
+                )}
+                {HostSelect ? (
+                  <div className="min-w-0 flex-1 sm:min-w-[9.5rem] sm:flex-none">
+                    <HostSelect
+                      value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
+                      options={compendiumOptions}
+                      onChange={handleSelectCompendium}
+                      label="Compendium scope"
+                      placeholder="Ad-hoc Playground"
+                      className="mari-chrome-field h-9 w-full rounded-lg px-2.5 text-xs"
+                    />
+                  </div>
+                ) : (
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <BookMarked aria-hidden="true" size="0.875rem" className="text-[var(--muted-foreground)]" />
+                    <select
+                      aria-label="Compendium scope"
+                      value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
+                      onChange={(event) => handleSelectCompendium(event.target.value)}
+                      className="mari-chrome-field h-9 rounded-lg px-2 text-xs"
+                    >
+                      {compendiumOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {activeCompendium ? (
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+                    aria-label="Edit Compendium"
+                    title="Edit Compendium"
+                    onClick={() => setCompendiumModal({ open: true, editing: activeCompendium })}
+                  >
+                    <Pencil aria-hidden="true" size="0.75rem" />
+                  </button>
+                ) : null}
+                {chatId && activeCompendium ? (
+                  <button
+                    type="button"
+                    disabled={bindingBusy}
+                    aria-pressed={boundHere}
+                    onClick={() => void handleBindCompendium(activeCompendium)}
+                    title={
+                      boundHere
+                        ? `Bound to ${props.chatName || "this chat"} — click to unbind`
+                        : `Bind to ${props.chatName || "this chat"}`
+                    }
+                    className="mari-chrome-control mari-chrome-control--small"
+                  >
+                    {boundHere ? (
+                      <Check aria-hidden="true" size="0.75rem" />
+                    ) : (
+                      <BookMarked aria-hidden="true" size="0.75rem" />
+                    )}
+                    {boundHere ? "Bound" : "Bind"}
+                  </button>
+                ) : null}
+                {view === "graph" ? (
+                  <div className="relative w-full sm:min-w-[10rem] sm:flex-1 sm:max-w-xs">
+                    <Search
+                      aria-hidden="true"
+                      size="0.875rem"
+                      className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
+                    />
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Search entries, keys, cards, tags…"
+                      className="mari-chrome-field h-9 w-full rounded-lg pl-8 pr-3 text-sm md:text-xs"
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex w-full shrink-0 items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border)] p-0.5 sm:w-auto">
                 <button
                   type="button"
-                  className="mari-chrome-control mari-chrome-control--small"
+                  className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
+                  aria-pressed={view === "graph"}
                   onClick={() => setView("graph")}
-                  title="Back to graph"
                 >
-                  <ArrowLeft aria-hidden="true" size="0.75rem" />
+                  <Network aria-hidden="true" size="0.875rem" />
                   Graph
                 </button>
-              ) : (
                 <button
                   type="button"
-                  className="mari-chrome-control mari-chrome-control--small"
-                  onClick={() => setSurface("library")}
-                  title="All Compendiums"
+                  className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
+                  aria-pressed={view === "activity"}
+                  onClick={() => setView("activity")}
                 >
-                  <FolderOpen aria-hidden="true" size="0.75rem" />
-                  Compendiums
+                  <ActivityIcon aria-hidden="true" size="0.875rem" />
+                  Activity
                 </button>
-              )}
-              {HostSelect ? (
-                <div className="min-w-[9.5rem]">
-                  <HostSelect
-                    value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
-                    options={compendiumOptions}
-                    onChange={handleSelectCompendium}
-                    label="Compendium scope"
-                    placeholder="Ad-hoc Playground"
-                    className="mari-chrome-field h-9 rounded-lg px-2.5 text-xs"
-                  />
-                </div>
-              ) : (
-                <label className="flex items-center gap-1.5 text-xs">
-                  <BookMarked aria-hidden="true" size="0.875rem" className="text-[var(--muted-foreground)]" />
-                  <select
-                    aria-label="Compendium scope"
-                    value={activeCompendium?.id ?? ADHOC_SCOPE_VALUE}
-                    onChange={(event) => handleSelectCompendium(event.target.value)}
-                    className="mari-chrome-field h-9 rounded-lg px-2 text-xs"
-                  >
-                    {compendiumOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {activeCompendium ? (
                 <button
                   type="button"
-                  className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-                  aria-label="Edit Compendium"
-                  title="Edit Compendium"
-                  onClick={() => setCompendiumModal({ open: true, editing: activeCompendium })}
+                  className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
+                  aria-pressed={view === "review"}
+                  onClick={() => setView("review")}
                 >
-                  <Pencil aria-hidden="true" size="0.75rem" />
+                  <Inbox aria-hidden="true" size="0.875rem" />
+                  Review
+                  {pendingCount > 0 ? (
+                    <span className="rounded-full bg-[var(--primary)] px-1.5 text-[0.625rem] tabular-nums text-[var(--primary-foreground)]">
+                      {pendingCount}
+                    </span>
+                  ) : null}
                 </button>
-              ) : null}
-              {chatId && activeCompendium ? (
                 <button
                   type="button"
-                  disabled={bindingBusy}
-                  aria-pressed={boundHere}
-                  onClick={() => void handleBindCompendium(activeCompendium)}
-                  title={
-                    boundHere
-                      ? `Bound to ${props.chatName || "this chat"} — click to unbind`
-                      : `Bind to ${props.chatName || "this chat"}`
-                  }
-                  className="mari-chrome-control mari-chrome-control--small"
+                  className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
+                  aria-pressed={view === "settings"}
+                  onClick={() => setView("settings")}
                 >
-                  {boundHere ? (
-                    <Check aria-hidden="true" size="0.75rem" />
-                  ) : (
-                    <BookMarked aria-hidden="true" size="0.75rem" />
-                  )}
-                  {boundHere ? "Bound" : "Bind"}
+                  <SlidersHorizontal aria-hidden="true" size="0.875rem" />
+                  Settings
                 </button>
-              ) : null}
-              {view === "graph" ? (
-                <div className="relative min-w-[10rem] flex-1 max-w-xs">
-                  <Search
-                    aria-hidden="true"
-                    size="0.875rem"
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  />
-                  <input
-                    type="search"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search entries, keys, cards, tags…"
-                    className="mari-chrome-field h-9 w-full rounded-lg pl-8 pr-3 text-sm md:text-xs"
-                  />
-                </div>
-              ) : null}
+              </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                aria-pressed={view === "graph"}
-                onClick={() => setView("graph")}
-              >
-                <Network aria-hidden="true" size="0.875rem" />
-                Graph
-              </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                aria-pressed={view === "activity"}
-                onClick={() => setView("activity")}
-              >
-                <ActivityIcon aria-hidden="true" size="0.875rem" />
-                Activity
-              </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                aria-pressed={view === "review"}
-                onClick={() => setView("review")}
-              >
-                <Inbox aria-hidden="true" size="0.875rem" />
-                Review
-                {pendingCount > 0 ? (
-                  <span className="rounded-full bg-[var(--primary)] px-1.5 text-[0.625rem] tabular-nums text-[var(--primary-foreground)]">
-                    {pendingCount}
+            {(view === "graph" || (view === "settings" && settingsTab === "simulate")) &&
+            payload &&
+            (activeCompendium
+              ? visibleLorebooks.length > 0 || activeCompendium.lorebookIds.length === 0
+              : payload.lorebooks.length > 0) ? (
+              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+                <span className="shrink-0 whitespace-nowrap text-xs font-medium text-[var(--muted-foreground)]">
+                  {activeCompendium ? "Compendium scope:" : "Managed lorebooks:"}
+                </span>
+                {!activeCompendium && payload.lorebooks.length > 1 ? (
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small"
+                    onClick={() => {
+                      if (allBooksManaged) {
+                        updateManagedBooks([]);
+                      } else {
+                        updateManagedBooks(payload.lorebooks.map((book) => book.id));
+                      }
+                    }}
+                  >
+                    {allBooksManaged
+                      ? `Unload all (${payload.lorebooks.length})`
+                      : `Load all (${payload.lorebooks.length})`}
+                  </button>
+                ) : null}
+                {visibleLorebooks.map((book) => {
+                  const active = managedSet.has(book.id);
+                  const collapsed = collapsedLorebookIds.has(book.id);
+                  const bookOverride = activeCompendium?.retrievalSettings.bookTokenBudgets[book.id];
+                  return (
+                    <div key={book.id} className="inline-flex items-center gap-0.5">
+                      {activeCompendium ? (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)]/60 px-2 py-0.5 text-xs">
+                          <span>{book.name}</span>
+                          <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
+                            {book.entryCount}
+                            {bookOverride ? ` · ${bookOverride} tok` : ""}
+                          </span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="mari-chrome-control mari-chrome-control--small"
+                          aria-pressed={active}
+                          title={
+                            active ? `Click to unload ${book.name}` : `Click to opt ${book.name} into Lorebook Manager`
+                          }
+                          onClick={() => toggleManagedBook(book.id)}
+                        >
+                          <span>{book.name}</span>
+                          <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{book.entryCount}</span>
+                        </button>
+                      )}
+                      {active ? (
+                        <button
+                          type="button"
+                          className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+                          aria-pressed={collapsed}
+                          aria-label={collapsed ? `Expand ${book.name} entries` : `Collapse ${book.name} into hub node`}
+                          title={collapsed ? `Expand ${book.name} entries` : `Collapse ${book.name} into hub node`}
+                          onClick={() => toggleCollapseLorebook(book.id)}
+                        >
+                          {collapsed ? <Maximize2 size="0.75rem" /> : <Minimize2 size="0.75rem" />}
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {activeCompendium ? (
+                  <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
+                    · {activeCompendium.characterIds.length} cards · {activeCompendium.personaIds.length} personas ·{" "}
+                    {activeCompendium.retrievalSettings.tokenBudget} tok budget
+                  </span>
+                ) : managedLorebookIds !== null && managedSet.size === 0 ? (
+                  <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
+                    · 0 loaded ({totalLibraryEntries} entries available — click a book or create a Compendium)
                   </span>
                 ) : null}
-              </button>
-              <button
-                type="button"
-                className="mari-chrome-control mari-chrome-control--small"
-                aria-pressed={view === "settings"}
-                onClick={() => setView("settings")}
-              >
-                <SlidersHorizontal aria-hidden="true" size="0.875rem" />
-                Settings
-              </button>
-            </div>
-          </div>
+              </div>
+            ) : null}
 
-          {(view === "graph" || (view === "settings" && settingsTab === "simulate")) &&
-          payload &&
-          (activeCompendium
-            ? visibleLorebooks.length > 0 || activeCompendium.lorebookIds.length === 0
-            : payload.lorebooks.length > 0) ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-[var(--muted-foreground)]">
-                {activeCompendium ? "Compendium scope:" : "Managed lorebooks:"}
-              </span>
-              {!activeCompendium && payload.lorebooks.length > 1 ? (
+            {graphQuery.isLoading ? (
+              <div className="rounded-lg border border-[var(--border)] p-6 text-sm text-[var(--muted-foreground)]">
+                Loading lorebook graph…
+              </div>
+            ) : graphQuery.error ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--destructive)]/40 p-4 text-sm"
+              >
+                <span>
+                  {graphQuery.error instanceof Error ? graphQuery.error.message : "Could not load lorebook graph"}
+                </span>
                 <button
                   type="button"
+                  disabled={graphQuery.isFetching}
                   className="mari-chrome-control mari-chrome-control--small"
-                  onClick={() => {
-                    if (allBooksManaged) {
-                      updateManagedBooks([]);
-                    } else {
-                      updateManagedBooks(payload.lorebooks.map((book) => book.id));
-                    }
-                  }}
+                  onClick={handleRefresh}
                 >
-                  {allBooksManaged
-                    ? `Unload all (${payload.lorebooks.length})`
-                    : `Load all (${payload.lorebooks.length})`}
+                  Try again
                 </button>
-              ) : null}
-              {visibleLorebooks.map((book) => {
-                const active = managedSet.has(book.id);
-                const collapsed = collapsedLorebookIds.has(book.id);
-                const bookOverride = activeCompendium?.retrievalSettings.bookTokenBudgets[book.id];
-                return (
-                  <div key={book.id} className="inline-flex items-center gap-0.5">
-                    {activeCompendium ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)]/60 px-2 py-0.5 text-xs">
-                        <span>{book.name}</span>
-                        <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                          {book.entryCount}
-                          {bookOverride ? ` · ${bookOverride} tok` : ""}
-                        </span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="mari-chrome-control mari-chrome-control--small"
-                        aria-pressed={active}
-                        title={
-                          active ? `Click to unload ${book.name}` : `Click to opt ${book.name} into Lorebook Manager`
-                        }
-                        onClick={() => toggleManagedBook(book.id)}
-                      >
-                        <span>{book.name}</span>
-                        <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{book.entryCount}</span>
-                      </button>
-                    )}
-                    {active ? (
-                      <button
-                        type="button"
-                        className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-                        aria-pressed={collapsed}
-                        aria-label={collapsed ? `Expand ${book.name} entries` : `Collapse ${book.name} into hub node`}
-                        title={collapsed ? `Expand ${book.name} entries` : `Collapse ${book.name} into hub node`}
-                        onClick={() => toggleCollapseLorebook(book.id)}
-                      >
-                        {collapsed ? <Maximize2 size="0.75rem" /> : <Minimize2 size="0.75rem" />}
-                      </button>
-                    ) : null}
-                  </div>
-                );
-              })}
-              {activeCompendium ? (
-                <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                  · {activeCompendium.characterIds.length} cards · {activeCompendium.personaIds.length} personas ·{" "}
-                  {activeCompendium.retrievalSettings.tokenBudget} tok budget
-                </span>
-              ) : managedLorebookIds !== null && managedSet.size === 0 ? (
-                <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                  · 0 loaded ({totalLibraryEntries} entries available — click a book or create a Compendium)
-                </span>
-              ) : null}
-            </div>
-          ) : null}
+              </div>
+            ) : payload ? (
+              view === "graph" ? (
+                <LorebookGraph
+                  onEntryTransferred={handleEntryTransferred}
+                  compendium={activeCompendium}
+                  onLorebooksChanged={notifyLorebooksChanged}
+                  payload={payload}
+                  selectedLorebookIds={managedSet}
+                  collapsedLorebookIds={collapsedLorebookIds}
+                  onToggleCollapseLorebook={toggleCollapseLorebook}
+                  onOpenLorebook={props.onOpenLorebook}
+                  onOpenCharacter={props.onOpenCharacter}
+                  onOpenPersona={props.onOpenPersona}
+                  search={search}
+                  selectedNodeRef={selectedNodeRef}
+                  onSelectNodeRef={setSelectedNodeRef}
+                  simHighlight={simHighlight}
+                  onClearSimHighlight={() => setSimHighlight(null)}
+                  onRefresh={handleRefresh}
+                  refreshing={graphQuery.isFetching}
+                  onCreateEntry={payload.lorebooks.length > 0 ? () => setCreateEntryOpen(true) : undefined}
+                  onBackToSimulate={() => {
+                    setSettingsTab("simulate");
+                    setView("settings");
+                  }}
+                  savingRefs={savingRefs}
+                  onSaveRelationships={saveRelationships}
+                  onBatchSaveRelationships={batchSaveRelationships}
+                  onUpdateEntry={updateEntry}
+                />
+              ) : view === "activity" ? (
+                <ActivityPanel
+                  currentChatId={chatId}
+                  liveRetrieval={liveStatusQuery.data?.liveRetrieval}
+                  onInspectNode={(ref) => {
+                    setSelectedNodeRef(ref);
+                    setView("graph");
+                  }}
+                />
+              ) : view === "settings" ? (
+                <SettingsPanel
+                  nodes={payload?.nodes}
+                  compendiums={compendiums}
+                  tab={settingsTab}
+                  onTabChange={setSettingsTab}
+                  simulatePanel={
+                    <SimulatePanel
+                      embedded
+                      onEntryTransferred={handleEntryTransferred}
+                      compendiumLorebookIds={activeCompendium?.lorebookIds}
+                      payload={payload}
+                      managedLorebookIds={managedSet}
+                      config={simConfig}
+                      onChangeConfig={setSimConfig}
+                      savingRefs={savingRefs}
+                      onOpenLorebook={props.onOpenLorebook}
+                      onUpdateEntry={updateEntry}
+                      onHighlightOnGraph={(highlight) => {
+                        setSimHighlight(highlight);
+                        setView("graph");
+                      }}
+                      semanticEnabled={activeCompendium?.retrievalSettings.semanticEnabled ?? false}
+                      onInspectNode={(ref) => {
+                        setSelectedNodeRef(ref);
+                        setView("graph");
+                      }}
+                    />
+                  }
+                />
+              ) : (
+                <ReviewPanel
+                  draftCache={reviewDraftCache.current}
+                  payload={payload}
+                  compendium={activeCompendium}
+                  onInspectNode={(ref) => {
+                    setSelectedNodeRef(ref);
+                    setView("graph");
+                  }}
+                />
+              )
+            ) : null}
+          </>
+        )}
 
-          {graphQuery.isLoading ? (
-            <div className="rounded-lg border border-[var(--border)] p-6 text-sm text-[var(--muted-foreground)]">
-              Loading lorebook graph…
-            </div>
-          ) : graphQuery.error ? (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--destructive)]/40 p-4 text-sm"
-            >
-              <span>
-                {graphQuery.error instanceof Error ? graphQuery.error.message : "Could not load lorebook graph"}
-              </span>
-              <button
-                type="button"
-                disabled={graphQuery.isFetching}
-                className="mari-chrome-control mari-chrome-control--small"
-                onClick={handleRefresh}
-              >
-                Try again
-              </button>
-            </div>
-          ) : payload ? (
-            view === "graph" ? (
-              <LorebookGraph
-                onEntryTransferred={handleEntryTransferred}
-                compendium={activeCompendium}
-                onLorebooksChanged={notifyLorebooksChanged}
-                payload={payload}
-                selectedLorebookIds={managedSet}
-                collapsedLorebookIds={collapsedLorebookIds}
-                onToggleCollapseLorebook={toggleCollapseLorebook}
-                onOpenLorebook={props.onOpenLorebook}
-                onOpenCharacter={props.onOpenCharacter}
-                onOpenPersona={props.onOpenPersona}
-                search={search}
-                selectedNodeRef={selectedNodeRef}
-                onSelectNodeRef={setSelectedNodeRef}
-                simHighlight={simHighlight}
-                onClearSimHighlight={() => setSimHighlight(null)}
-                onRefresh={handleRefresh}
-                refreshing={graphQuery.isFetching}
-                onCreateEntry={payload.lorebooks.length > 0 ? () => setCreateEntryOpen(true) : undefined}
-                onBackToSimulate={() => {
-                  setSettingsTab("simulate");
-                  setView("settings");
-                }}
-                savingRefs={savingRefs}
-                onSaveRelationships={saveRelationships}
-                onBatchSaveRelationships={batchSaveRelationships}
-                onUpdateEntry={updateEntry}
-              />
-            ) : view === "activity" ? (
-              <ActivityPanel
-                currentChatId={chatId}
-                liveRetrieval={liveStatusQuery.data?.liveRetrieval}
-                onInspectNode={(ref) => {
-                  setSelectedNodeRef(ref);
-                  setView("graph");
-                }}
-              />
-            ) : view === "settings" ? (
-              <SettingsPanel
-                nodes={payload?.nodes}
-                compendiums={compendiums}
-                tab={settingsTab}
-                onTabChange={setSettingsTab}
-                simulatePanel={
-                  <SimulatePanel
-                    embedded
-                    onEntryTransferred={handleEntryTransferred}
-                    compendiumLorebookIds={activeCompendium?.lorebookIds}
-                    payload={payload}
-                    managedLorebookIds={managedSet}
-                    config={simConfig}
-                    onChangeConfig={setSimConfig}
-                    savingRefs={savingRefs}
-                    onOpenLorebook={props.onOpenLorebook}
-                    onUpdateEntry={updateEntry}
-                    onHighlightOnGraph={(highlight) => {
-                      setSimHighlight(highlight);
-                      setView("graph");
-                    }}
-                    semanticEnabled={activeCompendium?.retrievalSettings.semanticEnabled ?? false}
-                    onInspectNode={(ref) => {
-                      setSelectedNodeRef(ref);
-                      setView("graph");
-                    }}
-                  />
-                }
-              />
-            ) : (
-              <ReviewPanel
-                draftCache={reviewDraftCache.current}
-                payload={payload}
-                compendium={activeCompendium}
-                onInspectNode={(ref) => {
-                  setSelectedNodeRef(ref);
-                  setView("graph");
-                }}
-              />
-            )
-          ) : null}
-        </>
-      )}
+        <CompendiumModal
+          open={compendiumModal.open}
+          compendium={compendiumModal.editing}
+          lorebooks={payload?.lorebooks ?? []}
+          loadedEntries={modalLoadedEntries}
+          characters={modalCharacters}
+          personas={modalPersonas}
+          saving={savingCompendium}
+          onClose={() => setCompendiumModal({ open: false, editing: null })}
+          onSave={handleSaveCompendium}
+          onDelete={handleDeleteCompendium}
+        />
 
-      <CompendiumModal
-        open={compendiumModal.open}
-        compendium={compendiumModal.editing}
-        lorebooks={payload?.lorebooks ?? []}
-        loadedEntries={modalLoadedEntries}
-        characters={modalCharacters}
-        personas={modalPersonas}
-        saving={savingCompendium}
-        onClose={() => setCompendiumModal({ open: false, editing: null })}
-        onSave={handleSaveCompendium}
-        onDelete={handleDeleteCompendium}
-      />
-
-      <CreateEntryModal
-        open={createEntryOpen}
-        lorebooks={visibleLorebooks.length > 0 ? visibleLorebooks : (payload?.lorebooks ?? [])}
-        defaultLorebookId={visibleLorebooks[0]?.id ?? payload?.lorebooks[0]?.id ?? null}
-        onClose={() => setCreateEntryOpen(false)}
-        onCreated={(entryId) => {
-          setSelectedNodeRef(`lore:${entryId}`);
-          setView("graph");
-          void notifyLorebooksChanged();
-          void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-          void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
-          toast.success("Entry created");
-        }}
-      />
+        <CreateEntryModal
+          open={createEntryOpen}
+          lorebooks={visibleLorebooks.length > 0 ? visibleLorebooks : (payload?.lorebooks ?? [])}
+          defaultLorebookId={visibleLorebooks[0]?.id ?? payload?.lorebooks[0]?.id ?? null}
+          placementGroups={settingsQuery.data?.placement?.groups}
+          sheetOverrides={settingsQuery.data?.sheets}
+          onClose={() => setCreateEntryOpen(false)}
+          onCreated={(entryId) => {
+            setSelectedNodeRef(`lore:${entryId}`);
+            setView("graph");
+            void notifyLorebooksChanged();
+            void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+            void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
+            toast.success("Entry created");
+          }}
+        />
+      </div>
     </div>
   );
 }

@@ -2,7 +2,10 @@ import { ENTITY_FAMILIES, type EntityFamily } from "./schema.js";
 
 export const LM_CARD_STATE_FIELDS = ["Role", "Affiliation", "Relationships", "Currently"] as const;
 
-export type LmSheetOverrides = Partial<Record<EntityFamily, string[]>> & { cardState?: string[] };
+export type LmSheetOverrides = Partial<Record<EntityFamily, string[]>> & {
+  cardState?: string[];
+  [key: string]: string[] | undefined;
+};
 export interface LmFieldEdit {
   field: string;
   from: string | null;
@@ -36,8 +39,11 @@ export function sheetFamily(family: unknown): EntityFamily {
   return ENTITY_FAMILIES.includes(family as EntityFamily) ? (family as EntityFamily) : "lore";
 }
 
-export function sheetFields(family: unknown, overrides?: LmSheetOverrides): readonly string[] {
-  const key = sheetFamily(family);
+export function sheetFields(familyOrId: unknown, overrides?: LmSheetOverrides): readonly string[] {
+  const rawKey = typeof familyOrId === "string" ? familyOrId.trim().toLowerCase() : "";
+  if (rawKey === "lore") return [];
+  if (rawKey && overrides?.[rawKey] !== undefined) return overrides[rawKey]!;
+  const key = sheetFamily(familyOrId);
   return key === "lore" ? [] : (overrides?.[key] ?? LM_SHEET_TEMPLATES[key]);
 }
 
@@ -59,22 +65,34 @@ export function sheetFieldName(raw: unknown): string {
   return !field || field.length > 40 || /[:\r\n"'“”‘’]|\/\/|\*\*/u.test(field) ? "" : field;
 }
 
+const CUSTOM_SHEET_KEY = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
+
 export function normalizeSheetOverrides(raw: unknown): LmSheetOverrides {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const result: LmSheetOverrides = {};
-  for (const family of [...ENTITY_FAMILIES, "cardState"] as const) {
-    if (family === "lore" || !Array.isArray(record[family])) continue;
+  for (const [rawKey, rawList] of Object.entries(record)) {
+    if (!Array.isArray(rawList)) continue;
+    const isCardState = rawKey === "cardState";
+    const normalizedKey = isCardState ? "cardState" : rawKey.trim().toLowerCase();
+    if (!isCardState && (normalizedKey === "lore" || !CUSTOM_SHEET_KEY.test(normalizedKey))) continue;
     const seen = new Set<string>();
     const fields: string[] = [];
-    for (const raw of record[family] as unknown[]) {
-      const field = sheetFieldName(typeof raw === "string" ? raw.trim().slice(0, 40) : raw);
+    for (const item of rawList as unknown[]) {
+      const field = sheetFieldName(typeof item === "string" ? item.trim().slice(0, 40) : item);
       if (!field || seen.has(field.toLowerCase())) continue;
       seen.add(field.toLowerCase());
       fields.push(field);
       if (fields.length === 20) break;
     }
-    const defaults = family === "cardState" ? LM_CARD_STATE_FIELDS : LM_SHEET_TEMPLATES[family];
-    if (JSON.stringify(fields) !== JSON.stringify(defaults)) result[family] = fields;
+    const builtinFamily = ENTITY_FAMILIES.includes(normalizedKey as EntityFamily)
+      ? (normalizedKey as EntityFamily)
+      : null;
+    if (isCardState || builtinFamily) {
+      const defaults = isCardState ? LM_CARD_STATE_FIELDS : LM_SHEET_TEMPLATES[builtinFamily!];
+      if (JSON.stringify(fields) !== JSON.stringify(defaults)) result[normalizedKey] = fields;
+    } else if (fields.length > 0) {
+      result[normalizedKey] = fields;
+    }
   }
   return result;
 }

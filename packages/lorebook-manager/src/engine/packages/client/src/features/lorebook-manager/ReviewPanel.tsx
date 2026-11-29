@@ -32,6 +32,7 @@ import {
 } from "./api";
 import { confirmWithHostOrBrowser } from "./host-components";
 import { LinkTargetPicker, type LinkTargetOption } from "./pickers";
+import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 
 export interface ReviewPanelProps {
@@ -659,7 +660,8 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
 export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: providedDraftCache }: ReviewPanelProps) {
   const localDraftCache = useRef<ReviewDraftCache>(new Map());
   const draftCache = providedDraftCache ?? localDraftCache.current;
-  const fillRef = useFillHeight<HTMLDivElement>();
+  const compact = useCompactViewport();
+  const fillRef = useFillHeight<HTMLDivElement>({ enabled: !compact });
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<LmProposalStatus>("pending");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -825,7 +827,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
   };
 
   return (
-    <div className="space-y-3 pr-1" ref={fillRef} style={{ overflowY: "auto" }}>
+    <div className="space-y-3 pr-1" ref={fillRef} style={compact ? undefined : { overflowY: "auto" }}>
       {compendium ? <TidyEntries compendium={compendium} /> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">

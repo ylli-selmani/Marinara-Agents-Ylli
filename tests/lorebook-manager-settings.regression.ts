@@ -6,7 +6,9 @@ import {
   cardStateFields,
   normalizeSheetOverrides,
   LM_SHEET_TEMPLATES,
+  sheetFields,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
+import { ENTITY_FAMILIES } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 /**
  * Settings hub (A1): one global settings document, Compendiums that store only their overrides, a lazy migration of
  * pre-hub Compendiums, and the words-to-skip / strictness knobs for shared-word matching.
@@ -161,8 +163,13 @@ const message = (id: string, role: string, content: string): LorebookManagerMess
 
 function pureHelpers() {
   assert.deepEqual(
-    normalizeSheetOverrides({ character: [" Rank ", "rank", "", 5, "Role"], lore: ["No"], unknown: ["No"] }),
-    { character: ["Rank", "Role"] },
+    normalizeSheetOverrides({
+      character: [" Rank ", "rank", "", 5, "Role"],
+      lore: ["No"],
+      "invalid key!": ["No"],
+      relationships: ["Bond"],
+    }),
+    { character: ["Rank", "Role"], relationships: ["Bond"] },
   );
   assert.deepEqual(normalizeSheetOverrides({ character: [...LM_SHEET_TEMPLATES.character] }), {});
   const bounded = normalizeSheetOverrides({
@@ -562,7 +569,9 @@ async function settingsNavigationCases() {
       },
       resetSettingsApi: async () => ({ ...settingsHelpers.defaultSettings(), revision: saved.revision + 1 }),
     },
+    "./CategoriesFields": { CategoriesFields: "categories-fields" },
     "./PlacementFields": { PlacementFields: "placement-fields" },
+    "./useCompactViewport": { useCompactViewport: () => false },
     "./host-components": { confirmWithHostOrBrowser: async () => true },
     sonner: {
       toast: {
@@ -589,7 +598,7 @@ async function settingsNavigationCases() {
     all(tree)
       .filter((element) => element.props.role === "tab")
       .map((element) => element.props.id);
-  const globalTabs = ["recall", "placement", "archivist", "crawler", "prompts", "sheets", "troubleshooting"].map(
+  const globalTabs = ["recall", "categories", "placement", "archivist", "crawler", "prompts", "troubleshooting"].map(
     (id) => `lm-settings-tab-${id}`,
   );
   assert.deepEqual(tabIds(), globalTabs);
@@ -666,23 +675,71 @@ async function settingsNavigationCases() {
 
   hooks.length = 0;
   let boardValue = placementHelpers.normalizePlacementSettings(undefined);
+  const openedCategories: string[] = [];
+  const lucideStub = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        return typeof prop === "string" ? prop : "icon";
+      },
+    },
+  );
+  const categoryIconsStub = {
+    CATEGORY_COLOR_SWATCHES: ["#3b82f6", "#f43f5e"],
+    DEFAULT_FAMILY_ICON_KEY: { character: "user", lore: "book-open" },
+    DEFAULT_FAMILY_COLOR_HEX: { character: "#3b82f6", lore: "#64748b" },
+    categoryColorHex: () => "#64748b",
+    categoryIconComponent: () => "cat-icon",
+  };
   const board = load("PlacementFields", {
+    "lucide-react": lucideStub,
     "./LmSelect": { LmSelect: "lm-select" },
+    "./category-icons": categoryIconsStub,
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
+    "../../../../shared/src/features/agents/lorebook-manager/schema.js": { ENTITY_FAMILIES },
   });
   const boardEntry = { ...lore("memory", "Memory"), tag: "Memories" };
-  const boardProps = () => ({
+  const boardProps = (customNodes: unknown[] = [boardEntry]) => ({
     value: boardValue,
-    nodes: [boardEntry],
+    nodes: customNodes,
     onChange: (next: typeof boardValue) => {
       boardValue = next;
     },
+    onOpenCategory: (id: string) => openedCategories.push(id),
   });
+  tree = board(boardProps([]));
+  assert.ok(
+    !all(tree).some(
+      (element) =>
+        element.type === "span" &&
+        typeof element.props.title === "string" &&
+        String(element.props.title).includes("entry"),
+    ),
+    "global Settings hides zero entry count chips",
+  );
   tree = board(boardProps());
   assert.equal(find(tree, "aria-label", "Expand Memories").props["aria-expanded"], false, "rows start collapsed");
   assert.ok(!all(tree).some((element) => element.props.label === "Master entry for Memories"));
+  const headerBar =
+    find(tree, "aria-label", "Expand Memories").parentElement ??
+    all(tree).find((element) => Boolean(element.props.draggable));
+  assert.ok(
+    all(tree).some(
+      (element) =>
+        element.props.draggable === true &&
+        element.type === "div" &&
+        String(element.props.className).includes("px-2 py-1.5"),
+    ),
+    "only the header bar is draggable so expanded inputs stay text-selectable",
+  );
+  void headerBar;
   click(find(tree, "aria-label", "Expand Memories"));
   tree = board(boardProps());
+  const expandedRowCard = all(tree).find(
+    (element) =>
+      element.type === "div" && all(element).some((child) => child.props.label === "Master entry for Memories"),
+  );
+  assert.ok(expandedRowCard && !expandedRowCard.props.draggable, "row card itself is not draggable");
   const master = find(tree, "label", "Master entry for Memories");
   assert.ok(
     (master.props.options as Array<{ value: string }>).some((o) => o.value === "memory"),
@@ -699,9 +756,9 @@ async function settingsNavigationCases() {
   click(find(tree, "aria-label", "Move Memories down"));
   assert.equal(boardValue.groups.at(-1)?.id, "memories");
 
-  tree = board(boardProps());
-  click(find(tree, "aria-label", "Memories color #10b981"));
-  assert.equal(boardValue.groups.find((group) => group.id === "memories")?.color, "#10b981");
+  click(buttonWithText(tree, "Edit category (name, icon, color, wrapper, sheet) →"));
+  assert.deepEqual(openedCategories, ["memories"]);
+
   tree = board(boardProps());
   (find(tree, "aria-label", "Search entries for Memories").props.onChange as (event: unknown) => void)({
     target: { value: "missing" },
@@ -722,6 +779,50 @@ async function settingsNavigationCases() {
   tree = board(boardProps());
   click(buttonWithText(tree, "Delete custom group"));
   assert.ok(!boardValue.entryGroups, "deleting a custom group prunes its assignments");
+
+  hooks.length = 0;
+  let catPlacement = placementHelpers.normalizePlacementSettings(undefined);
+  let catSheets: Record<string, string[] | undefined> = {};
+  const categories = load("CategoriesFields", {
+    "lucide-react": lucideStub,
+    "./category-icons": categoryIconsStub,
+    "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
+    "../../../../shared/src/features/agents/lorebook-manager/schema.js": { ENTITY_FAMILIES },
+    "../../../../shared/src/features/agents/lorebook-manager/sheets.js": {
+      cardStateFields,
+      normalizeSheetOverrides,
+      sheetFields,
+    },
+  });
+  const catProps = () => ({
+    placement: catPlacement,
+    sheets: catSheets,
+    nodes: [boardEntry],
+    onChangePlacement: (next: typeof catPlacement) => {
+      catPlacement = next;
+    },
+    onChangeSheets: (next: typeof catSheets) => {
+      catSheets = next;
+    },
+  });
+  tree = categories(catProps());
+  assert.equal(find(tree, "aria-label", "Expand category Character").props["aria-expanded"], false);
+  click(find(tree, "aria-label", "Expand category Character"));
+  tree = categories(catProps());
+  click(find(tree, "aria-label", "Character icon crown"));
+  assert.equal(catPlacement.groups.find((g) => g.id === "character")?.icon, "crown");
+  tree = categories(catProps());
+  click(find(tree, "aria-label", "Character color #f43f5e"));
+  assert.equal(catPlacement.groups.find((g) => g.id === "character")?.color, "#f43f5e");
+  tree = categories(catProps());
+  const frameCheckbox = all(tree).find((e) => e.type === "input" && e.props.type === "checkbox")!;
+  (frameCheckbox.props.onChange as (event: unknown) => void)({ target: { checked: true } });
+  assert.equal(catPlacement.groups.find((g) => g.id === "character")?.showFrame, true);
+  click(buttonWithText(tree, "Add category"));
+  tree = categories(catProps());
+  assert.ok(catPlacement.groups.some((g) => g.id === "custom-1" && g.custom));
+  click(buttonWithText(tree, "Delete category"));
+  assert.ok(!catPlacement.groups.some((g) => g.id === "custom-1"));
 
   hooks.length = 0;
   const graphRequests: unknown[] = [];
@@ -785,7 +886,7 @@ async function settingsNavigationCases() {
   const viewButtons = find(
     tree,
     "className",
-    "flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] p-0.5",
+    "flex w-full shrink-0 items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border)] p-0.5 sm:w-auto",
   ).children as Element[];
   assert.deepEqual(
     viewButtons.map((element) => element.children.find((child) => typeof child === "string")),
@@ -826,6 +927,7 @@ async function settingsNavigationCases() {
   const simulate = load("SimulatePanel", {
     "@tanstack/react-query": { useQuery: () => ({ data: saved }) },
     "./api": { lmQueryKeys: { semanticScores: () => "scores" } },
+    "./useCompactViewport": { useCompactViewport: () => false },
     "./useFillHeight": { useFillHeight: ({ enabled }: { enabled: boolean }) => heightEnabled.push(enabled) },
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/retrieval.js": { simulateLorebookRetrieval },

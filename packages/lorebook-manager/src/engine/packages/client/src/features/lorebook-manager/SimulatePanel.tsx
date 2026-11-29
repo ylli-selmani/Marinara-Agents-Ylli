@@ -13,6 +13,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { fetchSettings, fetchSemanticScores, lmQueryKeys, type LmEntryPatch } from "./api";
 import { LmSelect } from "./LmSelect";
+import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
 
@@ -132,7 +133,8 @@ export function SimulatePanel({
   onInspectNode,
   semanticEnabled = false,
 }: SimulatePanelProps) {
-  const fillRef = useFillHeight<HTMLDivElement>({ enabled: !embedded });
+  const compact = useCompactViewport();
+  const fillRef = useFillHeight<HTMLDivElement>({ enabled: !embedded && !compact });
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
   const [presetOutlets, setPresetOutlets] = useState("");
   const [placementView, setPlacementView] = useState(false);
@@ -465,7 +467,7 @@ export function SimulatePanel({
                 ms
               </span>
             </div>
-            <div className="h-1.5 w-56 overflow-hidden rounded-full bg-[var(--border)]">
+            <div className="h-1.5 w-56 max-w-full overflow-hidden rounded-full bg-[var(--border)]">
               <div
                 className="h-full rounded-full bg-[var(--primary)] transition-all"
                 style={{ width: `${budgetPercent}%` }}

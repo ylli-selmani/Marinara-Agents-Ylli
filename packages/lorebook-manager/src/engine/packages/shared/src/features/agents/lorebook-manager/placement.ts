@@ -60,6 +60,34 @@ export const PLACEMENT_GROUP_COLORS = [
   "#64748b",
 ];
 
+export const CATEGORY_ICON_KEYS = [
+  "user",
+  "users",
+  "map-pin",
+  "shield",
+  "package",
+  "ghost",
+  "dna",
+  "zap",
+  "compass",
+  "book-open",
+  "heart",
+  "crown",
+  "flame",
+  "star",
+  "key",
+  "scroll-text",
+  "sparkles",
+  "clock",
+  "landmark",
+  "swords",
+  "feather",
+  "tag",
+  "folder",
+  "layers",
+] as const;
+const CATEGORY_ICON_SET = new Set<string>(CATEGORY_ICON_KEYS);
+
 export function placementGroupColor(group: LmPlacementGroupConfig, index: number): string {
   return group.color && /^#[0-9a-f]{6}$/iu.test(group.color)
     ? group.color
@@ -93,6 +121,8 @@ export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
       masterEntryId: text(item.masterEntryId) || null,
       ...(!builtin ? { custom: true } : {}),
       ...(/^#[0-9a-f]{6}$/iu.test(text(item.color)) ? { color: text(item.color) } : {}),
+      ...(CATEGORY_ICON_SET.has(text(item.icon)) ? { icon: text(item.icon) } : {}),
+      ...(typeof item.showFrame === "boolean" ? { showFrame: item.showFrame } : {}),
     });
   }
   for (const group of DEFAULT_PLACEMENT_GROUPS) if (!seen.has(group.id)) groups.push({ ...group });
@@ -172,9 +202,9 @@ export function isPlacementGroupFramed(
   _placement: LmPlacementSettings,
   assignedMemberCount = 0,
 ): boolean {
+  if (typeof group.showFrame === "boolean") return group.showFrame;
   return (
     group.custom === true ||
-    Boolean(group.color?.trim()) ||
     group.slot !== "before" ||
     assignedMemberCount > 0 ||
     group.id.startsWith("outlet:") ||

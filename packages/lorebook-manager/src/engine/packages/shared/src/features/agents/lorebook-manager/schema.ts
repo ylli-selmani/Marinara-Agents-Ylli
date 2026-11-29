@@ -295,6 +295,8 @@ export type LmPlacementGroupConfig = {
   masterEntryId: string | null;
   custom?: boolean;
   color?: string;
+  icon?: string;
+  showFrame?: boolean;
 };
 export type LmPlacementSettings = {
   headingMode: LmEntryHeadingMode;

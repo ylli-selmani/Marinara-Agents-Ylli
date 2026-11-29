@@ -9,8 +9,13 @@ import type {
   LmEntryNode,
   LmGraphNode,
   LmLorebookSummary,
+  LmPlacementGroupConfig,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { parseSheetLines, sheetFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
+import {
+  parseSheetLines,
+  sheetFields,
+  type LmSheetOverrides,
+} from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import {
   createEntryApi,
   fetchLiveStatus,
@@ -62,12 +67,44 @@ const TAG_PRESETS = [
   { value: "quest", label: "quest" },
 ] as const;
 
+function buildTagPresetOptions(placementGroups?: readonly LmPlacementGroupConfig[]) {
+  const builtinValues = new Set<string>(TAG_PRESETS.map((p) => p.value).filter(Boolean));
+  const builtinOptions = TAG_PRESETS.map((preset) => {
+    if (!preset.value) return { value: preset.value, label: preset.label };
+    const group = placementGroups?.find((g) => g.id === preset.value);
+    const label = group?.label?.trim();
+    const defaultTitle = preset.value[0]!.toUpperCase() + preset.value.slice(1);
+    return {
+      value: preset.value,
+      label:
+        label && label !== defaultTitle && label.toLowerCase() !== preset.value
+          ? `${label} (${preset.value})`
+          : preset.value,
+    };
+  });
+  const customOptions = (placementGroups ?? [])
+    .filter((group) => group.custom && !builtinValues.has(group.id.toLowerCase()))
+    .map((group) => {
+      const value = group.outletName.trim() || group.id;
+      return {
+        value,
+        label:
+          group.label.trim() && group.label.trim().toLowerCase() !== value.toLowerCase()
+            ? `${group.label.trim()} (${value})`
+            : value,
+      };
+    });
+  return [...builtinOptions, ...customOptions];
+}
+
 export interface EntryReaderModalProps {
   node: LmGraphNode | null;
   initialMode: "read" | "edit";
   saving: boolean;
   lorebooks?: readonly LmLorebookSummary[];
   compendiumLorebookIds?: readonly string[];
+  placementGroups?: readonly LmPlacementGroupConfig[];
+  sheetOverrides?: LmSheetOverrides;
   onEntryTransferred?: (info: {
     operation: "move" | "copy";
     oldEntryRef: string;
@@ -87,6 +124,8 @@ export function EntryReaderModal({
   saving,
   lorebooks,
   compendiumLorebookIds,
+  placementGroups,
+  sheetOverrides,
   onEntryTransferred,
   onClose,
   onOpenLorebook,
@@ -195,8 +234,12 @@ export function EntryReaderModal({
 
   const isLore = node.nodeType === "lore";
   const lorebookId = node.nodeType === "lore" ? node.lorebookId : node.nodeType === "lorebook" ? node.id : null;
+  const editTagOptions = buildTagPresetOptions(placementGroups);
+  const editFirstTag = tag.split(",")[0]?.trim().toLowerCase() ?? "";
   const editResolvedFamily = isLore ? classifyEntryWithFallback(tag, node.lorebookCategory).family : null;
-  const editTemplateFields = editResolvedFamily ? sheetFields(editResolvedFamily) : [];
+  const editCustomSheet = editFirstTag && sheetOverrides?.[editFirstTag]?.length ? editFirstTag : null;
+  const editTemplateKey = editCustomSheet ?? editResolvedFamily;
+  const editTemplateFields = editTemplateKey ? sheetFields(editTemplateKey, sheetOverrides) : [];
 
   const draft = {
     ...placement,
@@ -419,14 +462,14 @@ export function EntryReaderModal({
               <LmSelect
                 label="Tag preset"
                 disabled={busy}
-                value={TAG_PRESETS.some((p) => p.value === tag) ? tag : "__custom__"}
+                value={editTagOptions.some((p) => p.value === tag) ? tag : "__custom__"}
                 onChange={(nextValue) => {
                   if (nextValue !== "__custom__") setTag(nextValue);
                 }}
                 className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs disabled:opacity-60"
                 options={[
-                  ...TAG_PRESETS,
-                  ...(!TAG_PRESETS.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
+                  ...editTagOptions,
+                  ...(!editTagOptions.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
                 ]}
               />
               <label htmlFor="lm-entry-custom-tag" className="sr-only">
@@ -453,7 +496,7 @@ export function EntryReaderModal({
                 onClick={handleApplyEditTemplate}
                 className="mari-chrome-control mari-chrome-control--small"
               >
-                Fill {editResolvedFamily} sheet
+                Fill {editTemplateKey} sheet
               </button>
             ) : null}
           </div>
@@ -764,12 +807,16 @@ export function CreateEntryModal({
   open,
   lorebooks,
   defaultLorebookId,
+  placementGroups,
+  sheetOverrides,
   onClose,
   onCreated,
 }: {
   open: boolean;
   lorebooks: readonly LmLorebookSummary[];
   defaultLorebookId?: string | null;
+  placementGroups?: readonly LmPlacementGroupConfig[];
+  sheetOverrides?: LmSheetOverrides;
   onClose: () => void;
   onCreated: (entryId: string) => void;
 }) {
@@ -837,8 +884,12 @@ export function CreateEntryModal({
   if (!open || typeof document === "undefined") return null;
 
   const selectedBook = lorebooks.find((b) => b.id === lorebookId);
+  const createTagOptions = buildTagPresetOptions(placementGroups);
+  const firstTag = tag.split(",")[0]?.trim().toLowerCase() ?? "";
   const resolvedFamily = classifyEntryWithFallback(tag, selectedBook?.category ?? "").family;
-  const templateFields = sheetFields(resolvedFamily);
+  const customSheetKey = firstTag && sheetOverrides?.[firstTag]?.length ? firstTag : null;
+  const templateKey = customSheetKey ?? resolvedFamily;
+  const templateFields = sheetFields(templateKey, sheetOverrides);
 
   const handleApplyTemplate = () => {
     if (templateFields.length === 0) return;
@@ -921,14 +972,14 @@ export function CreateEntryModal({
             <LmSelect
               label="Tag preset"
               disabled={saving}
-              value={TAG_PRESETS.some((p) => p.value === tag) ? tag : "__custom__"}
+              value={createTagOptions.some((p) => p.value === tag) ? tag : "__custom__"}
               onChange={(nextValue) => {
                 if (nextValue !== "__custom__") setTag(nextValue);
               }}
               className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs"
               options={[
-                ...TAG_PRESETS,
-                ...(!TAG_PRESETS.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
+                ...createTagOptions,
+                ...(!createTagOptions.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
               ]}
             />
             <input
@@ -950,7 +1001,7 @@ export function CreateEntryModal({
               onClick={handleApplyTemplate}
               className="mari-chrome-control mari-chrome-control--small"
             >
-              Fill {resolvedFamily} sheet
+              Fill {templateKey} sheet
             </button>
           ) : null}
         </div>

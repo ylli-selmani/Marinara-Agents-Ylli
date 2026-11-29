@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Network } from "lucide-react";
 import type { LmLiveRunRecord } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { fetchLiveRuns, lmQueryKeys } from "./api";
+import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { ArchivistActivity } from "./ArchivistActivity";
 import { REASON_BADGE_STYLE, TIER_LABEL } from "./SimulatePanel";
@@ -198,7 +199,8 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
 
 /** What live retrieval put into each chat's recent turns. Precedent: the Simulate results list in this package. */
 export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: ActivityPanelProps) {
-  const fillRef = useFillHeight<HTMLDivElement>();
+  const compact = useCompactViewport();
+  const fillRef = useFillHeight<HTMLDivElement>({ enabled: !compact });
   const runsQuery = useQuery({ queryKey: lmQueryKeys.runs, queryFn: fetchLiveRuns, refetchInterval: 15_000 });
   const chats = useMemo(() => runsQuery.data ?? [], [runsQuery.data]);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
@@ -214,7 +216,7 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
   const selected = chats.find((chat) => chat.chatId === selectedChatId) ?? null;
 
   return (
-    <div className="space-y-3 pr-1" ref={fillRef} style={{ overflowY: "auto" }}>
+    <div className="space-y-3 pr-1" ref={fillRef} style={compact ? undefined : { overflowY: "auto" }}>
       {liveRetrieval === false ? (
         <div className="rounded border border-[var(--border)] p-3 text-xs text-[var(--muted-foreground)]">
           Live retrieval needs a newer Marinara Engine (Capability API 1.840). Until then the Engine injects your
@@ -233,12 +235,12 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
       />
 
       {chats.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-nowrap items-center gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
           {chats.map((chat) => (
             <button
               key={chat.chatId}
               type="button"
-              className="mari-chrome-control mari-chrome-control--small"
+              className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
               aria-pressed={chat.chatId === selectedChatId}
               onClick={() => {
                 setSelectedChatId(chat.chatId);

@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, FileText, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileText, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import {
   CATEGORY_ICON_KEYS,
+  categoryMatchedTags,
   DEFAULT_PLACEMENT_GROUPS,
   defaultWrapTagForGroup,
+  normalizeGroupTags,
   normalizePlacementSettings,
   PLACEMENT_GROUP_COLORS,
   resolveEntryPlacementGroup,
@@ -56,6 +58,7 @@ export function CategoriesFields({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() =>
     focusCategoryId ? new Set([focusCategoryId]) : new Set(),
   );
+  const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!focusCategoryId) return;
     setExpandedIds((previous) => {
@@ -70,18 +73,30 @@ export function CategoriesFields({
   const normalizedSheets = normalizeSheetOverrides(sheets);
   const entries = nodes.filter((node): node is LmEntryNode => node.nodeType === "lore");
   const groups = [...placement.groups];
-  for (const entry of entries) {
-    const group = resolveEntryPlacementGroup(entry, { ...placement, groups });
-    if (!groups.some((g) => g.id === group.id)) {
-      groups.push({ ...group, id: group.outletName.toLowerCase(), custom: true });
-    }
-  }
 
   const updateGroup = (id: string, patch: Partial<LmPlacementGroupConfig>) =>
     onChangePlacement({
       ...placement,
       groups: groups.map((group) => (group.id === id ? { ...group, ...patch } : group)),
     });
+
+  const addTagsToGroup = (group: LmPlacementGroupConfig, raw: string) => {
+    const incoming = normalizeGroupTags(raw);
+    if (incoming.length === 0) return;
+    const isBuiltin = ENTITY_FAMILIES.includes(group.id as EntityFamily);
+    const merged = normalizeGroupTags([...(group.tags ?? []), ...incoming]).filter(
+      (tag) => !isBuiltin || tag !== group.id,
+    );
+    updateGroup(group.id, { tags: isBuiltin ? (merged.length > 0 ? merged : undefined) : merged });
+    setTagDrafts((previous) => ({ ...previous, [group.id]: "" }));
+  };
+
+  const removeTagFromGroup = (group: LmPlacementGroupConfig, tagToRemove: string) => {
+    const isBuiltin = ENTITY_FAMILIES.includes(group.id as EntityFamily);
+    const baseTags = group.tags ?? (group.custom ? categoryMatchedTags(group) : []);
+    const remaining = baseTags.filter((tag) => tag.trim().toLowerCase() !== tagToRemove.trim().toLowerCase());
+    updateGroup(group.id, { tags: isBuiltin ? (remaining.length > 0 ? remaining : undefined) : remaining });
+  };
 
   const toggleExpanded = (id: string) =>
     setExpandedIds((previous) => {
@@ -109,6 +124,7 @@ export function CategoriesFields({
           outletName: id,
           wrapTag: defaultWrapTagForGroup(id, id),
           masterEntryId: null,
+          tags: [id],
           custom: true,
           showFrame: true,
           color,
@@ -190,8 +206,10 @@ export function CategoriesFields({
           const isLore = sheetKey === "lore";
           const currentFields = isLore ? [] : sheetFields(sheetKey, sheets);
           const hasCustomSheet = !isLore && normalizedSheets[sheetKey] !== undefined;
-          const showFrameChecked =
-            group.showFrame ?? Boolean(group.custom || group.id.startsWith("tag:") || group.id.startsWith("outlet:"));
+          const showFrameChecked = group.showFrame ?? Boolean(group.custom || group.id.startsWith("outlet:"));
+          const matchedTags = categoryMatchedTags(group);
+          const extraMatchedTags = isBuiltin ? matchedTags.filter((tag) => tag !== group.id) : matchedTags;
+          const tagDraft = tagDrafts[group.id] ?? "";
 
           return (
             <div key={group.id} className="rounded-lg border border-[var(--border)] bg-[var(--background)]">
@@ -211,7 +229,11 @@ export function CategoriesFields({
                   <Icon aria-hidden="true" size="0.875rem" className="shrink-0" style={{ color }} />
                   <strong className="min-w-0 truncate">{group.label}</strong>
                   <span className="hidden rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)] sm:inline">
-                    {isBuiltin ? `tag:${group.id}` : group.custom ? "Custom" : group.id}
+                    {isBuiltin
+                      ? `tag:${group.id}${extraMatchedTags.length ? ` +${extraMatchedTags.length}` : ""}`
+                      : group.custom
+                        ? `Custom${matchedTags.length ? ` · ${matchedTags.slice(0, 2).join(", ")}${matchedTags.length > 2 ? ` +${matchedTags.length - 2}` : ""}` : ""}`
+                        : group.id}
                   </span>
                 </button>
                 <span className="hidden shrink-0 rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)] sm:inline">
@@ -377,6 +399,76 @@ export function CategoriesFields({
                         {group.wrapTag ? `<${group.wrapTag}>…</${group.wrapTag}>` : "No wrapper"}
                       </span>
                     </label>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block font-medium">Matched tags</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isBuiltin ? (
+                        <span className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--accent)]/40 px-2 py-0.5 font-mono text-[0.6875rem]">
+                          {group.id}
+                          <span className="text-[0.625rem] text-[var(--muted-foreground)]">built-in</span>
+                        </span>
+                      ) : null}
+                      {extraMatchedTags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--border)] px-2 py-0.5 font-mono text-[0.6875rem]"
+                        >
+                          <span>{tag}</span>
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`Remove matched tag ${tag} from ${group.label}`}
+                            onClick={() => removeTagFromGroup(group, tag)}
+                            className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-50"
+                          >
+                            <X size="0.7rem" />
+                          </button>
+                        </span>
+                      ))}
+                      {!isBuiltin && extraMatchedTags.length === 0 ? (
+                        <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
+                          No matched tags yet (manual overrides only).
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        aria-label={`Add matched tag for ${group.label}`}
+                        className="mari-chrome-field h-8 min-w-[11rem] flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs disabled:opacity-60 sm:max-w-xs"
+                        disabled={disabled}
+                        placeholder="Add tag (e.g. event, lore)…"
+                        value={tagDraft}
+                        onChange={(event) => {
+                          const next = event.target.value;
+                          if (next.includes(",")) {
+                            addTagsToGroup(group, next);
+                          } else {
+                            setTagDrafts((previous) => ({ ...previous, [group.id]: next }));
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            addTagsToGroup(group, tagDraft);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={disabled || !tagDraft.trim()}
+                        onClick={() => addTagsToGroup(group, tagDraft)}
+                        className="mari-chrome-control mari-chrome-control--small"
+                      >
+                        <Plus aria-hidden="true" size="0.75rem" />
+                        Add
+                      </button>
+                    </div>
+                    <span className="block text-[0.6875rem] text-[var(--muted-foreground)]">
+                      Entries with any of these tags automatically route into this category. Unclaimed tags fall back to
+                      Lore.
+                    </span>
                   </div>
 
                   {isLore ? (

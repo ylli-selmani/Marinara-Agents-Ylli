@@ -528,6 +528,21 @@ export async function patchEntryRelationships(
   await patchLorebookEntry(lorebookId, entryId, { relationships });
 }
 
+export async function deleteLorebookEntry(lorebookId: string, entryId: string): Promise<void> {
+  const response = await fetch(
+    `/api/lorebooks/${encodeURIComponent(lorebookId)}/entries/${encodeURIComponent(entryId)}`,
+    {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: {
+        [CSRF_HEADER]: CSRF_HEADER_VALUE,
+        ...getAdminSecretHeader(),
+      },
+    },
+  );
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+}
+
 export async function createStubApi(input: {
   compendiumId: string;
   characterId?: string;

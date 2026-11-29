@@ -157,14 +157,39 @@ function Chip({ children, onRemove, label }: { children: React.ReactNode; onRemo
 function EditableLinkChips({
   links,
   onChange,
+  linkTargets,
+  sourceRef,
+  usedKeys,
 }: {
   links: readonly ReviewLink[];
   onChange: (next: ReviewLink[]) => void;
+  linkTargets?: readonly LinkTargetOption[];
+  sourceRef?: string;
+  usedKeys?: ReadonlySet<string>;
 }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {links.map((link) => {
         const cardTarget = isCardOrPersonaRef(link.key);
+        const linkRef = cardTarget ? link.key : `lore:${link.key}`;
+        const pickerTargets = linkTargets
+          ? (() => {
+              const filtered = linkTargets.filter((target) => {
+                if (sourceRef && target.ref === sourceRef) return false;
+                if (target.ref === linkRef) return true;
+                const targetKey = target.nodeType === "lore" ? target.ref.slice(5) : target.ref;
+                return !usedKeys?.has(targetKey);
+              });
+              if (!filtered.some((target) => target.ref === linkRef)) {
+                filtered.unshift({
+                  ref: linkRef,
+                  name: link.name,
+                  nodeType: cardTarget ? (link.key.startsWith("persona:") ? "persona" : "character") : "lore",
+                });
+              }
+              return filtered;
+            })()
+          : null;
         return (
           <span
             key={link.key}
@@ -209,7 +234,35 @@ function EditableLinkChips({
                 }))}
               />
             )}
-            <span className="truncate font-medium">{link.name}</span>
+            {pickerTargets ? (
+              <div className="min-w-[8rem] max-w-[14rem]">
+                <LinkTargetPicker
+                  value={linkRef}
+                  targets={pickerTargets}
+                  onChange={(nextRef) => {
+                    const picked = pickerTargets.find((target) => target.ref === nextRef);
+                    if (!picked) return;
+                    const nextKey = picked.nodeType === "lore" ? picked.ref.slice(5) : picked.ref;
+                    onChange(
+                      links.map((other) =>
+                        other.key === link.key
+                          ? {
+                              ...other,
+                              key: nextKey,
+                              name: picked.name,
+                              ...(picked.nodeType !== "lore" ? { direction: undefined } : {}),
+                            }
+                          : other,
+                      ),
+                    );
+                  }}
+                  placeholder="Select target…"
+                  fallbackClassName="mari-chrome-field h-6 w-full rounded px-1 text-[0.6875rem]"
+                />
+              </div>
+            ) : (
+              <span className="truncate font-medium">{link.name}</span>
+            )}
             <button
               type="button"
               aria-label={`Leave out ${link.name}`}
@@ -232,11 +285,17 @@ function FieldValue({
   value,
   editable,
   onChange,
+  linkTargets,
+  sourceRef,
+  usedKeys,
 }: {
   field: string;
   value: unknown;
   editable: boolean;
   onChange: (next: unknown) => void;
+  linkTargets?: readonly LinkTargetOption[];
+  sourceRef?: string;
+  usedKeys?: ReadonlySet<string>;
 }) {
   if (field === "fieldEdits") {
     const edits = normalizeFieldEdits(value);
@@ -297,7 +356,15 @@ function FieldValue({
     );
   }
   if (editable && field === "addLinks" && Array.isArray(value)) {
-    return <EditableLinkChips links={value as ReviewLink[]} onChange={(next) => onChange(next)} />;
+    return (
+      <EditableLinkChips
+        links={value as ReviewLink[]}
+        onChange={(next) => onChange(next)}
+        linkTargets={linkTargets}
+        sourceRef={sourceRef}
+        usedKeys={usedKeys}
+      />
+    );
   }
   return <div>{formatValue(value, field)}</div>;
 }
@@ -494,6 +561,9 @@ function ProposalCard({
                     value={next}
                     editable={editable}
                     onChange={(value) => setDraft((draftValue) => ({ ...draftValue, [field]: value }))}
+                    linkTargets={linkTargets}
+                    sourceRef={proposal.targetEntryId ? `lore:${proposal.targetEntryId}` : undefined}
+                    usedKeys={usedKeys}
                   />
                 </dd>
               )}
@@ -505,7 +575,13 @@ function ProposalCard({
       {pending && !isCreate && !isBook && extraLinks.length > 0 ? (
         <div className="space-y-1 border-t border-[var(--border)] pt-1">
           <div className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">Added ID links</div>
-          <EditableLinkChips links={extraLinks} onChange={setExtraLinks} />
+          <EditableLinkChips
+            links={extraLinks}
+            onChange={setExtraLinks}
+            linkTargets={linkTargets}
+            sourceRef={proposal.targetEntryId ? `lore:${proposal.targetEntryId}` : undefined}
+            usedKeys={usedKeys}
+          />
         </div>
       ) : null}
 

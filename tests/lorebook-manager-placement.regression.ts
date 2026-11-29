@@ -175,15 +175,14 @@ assert.equal(
   "category color no longer auto-enables graph frames",
 );
 assert.equal(isPlacementGroupFramed({ ...family, custom: true, showFrame: false }, plainPlacement), false);
-for (const patch of [
-  { custom: true },
-  { showFrame: true },
-  { slot: "after" as const },
-  { slot: "outlet_only" as const },
-  { id: "outlet:abilities" },
-  { id: "tag:memories" },
-])
+for (const patch of [{ custom: true }, { showFrame: true }, { id: "outlet:abilities" }])
   assert.equal(isPlacementGroupFramed({ ...family, ...patch }, plainPlacement), true);
+for (const patch of [{ slot: "after" as const }, { slot: "outlet_only" as const }])
+  assert.equal(
+    isPlacementGroupFramed({ ...family, ...patch }, plainPlacement),
+    false,
+    "slot moves do not auto-frame built-in categories",
+  );
 
 const styled = normalizePlacementSettings({
   groups: [
@@ -214,7 +213,11 @@ assert.equal(remappedPlacement?.entryGroups?.["moved-id"], "party");
 assert.equal(remappedPlacement?.entryGroups?.assigned, undefined);
 assert.equal(remappedPlacement?.groups.find((g) => g.id === "party")?.masterEntryId, "moved-id");
 assert.equal(remapPlacementEntryId(plainPlacement, "unassigned", "moved-id"), null);
-assert.equal(isPlacementGroupFramed(family, plainPlacement, 1), true);
+assert.equal(
+  isPlacementGroupFramed(family, plainPlacement, 1),
+  false,
+  "manual overrides do not auto-enable graph frames for built-in categories",
+);
 const visible = [entry("assigned"), entry("automatic"), entry("unpositioned")];
 const points = new Map([
   ["lore:assigned", { x: 100, y: 200 }],
@@ -233,8 +236,17 @@ assert.equal(frame.slotLabel, "Before");
 assert.equal(frame.outletLabel, "{{outlet::Party}}");
 assert.deepEqual(computeGroupFrames([], points, grouped, { radiusOf: () => 10 }), []);
 const assignedFamily = normalizePlacementSettings({ entryGroups: { automatic: "ability" } });
-const [familyFrame] = computeGroupFrames(visible, points, assignedFamily, { radiusOf: () => 10 });
-assert.equal(familyFrame!.memberRefs.length, 2, "one explicit member frames the whole visible family");
+assert.deepEqual(
+  computeGroupFrames(visible, points, assignedFamily, { radiusOf: () => 10 }),
+  [],
+  "assigning entries to a built-in category does not auto-frame it",
+);
+const assignedFramedFamily = normalizePlacementSettings({
+  entryGroups: { automatic: "ability" },
+  groups: [{ id: "ability", showFrame: true }],
+});
+const [familyFrame] = computeGroupFrames(visible, points, assignedFramedFamily, { radiusOf: () => 10 });
+assert.equal(familyFrame!.memberRefs.length, 2, "explicit showFrame frames the whole visible family");
 assert.equal(familyFrame!.explicitCount, 1);
 assert.ok(familyFrame!.width >= 276);
 assert.equal(familyFrame!.height, 286);
@@ -335,10 +347,32 @@ const custom = planLorebookPlacement(
   placement,
   [],
 );
-assert.equal(custom.items[0]?.group?.id, "tag:memories");
-assert.equal(custom.items[0]?.group?.wrapTag, "memories");
+assert.equal(
+  custom.items[0]?.group?.id,
+  "ability",
+  "unclaimed custom tags fall back to the entry family instead of auto-spawning",
+);
 assert.equal(custom.items[1]?.group?.id, "outlet:journal");
 assert.equal(custom.items[1]?.group?.wrapTag, "journal");
+
+const matchedPlacement = normalizePlacementSettings({
+  groups: [
+    { id: "quest", label: "Quests", tags: ["event", "events"], showFrame: false },
+    { id: "override-only", label: "Override Only", custom: true, tags: [] },
+  ],
+});
+assert.equal(
+  matchedPlacement.groups.find((g) => g.id === "override-only")?.tags?.length,
+  0,
+  "explicit empty tags on a custom group stay override-only",
+);
+const routedEvent = planLorebookPlacement(
+  [item(entry("ev", { tag: "events" })), item(entry("ov", { tag: "override-only", family: "lore" }))],
+  matchedPlacement,
+  [],
+);
+assert.equal(routedEvent.items[0]?.group?.id, "quest", "Matched tags route claimed custom tags to the category");
+assert.equal(routedEvent.items[1]?.group?.id, "lore", "override-only custom category does not match raw tags");
 assert.equal(
   retrieve([entry("school", { keys: ["school"], matchWholeWords: undefined })], { queryText: "highschool" })
     .activated[0]?.entry.id,
@@ -362,7 +396,7 @@ assert.equal(
 );
 assert.equal(
   planLorebookPlacement(
-    [item(entry("custom", { tag: "Memories" }))],
+    [item(entry("custom", { position: 7, outletName: "Journal" }))],
     normalizePlacementSettings({ defaultSlot: "after" }),
   ).contributions[0]?.position,
   "after",

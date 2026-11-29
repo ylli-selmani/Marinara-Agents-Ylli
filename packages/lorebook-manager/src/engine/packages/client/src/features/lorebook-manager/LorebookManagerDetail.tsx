@@ -130,8 +130,15 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   const [managedLorebookIds, setManagedLorebookIds] = useState<string[] | null>(() => readStoredManagedBooks());
   const [collapsedLorebookIds, setCollapsedLorebookIds] = useState<Set<string>>(() => new Set());
   const [selectedNodeRef, setSelectedNodeRef] = useState<string | null>(null);
-  const { savingRefs, saveRelationships, batchSaveRelationships, updateEntry, notifyLorebooksChanged } =
-    useEntryMutations(props.onLorebooksChanged);
+  const {
+    savingRefs,
+    saveRelationships,
+    batchSaveRelationships,
+    updateEntry,
+    bulkUpdateEntryTag,
+    bulkDeleteEntries,
+    notifyLorebooksChanged,
+  } = useEntryMutations(props.onLorebooksChanged);
   const reviewDraftCache = useRef<ReviewDraftCache>(new Map());
   const [selectedCompendiumId, setSelectedCompendiumId] = useState<string | null>(null);
   const [compendiumModal, setCompendiumModal] = useState<{ open: boolean; editing: LmCompendium | null }>({
@@ -1050,6 +1057,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   onSaveRelationships={saveRelationships}
                   onBatchSaveRelationships={batchSaveRelationships}
                   onUpdateEntry={updateEntry}
+                  onBulkUpdateEntryTag={bulkUpdateEntryTag}
+                  onBulkDeleteEntries={bulkDeleteEntries}
                 />
               ) : view === "activity" ? (
                 <ActivityPanel

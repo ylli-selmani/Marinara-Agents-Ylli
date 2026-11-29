@@ -44,11 +44,6 @@ export function PlacementFields({
   const entries = nodes.filter((node): node is LmEntryNode => node.nodeType === "lore");
   const placement = normalizePlacementSettings(value);
   const groups = [...placement.groups];
-  for (const entry of entries) {
-    const group = resolveEntryPlacementGroup(entry, { ...placement, groups });
-    if (!groups.some((g) => g.id === group.id))
-      groups.push({ ...group, id: group.outletName.toLowerCase(), custom: true });
-  }
   const update = (id: string, patch: Partial<LmPlacementGroupConfig>) =>
     onChange({ ...placement, groups: groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) });
   const move = (id: string, offset: number) => {
@@ -84,6 +79,7 @@ export function PlacementFields({
           outletName: id,
           wrapTag: defaultWrapTagForGroup(id, id),
           masterEntryId: null,
+          tags: [id],
           custom: true,
           showFrame: true,
           color: PLACEMENT_GROUP_COLORS[groups.length % PLACEMENT_GROUP_COLORS.length],

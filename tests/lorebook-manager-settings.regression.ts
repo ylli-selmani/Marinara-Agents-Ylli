@@ -718,6 +718,15 @@ async function settingsNavigationCases() {
     "global Settings hides zero entry count chips",
   );
   tree = board(boardProps());
+  assert.ok(
+    !all(tree).some((element) => element.props["aria-label"] === "Expand Memories"),
+    "unclaimed custom tags do not auto-spawn placement rows",
+  );
+  boardValue = placementHelpers.normalizePlacementSettings({
+    ...boardValue,
+    groups: [...boardValue.groups, { id: "memories", label: "Memories", custom: true, tags: ["memories"] }],
+  });
+  tree = board(boardProps());
   assert.equal(find(tree, "aria-label", "Expand Memories").props["aria-expanded"], false, "rows start collapsed");
   assert.ok(!all(tree).some((element) => element.props.label === "Master entry for Memories"));
   const headerBar =
@@ -818,6 +827,14 @@ async function settingsNavigationCases() {
   const frameCheckbox = all(tree).find((e) => e.type === "input" && e.props.type === "checkbox")!;
   (frameCheckbox.props.onChange as (event: unknown) => void)({ target: { checked: true } });
   assert.equal(catPlacement.groups.find((g) => g.id === "character")?.showFrame, true);
+  tree = categories(catProps());
+  const tagInput = find(tree, "aria-label", "Add matched tag for Character");
+  (tagInput.props.onChange as (event: unknown) => void)({ target: { value: "npc, hero," } });
+  assert.deepEqual(catPlacement.groups.find((g) => g.id === "character")?.tags, ["npc", "hero"]);
+  tree = categories(catProps());
+  click(find(tree, "aria-label", "Remove matched tag hero from Character"));
+  assert.deepEqual(catPlacement.groups.find((g) => g.id === "character")?.tags, ["npc"]);
+  tree = categories(catProps());
   click(buttonWithText(tree, "Add category"));
   tree = categories(catProps());
   assert.ok(catPlacement.groups.some((g) => g.id === "custom-1" && g.custom));

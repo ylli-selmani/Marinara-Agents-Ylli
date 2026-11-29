@@ -705,6 +705,26 @@ ${content}`)
       { key: "complete", relation: "ally_of", name: "Teacher", direction: "in" },
       { key: "half", relation: "uses", name: "Veteran", direction: "both" },
     ]);
+    // 3-arg narrowPatch with sourceRef permits swapping a Review link target to another valid entity, while blocking self or card<-in.
+    const swapped = narrowPatch(
+      { addLinks: [{ key: "complete", relation: "ally_of", name: "Teacher" }] },
+      {
+        addLinks: [{ key: "half", relation: "leads", name: "Veteran", direction: "both" }],
+      },
+      "lore:stub",
+    );
+    assert.deepEqual(swapped.addLinks, [{ key: "half", relation: "leads", name: "Veteran", direction: "both" }]);
+    const blockedSelfAndCardIn = narrowPatch(
+      { addLinks: [{ key: "complete", relation: "ally_of", name: "Teacher" }] },
+      {
+        addLinks: [
+          { key: "stub", relation: "ally_of", name: "Self" },
+          { key: "char:hero", relation: "ally_of", name: "Hero", direction: "in" },
+        ],
+      },
+      "lore:stub",
+    );
+    assert.equal(blockedSelfAndCardIn.addLinks, undefined);
     const reviewLinkProposal = await createProposal(documents, {
       kind: "update_entry",
       lorebookId: "sheets",

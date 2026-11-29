@@ -60,6 +60,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  categoryMatchedTags,
   computeGroupFrames,
   defaultWrapTagForGroup,
   isPlacementGroupFramed,
@@ -68,6 +69,7 @@ import {
   resolveEntryPlacementGroup,
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import { categoryDisplayLabel, categoryIconComponent } from "./category-icons";
+import { confirmWithHostOrBrowser } from "./host-components";
 import { fetchSettings, saveSettingsApi, fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
@@ -687,6 +689,8 @@ export interface LorebookGraphProps {
     updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }>,
   ) => Promise<boolean>;
   onUpdateEntry: (entry: LmEntryNode, patch: LmEntryPatch) => Promise<void>;
+  onBulkUpdateEntryTag?: (entries: readonly LmEntryNode[], tag: string) => Promise<boolean>;
+  onBulkDeleteEntries?: (entries: readonly LmEntryNode[]) => Promise<string[]>;
   onEntryTransferred?: EntryReaderModalProps["onEntryTransferred"];
 }
 
@@ -714,12 +718,15 @@ export function LorebookGraph({
   onSaveRelationships,
   onBatchSaveRelationships,
   onUpdateEntry,
+  onBulkUpdateEntryTag,
+  onBulkDeleteEntries,
 }: LorebookGraphProps) {
   const [whole, setWhole] = useState(true);
   const [focusHops, setFocusHops] = useState(DEFAULT_FOCUS_HOPS);
   const [expanded, setExpanded] = useState(false);
   const [floating, setFloating] = useState(false);
   const [hiddenFamilies, setHiddenFamilies] = useState<ReadonlySet<EntityFamily>>(() => new Set());
+  const [hiddenGroupIds, setHiddenGroupIds] = useState<ReadonlySet<string>>(() => new Set());
   const [showCharacters, setShowCharacters] = useState(true);
   const [showPersonas, setShowPersonas] = useState(true);
   const [showExplicit, setShowExplicit] = useState(true);
@@ -775,6 +782,9 @@ export function LorebookGraph({
   const [showGroupFrames, setShowGroupFrames] = useState(true);
   const [selectMode, setSelectMode] = useState(false);
   const [bulkSelectedRefs, setBulkSelectedRefs] = useState<Set<string>>(() => new Set());
+  const [bulkAction, setBulkAction] = useState<"tag" | "override" | "delete">("tag");
+  const [bulkTagId, setBulkTagId] = useState("character");
+  const [customTagText, setCustomTagText] = useState("");
   const [assignGroupId, setAssignGroupId] = useState("__new__");
   const [newGroupName, setNewGroupName] = useState("Custom group");
   const [savingPlacement, setSavingPlacement] = useState(false);
@@ -896,6 +906,8 @@ export function LorebookGraph({
         lorebookIds: selectedLorebookIds,
         collapsedLorebookIds,
         hiddenFamilies,
+        hiddenGroupIds,
+        placement,
         showCharacters,
         showPersonas,
         showExplicit,
@@ -908,6 +920,8 @@ export function LorebookGraph({
       selectedLorebookIds,
       collapsedLorebookIds,
       hiddenFamilies,
+      hiddenGroupIds,
+      placement,
       showCharacters,
       showPersonas,
       showExplicit,
@@ -1076,7 +1090,9 @@ export function LorebookGraph({
         slot: nextPlacement.defaultSlot,
         wrapTag: defaultWrapTagForGroup(id, id),
         masterEntryId: null,
+        tags: [id],
         custom: true,
+        showFrame: true,
         color: PLACEMENT_GROUP_COLORS[nextPlacement.groups.length % PLACEMENT_GROUP_COLORS.length],
       };
       nextPlacement.groups.push(group);
@@ -1112,6 +1128,76 @@ export function LorebookGraph({
           ? `${error.message}. ${refreshed?.isError ? "Could not refresh settings" : "Settings refreshed"}; your selection is kept.`
           : "Could not save assignments. Try again.",
       );
+    } finally {
+      savingPlacementRef.current = false;
+      setSavingPlacement(false);
+    }
+  };
+
+  const selectedBulkEntries = useMemo(() => {
+    const selectedIds = new Set(
+      [...bulkSelectedRefs].filter((ref) => ref.startsWith("lore:")).map((ref) => ref.slice(5)),
+    );
+    return payload.nodes.filter((node): node is LmEntryNode => node.nodeType === "lore" && selectedIds.has(node.id));
+  }, [bulkSelectedRefs, payload.nodes]);
+
+  const runBulkTag = async (clear: boolean) => {
+    if (!onBulkUpdateEntryTag || savingPlacementRef.current || selectedBulkEntries.length === 0) return;
+    const selectedGroup = placement.groups.find((group) => group.id === bulkTagId);
+    const nextTag = clear
+      ? ""
+      : bulkTagId === "__custom__"
+        ? customTagText.trim()
+        : selectedGroup
+          ? (categoryMatchedTags(selectedGroup)[0] ?? selectedGroup.id)
+          : bulkTagId;
+    if (!clear && !nextTag) {
+      toast.error("Enter a tag name or pick a category.");
+      return;
+    }
+    savingPlacementRef.current = true;
+    setSavingPlacement(true);
+    try {
+      const ok = await onBulkUpdateEntryTag(selectedBulkEntries, nextTag);
+      if (ok) {
+        const updatedIds = new Set(selectedBulkEntries.map((entry) => entry.id));
+        setBulkSelectedRefs((previous) => new Set([...previous].filter((ref) => !updatedIds.has(ref.slice(5)))));
+      }
+    } finally {
+      savingPlacementRef.current = false;
+      setSavingPlacement(false);
+    }
+  };
+
+  const runBulkDelete = async () => {
+    if (!onBulkDeleteEntries || savingPlacementRef.current || selectedBulkEntries.length === 0) return;
+    const confirmed = await confirmWithHostOrBrowser({
+      title: `Delete ${selectedBulkEntries.length} ${selectedBulkEntries.length === 1 ? "entry" : "entries"}?`,
+      message: `This permanently removes ${selectedBulkEntries.length} selected lorebook ${selectedBulkEntries.length === 1 ? "entry" : "entries"} from their lorebooks.`,
+      confirmLabel: "Delete entries",
+    });
+    if (!confirmed) return;
+    savingPlacementRef.current = true;
+    setSavingPlacement(true);
+    try {
+      const deletedIds = await onBulkDeleteEntries(selectedBulkEntries);
+      if (deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        setBulkSelectedRefs((previous) => new Set([...previous].filter((ref) => !deletedSet.has(ref.slice(5)))));
+        const settings = settingsQuery.data;
+        if (settings) {
+          const nextPlacement = normalizePlacementSettings(settings.placement);
+          if (nextPlacement.entryGroups && deletedIds.some((id) => Boolean(nextPlacement.entryGroups?.[id]))) {
+            const entryGroups = { ...nextPlacement.entryGroups };
+            for (const id of deletedIds) delete entryGroups[id];
+            const saved = await saveSettingsApi({
+              placement: normalizePlacementSettings({ ...nextPlacement, entryGroups }),
+              expectedRevision: settings.revision,
+            }).catch(() => null);
+            if (saved) queryClient.setQueryData(lmQueryKeys.settings, saved);
+          }
+        }
+      }
     } finally {
       savingPlacementRef.current = false;
       setSavingPlacement(false);
@@ -1320,21 +1406,19 @@ export function LorebookGraph({
     return refs;
   }, [activeGroup, adjacency]);
 
-  const counts = useMemo(() => {
-    const familyCounts = new Map<EntityFamily, number>();
+  const categoryCounts = useMemo(() => {
+    const groupCounts = new Map<string, number>();
     const filterByBooks = selectedLorebookIds.size > 0;
     for (const node of payload.nodes) {
-      if (node.nodeType === "lorebook") continue;
-      if (node.nodeType === "lore" && filterByBooks && !selectedLorebookIds.has(node.lorebookId)) continue;
-      if (node.nodeType === "character" && !showCharacters) continue;
-      if (node.nodeType === "persona" && !showPersonas) continue;
-      const families = node.nodeType === "lore" ? [node.family, ...node.secondaryFamilies] : [node.family];
-      for (const family of families) {
-        familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
-      }
+      if (node.nodeType !== "lore") continue;
+      if (filterByBooks && !selectedLorebookIds.has(node.lorebookId)) continue;
+      const groupId = resolveEntryPlacementGroup(node, placement).id;
+      groupCounts.set(groupId, (groupCounts.get(groupId) ?? 0) + 1);
     }
-    return familyCounts;
-  }, [payload.nodes, selectedLorebookIds, showCharacters, showPersonas]);
+    return groupCounts;
+  }, [payload.nodes, placement, selectedLorebookIds]);
+
+  const customGroups = useMemo(() => placement.groups.filter((group) => group.custom), [placement.groups]);
 
   const labelEveryNode = shown.nodes.length <= LABEL_ALL_LIMIT || view.k >= LABEL_ZOOM;
 
@@ -1783,12 +1867,21 @@ export function LorebookGraph({
     }
   }, [nodeLayer, effectivePositions, nodesByRef, edgeScale, labelScale, expanded, seats]);
 
-  const toggleFamily = (family: EntityFamily) =>
-    setHiddenFamilies((current) => {
+  const toggleCategory = (id: string) => {
+    setHiddenGroupIds((current) => {
       const next = new Set(current);
-      if (!next.delete(family)) next.add(family);
+      if (!next.delete(id)) next.add(id);
       return next;
     });
+    if (ENTITY_FAMILIES.includes(id as EntityFamily)) {
+      const family = id as EntityFamily;
+      setHiddenFamilies((current) => {
+        const next = new Set(current);
+        if (!next.delete(family)) next.add(family);
+        return next;
+      });
+    }
+  };
 
   const canGoBack = navState.index > 0;
   const canGoForward = navState.index >= 0 && navState.index < navState.history.length - 1;
@@ -1871,14 +1964,14 @@ export function LorebookGraph({
           const group = placement.groups.find((candidate) => candidate.id === family);
           const pillLabel = categoryDisplayLabel(group, family);
           const pillColour = group?.color ?? familyColour(family);
-          const hidden = hiddenFamilies.has(family);
+          const hidden = hiddenGroupIds.has(family) || hiddenFamilies.has(family);
           return (
             <button
               key={family}
               type="button"
               className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
               aria-pressed={!hidden}
-              onClick={() => toggleFamily(family)}
+              onClick={() => toggleCategory(family)}
             >
               <span
                 aria-hidden="true"
@@ -1890,7 +1983,34 @@ export function LorebookGraph({
                 }}
               />
               {pillLabel}
-              <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{counts.get(family) ?? 0}</span>
+              <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{categoryCounts.get(family) ?? 0}</span>
+            </button>
+          );
+        })}
+        {customGroups.map((group) => {
+          const pillColour = group.color ?? "var(--primary)";
+          const hidden = hiddenGroupIds.has(group.id);
+          return (
+            <button
+              key={group.id}
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
+              aria-pressed={!hidden}
+              onClick={() => toggleCategory(group.id)}
+            >
+              <span
+                aria-hidden="true"
+                className="inline-block size-2.5 shrink-0 rounded-full"
+                style={{
+                  background: hidden ? "transparent" : pillColour,
+                  boxShadow: hidden ? `inset 0 0 0 2px ${pillColour}` : undefined,
+                  opacity: hidden ? 0.65 : 1,
+                }}
+              />
+              {group.label}
+              <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
+                {categoryCounts.get(group.id) ?? 0}
+              </span>
             </button>
           );
         })}
@@ -2078,14 +2198,19 @@ export function LorebookGraph({
               width="100%"
               height="100%"
               style={{ touchAction: "none", display: "block" }}
+              onAuxClick={(event) => {
+                if (event.button === 1) event.preventDefault();
+              }}
               onPointerDown={(event) => {
-                if (event.button !== 0 && event.pointerType === "mouse") return;
+                if (event.pointerType === "mouse" && event.button !== 0 && event.button !== 1) return;
+                const middlePan = event.pointerType === "mouse" && event.button === 1;
+                if (middlePan) event.preventDefault();
                 event.currentTarget.setPointerCapture(event.pointerId);
                 const point = screenPoint(event);
                 pointers.current.set(event.pointerId, point);
                 if (pointers.current.size === 1) {
                   press.current = { start: point, moved: false };
-                  if (selectMode) {
+                  if (selectMode && !middlePan) {
                     marqueeDrag.current = { pointerId: event.pointerId, start: point, additive: event.shiftKey };
                   }
                 } else {
@@ -2404,51 +2529,119 @@ export function LorebookGraph({
                 data-lm-graph-bulk-bar
                 className="absolute bottom-3 left-1/2 z-10 flex max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] p-2 text-xs shadow-lg"
                 role="region"
-                aria-label="Bulk placement assignment"
+                aria-label="Bulk entry editor"
               >
                 <span className="whitespace-nowrap rounded-full bg-[var(--primary)]/15 px-2 py-1" role="status">
                   {bulkSelectedRefs.size} selected
                 </span>
                 <LmSelect
-                  label="Assign selected entries to group"
-                  value={assignGroupId}
+                  label="Bulk action"
+                  value={bulkAction}
                   disabled={savingPlacement}
-                  className="mari-chrome-field max-w-48 text-xs"
+                  className="mari-chrome-field max-w-44 text-xs"
                   options={[
-                    ...placement.groups.map((group) => ({ value: group.id, label: group.label })),
-                    { value: "__new__", label: "+ New custom group…" },
+                    ...(onBulkUpdateEntryTag ? [{ value: "tag", label: "Set tag" }] : []),
+                    { value: "override", label: "Placement override" },
+                    ...(onBulkDeleteEntries ? [{ value: "delete", label: "Delete entries" }] : []),
                   ]}
-                  onChange={setAssignGroupId}
+                  onChange={(nextValue) => setBulkAction(nextValue as "tag" | "override" | "delete")}
                 />
-                {assignGroupId === "__new__" ? (
-                  <input
-                    aria-label="New custom group name"
-                    className="mari-chrome-field w-36 text-xs"
-                    value={newGroupName}
-                    disabled={savingPlacement}
-                    onChange={(event) => setNewGroupName(event.target.value)}
-                  />
-                ) : null}
-                <button
-                  type="button"
-                  className="mari-chrome-control mari-chrome-control--small"
-                  disabled={savingPlacement || !settingsQuery.data}
-                  onClick={() => void saveBulkPlacement(false)}
-                >
-                  Assign
-                </button>
-                <button
-                  type="button"
-                  className="mari-chrome-control mari-chrome-control--small"
-                  disabled={
-                    savingPlacement ||
-                    !settingsQuery.data ||
-                    ![...bulkSelectedRefs].some((ref) => placement.entryGroups?.[ref.slice(5)])
-                  }
-                  onClick={() => void saveBulkPlacement(true)}
-                >
-                  Clear
-                </button>
+                {bulkAction === "tag" && onBulkUpdateEntryTag ? (
+                  <div className="contents">
+                    <LmSelect
+                      label="Choose category or custom tag"
+                      value={bulkTagId}
+                      disabled={savingPlacement}
+                      className="mari-chrome-field max-w-48 text-xs"
+                      options={[
+                        ...placement.groups.map((group) => ({
+                          value: group.id,
+                          label: `${group.label} (${categoryMatchedTags(group)[0] ?? group.id})`,
+                        })),
+                        { value: "__custom__", label: "+ Custom tag…" },
+                      ]}
+                      onChange={setBulkTagId}
+                    />
+                    {bulkTagId === "__custom__" ? (
+                      <input
+                        aria-label="Custom tag name"
+                        placeholder="Tag name…"
+                        className="mari-chrome-field w-32 text-xs"
+                        value={customTagText}
+                        disabled={savingPlacement}
+                        onChange={(event) => setCustomTagText(event.target.value)}
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      className="mari-chrome-control mari-chrome-control--small"
+                      disabled={savingPlacement || selectedBulkEntries.length === 0}
+                      onClick={() => void runBulkTag(false)}
+                    >
+                      Apply tag
+                    </button>
+                    <button
+                      type="button"
+                      className="mari-chrome-control mari-chrome-control--small"
+                      disabled={savingPlacement || !selectedBulkEntries.some((entry) => entry.tag.trim().length > 0)}
+                      onClick={() => void runBulkTag(true)}
+                    >
+                      Clear tag
+                    </button>
+                  </div>
+                ) : bulkAction === "delete" && onBulkDeleteEntries ? (
+                  <button
+                    type="button"
+                    className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)]"
+                    disabled={savingPlacement || selectedBulkEntries.length === 0}
+                    onClick={() => void runBulkDelete()}
+                  >
+                    Delete {selectedBulkEntries.length} {selectedBulkEntries.length === 1 ? "entry" : "entries"}
+                  </button>
+                ) : (
+                  <div className="contents">
+                    <LmSelect
+                      label="Assign selected entries to group"
+                      value={assignGroupId}
+                      disabled={savingPlacement}
+                      className="mari-chrome-field max-w-48 text-xs"
+                      options={[
+                        ...placement.groups.map((group) => ({ value: group.id, label: group.label })),
+                        { value: "__new__", label: "+ New custom group…" },
+                      ]}
+                      onChange={setAssignGroupId}
+                    />
+                    {assignGroupId === "__new__" ? (
+                      <input
+                        aria-label="New custom group name"
+                        className="mari-chrome-field w-36 text-xs"
+                        value={newGroupName}
+                        disabled={savingPlacement}
+                        onChange={(event) => setNewGroupName(event.target.value)}
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      className="mari-chrome-control mari-chrome-control--small"
+                      disabled={savingPlacement || !settingsQuery.data}
+                      onClick={() => void saveBulkPlacement(false)}
+                    >
+                      Assign
+                    </button>
+                    <button
+                      type="button"
+                      className="mari-chrome-control mari-chrome-control--small"
+                      disabled={
+                        savingPlacement ||
+                        !settingsQuery.data ||
+                        ![...bulkSelectedRefs].some((ref) => placement.entryGroups?.[ref.slice(5)])
+                      }
+                      onClick={() => void saveBulkPlacement(true)}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small"

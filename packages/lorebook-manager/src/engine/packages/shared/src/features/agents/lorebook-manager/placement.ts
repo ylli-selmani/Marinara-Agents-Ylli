@@ -23,6 +23,33 @@ export const DEFAULT_FAMILY_WRAP_TAGS: Record<EntityFamily, string> = {
 
 const key = (value: string) => value.trim().toLowerCase();
 
+export function normalizeGroupTags(raw: unknown): string[] {
+  const parts = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (typeof part !== "string") continue;
+    for (const piece of part.split(",")) {
+      const normalized = key(piece);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      tags.push(normalized);
+    }
+  }
+  return tags;
+}
+
+export function categoryMatchedTags(group: LmPlacementGroupConfig): string[] {
+  const isBuiltin = ENTITY_FAMILIES.includes(group.id as EntityFamily);
+  if (isBuiltin) {
+    const base = key(group.id);
+    return [base, ...(group.tags ?? []).map(key).filter((tag) => tag && tag !== base)];
+  }
+  if (group.tags !== undefined) return group.tags.map(key).filter(Boolean);
+  const legacyTag = key(group.outletName || group.id);
+  return legacyTag ? [legacyTag] : [];
+}
+
 export function defaultWrapTagForGroup(id: string, outletName?: string): string {
   const familyTag = DEFAULT_FAMILY_WRAP_TAGS[key(id) as EntityFamily];
   if (familyTag) return familyTag;
@@ -112,6 +139,16 @@ export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
       typeof item.wrapTag === "string"
         ? item.wrapTag.trim()
         : (builtin?.wrapTag ?? defaultWrapTagForGroup(id, outletName));
+    let tags: string[] | undefined;
+    if (builtin) {
+      const extra = normalizeGroupTags(item.tags).filter((tag) => tag !== builtin.id);
+      if (extra.length > 0) tags = extra;
+    } else if (Array.isArray(item.tags) || typeof item.tags === "string") {
+      tags = normalizeGroupTags(item.tags);
+    } else {
+      const legacyTag = key(outletName || id);
+      tags = legacyTag ? [legacyTag] : [];
+    }
     groups.push({
       id: builtin?.id ?? id,
       label: text(item.label, builtin?.label ?? id),
@@ -119,6 +156,7 @@ export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
       wrapTag,
       outletName,
       masterEntryId: text(item.masterEntryId) || null,
+      ...(tags !== undefined ? { tags } : {}),
       ...(!builtin ? { custom: true } : {}),
       ...(/^#[0-9a-f]{6}$/iu.test(text(item.color)) ? { color: text(item.color) } : {}),
       ...(CATEGORY_ICON_SET.has(text(item.icon)) ? { icon: text(item.icon) } : {}),
@@ -164,13 +202,24 @@ export function resolveEntryPlacementGroup(entry: LmEntryNode, placement: LmPlac
     custom: true,
   });
   if (entry.position === 7 && outlet) return implicit(`outlet:${key(outlet)}`, outlet);
-  const tag = entry.tag.split(",")[0]?.trim() ?? "";
-  if (tag)
-    return (
-      placement.groups.find((group) => key(group.id) === key(tag) || key(group.outletName) === key(tag)) ??
-      implicit(`tag:${key(tag)}`, tag)
-    );
-  return placement.groups.find((group) => key(group.id) === entry.family) ?? implicit(entry.family, entry.family);
+  const entryTags = entry.tag.split(",").map(key).filter(Boolean);
+  if (entryTags.length > 0) {
+    for (const tag of entryTags) {
+      const explicitMatch = placement.groups.find((group) =>
+        (group.tags ?? []).some((candidate) => key(candidate) === tag),
+      );
+      if (explicitMatch) return explicitMatch;
+    }
+    for (const tag of entryTags) {
+      const groupMatch = placement.groups.find((group) => categoryMatchedTags(group).includes(tag));
+      if (groupMatch) return groupMatch;
+    }
+  }
+  return (
+    placement.groups.find((group) => key(group.id) === entry.family) ??
+    placement.groups.find((group) => key(group.id) === "lore") ??
+    implicit(entry.family, entry.family)
+  );
 }
 
 export function remapPlacementEntryId(
@@ -200,16 +249,10 @@ export function remapPlacementEntryId(
 export function isPlacementGroupFramed(
   group: LmPlacementGroupConfig,
   _placement: LmPlacementSettings,
-  assignedMemberCount = 0,
+  _assignedMemberCount = 0,
 ): boolean {
   if (typeof group.showFrame === "boolean") return group.showFrame;
-  return (
-    group.custom === true ||
-    group.slot !== "before" ||
-    assignedMemberCount > 0 ||
-    group.id.startsWith("outlet:") ||
-    group.id.startsWith("tag:")
-  );
+  return group.custom === true || group.id.startsWith("outlet:");
 }
 
 export function computeGroupFrames<Node extends LmGraphNode>(

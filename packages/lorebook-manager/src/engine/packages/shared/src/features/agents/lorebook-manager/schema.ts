@@ -121,6 +121,8 @@ export interface LmGraphFilters {
   lorebookIds?: ReadonlySet<string>;
   collapsedLorebookIds?: ReadonlySet<string>;
   hiddenFamilies?: ReadonlySet<EntityFamily>;
+  hiddenGroupIds?: ReadonlySet<string>;
+  placement?: LmPlacementSettings;
   showCharacters?: boolean;
   showPersonas?: boolean;
   showExplicit?: boolean;
@@ -293,6 +295,7 @@ export type LmPlacementGroupConfig = {
   wrapTag: string;
   outletName: string;
   masterEntryId: string | null;
+  tags?: string[];
   custom?: boolean;
   color?: string;
   icon?: string;

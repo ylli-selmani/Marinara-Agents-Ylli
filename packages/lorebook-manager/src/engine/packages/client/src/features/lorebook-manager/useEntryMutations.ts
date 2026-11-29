@@ -12,7 +12,13 @@ import type {
   LmGraphEdge,
   LmGraphPayload,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { lmQueryKeys, patchEntryRelationships, patchLorebookEntry, type LmEntryPatch } from "./api";
+import {
+  deleteLorebookEntry,
+  lmQueryKeys,
+  patchEntryRelationships,
+  patchLorebookEntry,
+  type LmEntryPatch,
+} from "./api";
 
 function pairKey(a: string, b: string): string {
   return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
@@ -217,5 +223,106 @@ export function useEntryMutations(onLorebooksChanged?: () => void | Promise<void
     }
   };
 
-  return { savingRefs, saveRelationships, batchSaveRelationships, updateEntry, notifyLorebooksChanged };
+  const bulkUpdateEntryTag = async (entries: readonly LmEntryNode[], tag: string): Promise<boolean> => {
+    if (entries.length === 0) return false;
+    const refs = entries.map((entry) => entry.ref);
+    const trimmed = tag.trim();
+    const succeeded: LmEntryNode[] = [];
+    let firstError: string | null = null;
+    changeSavingCounts(refs, 1);
+    try {
+      for (const entry of entries) {
+        try {
+          await patchLorebookEntry(entry.lorebookId, entry.id, { tag: trimmed });
+          succeeded.push(entry);
+        } catch (error) {
+          firstError ??= error instanceof Error ? error.message : "Could not update entry tag";
+        }
+      }
+      if (succeeded.length > 0) {
+        queryClient.setQueriesData<LmGraphPayload>({ queryKey: lmQueryKeys.graphRoot }, (current) => {
+          let next = current;
+          for (const entry of succeeded) next = applyOptimisticEntryUpdate(next, entry.id, { tag: trimmed });
+          return next;
+        });
+        void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+        void notifyLorebooksChanged();
+      }
+      if (firstError) {
+        toast.error(
+          succeeded.length > 0
+            ? `Updated tag on ${succeeded.length} of ${entries.length} entries. ${firstError}`
+            : firstError,
+        );
+        return false;
+      }
+      toast.success(
+        trimmed
+          ? `Set tag "${trimmed}" on ${succeeded.length} ${succeeded.length === 1 ? "entry" : "entries"}`
+          : `Cleared tag on ${succeeded.length} ${succeeded.length === 1 ? "entry" : "entries"}`,
+      );
+      return true;
+    } finally {
+      changeSavingCounts(refs, -1);
+    }
+  };
+
+  const bulkDeleteEntries = async (entries: readonly LmEntryNode[]): Promise<string[]> => {
+    if (entries.length === 0) return [];
+    const refs = entries.map((entry) => entry.ref);
+    const deletedIds: string[] = [];
+    let firstError: string | null = null;
+    changeSavingCounts(refs, 1);
+    try {
+      for (const entry of entries) {
+        try {
+          await deleteLorebookEntry(entry.lorebookId, entry.id);
+          deletedIds.push(entry.id);
+        } catch (error) {
+          firstError ??= error instanceof Error ? error.message : "Could not delete entry";
+        }
+      }
+      if (deletedIds.length > 0) {
+        const deletedIdSet = new Set(deletedIds);
+        const deletedRefSet = new Set(deletedIds.map((id) => `lore:${id}`));
+        queryClient.setQueriesData<LmGraphPayload>({ queryKey: lmQueryKeys.graphRoot }, (current) => {
+          if (!current || !Array.isArray(current.nodes)) return current;
+          return {
+            ...current,
+            nodes: current.nodes.filter((node) => !(node.nodeType === "lore" && deletedIdSet.has(node.id))),
+            explicitEdges: current.explicitEdges.filter(
+              (edge) => !deletedRefSet.has(edge.sourceRef) && !deletedRefSet.has(edge.targetRef),
+            ),
+            mentionEdges: current.mentionEdges.filter(
+              (edge) => !deletedRefSet.has(edge.sourceRef) && !deletedRefSet.has(edge.targetRef),
+            ),
+          };
+        });
+        void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+        void notifyLorebooksChanged();
+      }
+      if (firstError) {
+        toast.error(
+          deletedIds.length > 0
+            ? `Deleted ${deletedIds.length} of ${entries.length} entries. ${firstError}`
+            : firstError,
+        );
+      } else {
+        toast.success(`Deleted ${deletedIds.length} ${deletedIds.length === 1 ? "entry" : "entries"}`);
+      }
+      return deletedIds;
+    } finally {
+      changeSavingCounts(refs, -1);
+    }
+  };
+
+  return {
+    savingRefs,
+    saveRelationships,
+    batchSaveRelationships,
+    updateEntry,
+    bulkUpdateEntryTag,
+    bulkDeleteEntries,
+    notifyLorebooksChanged,
+  };
 }

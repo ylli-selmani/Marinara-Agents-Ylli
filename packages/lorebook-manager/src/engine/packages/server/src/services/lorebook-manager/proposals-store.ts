@@ -179,27 +179,48 @@ const LINK_DIRECTIONS = new Set(["out", "in", "both"]);
 function sanitizeReviewLinks(
   rawList: unknown,
   existingByKey: ReadonlyMap<string, Record<string, unknown>>,
+  sourceRef?: string,
 ): Record<string, unknown>[] {
   const kept: Record<string, unknown>[] = [];
+  const seenRefs = new Set<string>();
+  const maxCount = existingByKey.size;
   for (const raw of Array.isArray(rawList) ? rawList : []) {
+    if (kept.length >= maxCount) break;
     const link = asRecord(raw);
     const key = typeof link.key === "string" ? link.key.trim() : "";
-    if (!key || kept.some((item) => item.key === key)) continue;
+    if (!key) continue;
     const known = existingByKey.get(key);
-    if (!known) continue;
+    const parsed = parseEntityRef(key);
+    if (!known && !sourceRef) continue;
+    if (!known && (!parsed || parsed.ref === sourceRef)) continue;
+    const dedupeKey = parsed ? parsed.ref : key;
+    if (seenRefs.has(dedupeKey)) continue;
     const relation =
       typeof link.relation === "string" && EDITABLE_RELATIONS.has(link.relation)
         ? link.relation
-        : typeof known.relation === "string"
+        : typeof known?.relation === "string"
           ? (known.relation as string)
           : null;
     if (!relation) continue;
     const direction =
       typeof link.direction === "string" && LINK_DIRECTIONS.has(link.direction)
         ? link.direction
-        : typeof known.direction === "string" && LINK_DIRECTIONS.has(known.direction as string)
+        : typeof known?.direction === "string" && LINK_DIRECTIONS.has(known.direction as string)
           ? (known.direction as string)
           : undefined;
+    if (!known) {
+      if (direction === "in" && parsed && isCardOrPersonaRef(parsed.ref)) continue;
+      seenRefs.add(dedupeKey);
+      const name = typeof link.name === "string" && link.name.trim() ? link.name.trim() : key;
+      kept.push({
+        key: toRelationshipKey(parsed!.ref),
+        relation,
+        name,
+        ...(direction && direction !== "out" ? { direction } : {}),
+      });
+      continue;
+    }
+    seenRefs.add(dedupeKey);
     const { direction: _oldDir, ...restKnown } = known;
     kept.push({
       ...restKnown,
@@ -253,7 +274,11 @@ function sanitizeExtraLinks(
  * only items it had, a link keeps its target but may change its relation or direction, and a summary or tag may be
  * reworded.
  */
-export function narrowPatch(original: Record<string, unknown>, edited: unknown): Record<string, unknown> {
+export function narrowPatch(
+  original: Record<string, unknown>,
+  edited: unknown,
+  sourceRef?: string,
+): Record<string, unknown> {
   const next = asRecord(edited);
   const result: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(original)) {
@@ -304,7 +329,7 @@ export function narrowPatch(original: Record<string, unknown>, edited: unknown):
           .filter((link) => typeof link.key === "string")
           .map((link) => [link.key as string, link] as const),
       );
-      const kept = sanitizeReviewLinks(proposed, byKey);
+      const kept = sanitizeReviewLinks(proposed, byKey, sourceRef);
       if (kept.length > 0) result[field] = kept;
       continue;
     }
@@ -506,7 +531,7 @@ export async function applyProposal(
     const proposal =
       edits === undefined
         ? { ...loaded, patch: { ...loaded.patch } }
-        : { ...loaded, patch: narrowPatch(loaded.patch, edits) };
+        : { ...loaded, patch: narrowPatch(loaded.patch, edits, `lore:${loaded.targetEntryId ?? ""}`) };
     const links = sanitizeExtraLinks(extraLinks, proposal.patch, `lore:${proposal.targetEntryId ?? ""}`);
     if (links.length > 0) {
       if (proposal.kind !== "update_entry") throw new CompendiumStoreError("Extra links need an existing entry", 400);

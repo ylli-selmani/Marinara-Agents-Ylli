@@ -2672,6 +2672,7 @@ async function groupingGestureCases() {
         group?.label?.trim() || `${family[0]!.toUpperCase()}${family.slice(1)}s`,
       categoryIconComponent: () => "icon",
     },
+    "./host-components": { confirmWithHostOrBrowser: async () => true },
     "./graph-navigation": { pushGraphHistory, pruneGraphHistory },
     "../../../../shared/src/features/agents/lorebook-manager/graph-model.js": graphHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
@@ -2776,6 +2777,24 @@ async function groupingGestureCases() {
   assert.equal(node(entries[1]!.ref).props.bulkSelected, false);
   button("Select").props.onClick();
   tree = render();
+  // Middle-click pan inside Select mode pans without drawing a marquee or changing selection.
+  const preMiddlePanTransform = all(tree).find(
+    (element) => typeof element.props.transform === "string" && element.props.transform.startsWith("translate("),
+  )!.props.transform;
+  canvas().props.onPointerDown({ ...event(10, 10), button: 1, buttons: 4 });
+  canvas().props.onPointerMove({ ...event(60, 40), button: 1, buttons: 4 });
+  tree = render();
+  assert.ok(
+    !all(tree).some((element) => "data-lm-graph-marquee" in element.props),
+    "middle-click never starts marquee",
+  );
+  const postMiddlePanTransform = all(tree).find(
+    (element) => typeof element.props.transform === "string" && element.props.transform.startsWith("translate("),
+  )!.props.transform;
+  assert.notEqual(postMiddlePanTransform, preMiddlePanTransform, "middle-click pan moves canvas view in Select mode");
+  canvas().props.onPointerUp({ ...event(60, 40), button: 1, buttons: 0 });
+  tree = render();
+
   canvas().props.onPointerDown(event(-10000, -10000));
   canvas().props.onPointerMove(event(10000, 10000));
   tree = render();
@@ -2861,6 +2880,7 @@ async function groupingGestureCases() {
   assert.ok(entries.every((entry) => !node(entry.ref).props.bulkSelected));
   button("Select").props.onClick();
   tree = render();
+
   canvas().props.onPointerDown(event(-10000, -10000));
   canvas().props.onPointerMove(event(10000, 10000));
   canvas().props.onPointerCancel(event(10000, 10000));
@@ -2874,6 +2894,17 @@ async function groupingGestureCases() {
   tree = render();
   assert.ok(!all(tree).some((element) => "data-lm-graph-frame" in element.props));
   assert.deepEqual(payload, original, "all grouping and drag actions leave Engine entries intact");
+
+  // hiddenGroupIds + placement filters lore entries by resolved custom category.
+  const customPlacement = placementHelpers.normalizePlacementSettings({
+    groups: [{ id: "quests-plus", label: "Quests+", custom: true, tags: ["event"] }],
+  });
+  const evNode: LmEntryNode = { ...entries[0]!, id: "ev-1", ref: "lore:ev-1", tag: "event", family: "quest" };
+  const hiddenCustom = buildLorebookGraph(
+    { lorebooks: [], nodes: [evNode, card], explicitEdges: [], mentionEdges: [], danglingRelationshipCount: 0 },
+    { hiddenGroupIds: new Set(["quests-plus"]), placement: customPlacement },
+  );
+  assert.ok(!hiddenCustom.nodes.some((n) => n.ref === evNode.ref), "hiddenGroupIds hides custom-category entries");
 }
 
 Promise.all([

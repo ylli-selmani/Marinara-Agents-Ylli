@@ -1,4 +1,5 @@
 import { formatEntityRef, representedEntityRefs } from "./entity-ref.js";
+import { resolveEntryPlacementGroup } from "./placement.js";
 import type {
   EntityFamily,
   LmBookNode,
@@ -366,8 +367,13 @@ export function buildLorebookGraph(payload: LmGraphPayload, filters: LmGraphFilt
       if (!showPersonas) continue;
     }
     if (node.nodeType === "lore") {
-      const families = [node.family, ...node.secondaryFamilies];
-      if (filters.hiddenFamilies && families.every((family) => filters.hiddenFamilies!.has(family))) continue;
+      if (filters.hiddenGroupIds && filters.hiddenGroupIds.size > 0 && filters.placement) {
+        const groupId = resolveEntryPlacementGroup(node, filters.placement).id;
+        if (filters.hiddenGroupIds.has(groupId)) continue;
+      } else {
+        const families = [node.family, ...node.secondaryFamilies];
+        if (filters.hiddenFamilies && families.every((family) => filters.hiddenFamilies!.has(family))) continue;
+      }
     } else if (filters.hiddenFamilies?.has(node.family)) {
       continue;
     }

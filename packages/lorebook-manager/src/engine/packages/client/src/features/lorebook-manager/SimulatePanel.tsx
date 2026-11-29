@@ -28,7 +28,7 @@ export interface SimulatePanelProps {
   managedLorebookIds: ReadonlySet<string>;
   config: LmRetrievalInput;
   onChangeConfig: (next: LmRetrievalInput) => void;
-  savingRef: string | null;
+  savingRefs: ReadonlySet<string>;
   onOpenLorebook?: (lorebookId: string, entryId?: string) => void;
   onUpdateEntry: (entry: LmEntryNode, patch: LmEntryPatch) => Promise<void>;
   onHighlightOnGraph: (highlight: SimGraphHighlight) => void;
@@ -121,7 +121,7 @@ export function SimulatePanel({
   managedLorebookIds,
   config,
   onChangeConfig,
-  savingRef,
+  savingRefs,
   onOpenLorebook,
   onUpdateEntry,
   onHighlightOnGraph,
@@ -586,7 +586,7 @@ export function SimulatePanel({
       <EntryReaderModal
         node={readerNode}
         initialMode={readerState?.mode ?? "read"}
-        saving={Boolean(readerNode && savingRef === readerNode.ref)}
+        saving={Boolean(readerNode && savingRefs.has(readerNode.ref))}
         onClose={() => setReaderState(null)}
         onOpenLorebook={onOpenLorebook}
         onUpdateEntry={onUpdateEntry}

@@ -1,3 +1,4 @@
+import { pushGraphHistory, pruneGraphHistory, type GraphNavState } from "./graph-navigation";
 import { LmSelect } from "./LmSelect";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -603,7 +604,7 @@ export interface LorebookGraphProps {
   simHighlight?: SimGraphHighlight | null;
   onClearSimHighlight?: () => void;
   onBackToSimulate?: () => void;
-  savingRef: string | null;
+  savingRefs: ReadonlySet<string>;
   onSaveRelationships: (entry: LmEntryNode, nextRelationships: Record<string, string>) => Promise<boolean>;
   onBatchSaveRelationships: (
     updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }>,
@@ -627,7 +628,7 @@ export function LorebookGraph({
   simHighlight,
   onClearSimHighlight,
   onBackToSimulate,
-  savingRef,
+  savingRefs,
   onSaveRelationships,
   onBatchSaveRelationships,
   onUpdateEntry,
@@ -688,8 +689,7 @@ export function LorebookGraph({
   const [view, setView] = useState<GraphView>({ k: 1, x: 0, y: 0 });
   const [size, setSize] = useState({ w: 800, h: 520 });
   const [measured, setMeasured] = useState(false);
-  const [navHistory, setNavHistory] = useState<string[]>([]);
-  const [navIndex, setNavIndex] = useState(-1);
+  const [navState, setNavState] = useState<GraphNavState>({ history: [], index: -1 });
   const [readerState, setReaderState] = useState<{ ref: string; mode: "read" | "edit" } | null>(null);
   const [showLegend, setShowLegend] = useState(false);
 
@@ -720,39 +720,23 @@ export function LorebookGraph({
         return;
       }
       if (mode === "push") {
-        setNavHistory((prev) => {
-          if (prev[navIndex] === ref) return prev;
-          const next = [...prev.slice(0, navIndex + 1), ref];
-          setNavIndex(next.length - 1);
-          return next;
-        });
+        setNavState((prev) => pushGraphHistory(prev, ref));
       }
       onSelectNodeRef(ref);
     },
-    [navIndex, onSelectNodeRef],
+    [onSelectNodeRef],
   );
 
   // A new Compendium or library scope drops history entries that no longer exist in it.
   useEffect(() => {
     const present = new Set(payload.nodes.map((node) => node.ref));
-    setNavHistory((prev) => {
-      if (prev.every((ref) => present.has(ref))) return prev;
-      setNavIndex(-1);
-      return [];
-    });
+    setNavState((prev) => pruneGraphHistory(prev, present));
   }, [payload.nodes]);
 
   useEffect(() => {
     if (!selectedNodeRef) return;
-    setNavHistory((prev) => {
-      if (prev.length === 0) {
-        setNavIndex(0);
-        return [selectedNodeRef];
-      }
-      if (prev[navIndex] === selectedNodeRef) return prev;
-      return prev;
-    });
-  }, [selectedNodeRef, navIndex]);
+    setNavState((prev) => pushGraphHistory(prev, selectedNodeRef));
+  }, [selectedNodeRef]);
 
   useEffect(() => {
     if (!readerState && !showLegend && !expanded) return;
@@ -1421,8 +1405,8 @@ export function LorebookGraph({
       return next;
     });
 
-  const canGoBack = navIndex > 0;
-  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
+  const canGoBack = navState.index > 0;
+  const canGoForward = navState.index >= 0 && navState.index < navState.history.length - 1;
   const focusNodeName = focusRef ? allNodesByRef.get(focusRef)?.name : null;
   const pinnedCount = Object.keys(pinnedPositions).filter((ref) => !seats.has(ref)).length;
   const readerNode = readerState ? (allNodesByRef.get(readerState.ref) ?? null) : null;
@@ -1452,15 +1436,15 @@ export function LorebookGraph({
       canGoForward={canGoForward}
       onGoBack={() => {
         if (!canGoBack) return;
-        const prevIndex = navIndex - 1;
-        setNavIndex(prevIndex);
-        navigateTo(navHistory[prevIndex] ?? null, "history");
+        const prevIndex = navState.index - 1;
+        setNavState((prev) => ({ ...prev, index: Math.max(0, prev.index - 1) }));
+        navigateTo(navState.history[prevIndex] ?? null, "history");
       }}
       onGoForward={() => {
         if (!canGoForward) return;
-        const nextIdx = navIndex + 1;
-        setNavIndex(nextIdx);
-        navigateTo(navHistory[nextIdx] ?? null, "history");
+        const nextIdx = navState.index + 1;
+        setNavState((prev) => ({ ...prev, index: Math.min(prev.history.length - 1, prev.index + 1) }));
+        navigateTo(navState.history[nextIdx] ?? null, "history");
       }}
       onFocusHere={(ref) => {
         setFocusPick(ref);
@@ -1472,7 +1456,7 @@ export function LorebookGraph({
       onOpenCharacter={onOpenCharacter}
       onOpenPersona={onOpenPersona}
       onToggleCollapseLorebook={onToggleCollapseLorebook}
-      savingRef={savingRef}
+      savingRefs={savingRefs}
       onSaveRelationships={onSaveRelationships}
       onBatchSaveRelationships={onBatchSaveRelationships}
       onUpdateEntry={onUpdateEntry}
@@ -2051,7 +2035,7 @@ export function LorebookGraph({
       <EntryReaderModal
         node={readerNode}
         initialMode={readerState?.mode ?? "read"}
-        saving={Boolean(readerNode && savingRef === readerNode.ref)}
+        saving={Boolean(readerNode && savingRefs.has(readerNode.ref))}
         onClose={() => setReaderState(null)}
         onOpenLorebook={onOpenLorebook}
         onOpenCharacter={onOpenCharacter}

@@ -1,4 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { transformSync } from "esbuild";
+import type { useEntryMutations } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/useEntryMutations.js";
+import {
+  pushGraphHistory,
+  pruneGraphHistory,
+  type GraphNavState,
+} from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/graph-navigation.js";
+import { parseCommaSeparatedList } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/entry-utils.js";
+
 import {
   LM_RELATIONS,
   LM_RELATION_VALUES,
@@ -43,6 +53,28 @@ import type {
   LmGraphNode,
   LmGraphPayload,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+
+// History transitions are repeatable without mutating their input, including updater replay.
+const emptyHistory: GraphNavState = { history: [], index: -1 };
+const firstHistory = pushGraphHistory(emptyHistory, "lore:a");
+assert.deepEqual(emptyHistory, { history: [], index: -1 });
+assert.deepEqual(pushGraphHistory(emptyHistory, "lore:a"), firstHistory);
+assert.equal(pushGraphHistory(firstHistory, "lore:a"), firstHistory);
+const secondHistory = pushGraphHistory(firstHistory, "lore:b");
+const backHistory = { ...secondHistory, index: 0 };
+assert.equal(pushGraphHistory(backHistory, "lore:a"), backHistory, "Back selection sync keeps forward history");
+const forwardHistory = { ...backHistory, index: 1 };
+assert.equal(pushGraphHistory(forwardHistory, "lore:b"), forwardHistory);
+assert.deepEqual(pushGraphHistory(backHistory, "lore:c"), { history: ["lore:a", "lore:c"], index: 1 });
+assert.deepEqual(pushGraphHistory(secondHistory, "lore:external"), {
+  history: ["lore:a", "lore:b", "lore:external"],
+  index: 2,
+});
+assert.equal(pruneGraphHistory(secondHistory, new Set(["lore:a", "lore:b"])), secondHistory);
+assert.deepEqual(pruneGraphHistory(secondHistory, new Set(["lore:a"])), emptyHistory);
+assert.deepEqual(secondHistory, { history: ["lore:a", "lore:b"], index: 1 });
+assert.deepEqual(parseCommaSeparatedList("  lore , , faction, lore  ,"), ["lore", "faction", "lore"]);
+assert.deepEqual(parseCommaSeparatedList(" ,  , "), []);
 
 // ── EntityRef parsing and relationship keys ───────────────────────────────────
 assert.deepEqual(parseEntityRef("entry-123"), { kind: "lore", id: "entry-123", ref: "lore:entry-123" });
@@ -1470,7 +1502,100 @@ async function runStoreChecks() {
   assert.equal((await listCompendiums(store)).length, 0);
 }
 
-runStoreChecks()
+// Use the same isolated-module approach as the Select regression: no React or Engine host needed.
+async function runMutationChecks() {
+  let counts = new Map<string, number>();
+  const requests: ReturnType<typeof Promise.withResolvers<void>>[] = [];
+  const errors: string[] = [];
+  const request = () => {
+    const deferred = Promise.withResolvers<void>();
+    requests.push(deferred);
+    return deferred.promise;
+  };
+  const source = readFileSync(
+    "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/useEntryMutations.ts",
+    "utf8",
+  );
+  const { code } = transformSync(source, { loader: "ts", format: "cjs" });
+  const module = { exports: {} as { useEntryMutations: typeof useEntryMutations } };
+  new Function("require", "module", "exports", code)(
+    (name: string) => {
+      if (name === "react")
+        return {
+          useMemo: (fn: () => unknown) => fn(),
+          useState: () => [
+            counts,
+            (update: (prev: Map<string, number>) => Map<string, number>) => {
+              const before = [...counts];
+              const next = update(counts);
+              assert.deepEqual([...counts], before, "Busy updater must not mutate its input");
+              assert.deepEqual(update(counts), next, "Busy updater replay must produce the same counts");
+              counts = next;
+            },
+          ],
+        };
+      if (name === "@tanstack/react-query")
+        return {
+          useQueryClient: () => ({
+            isFetching: () => 0,
+            setQueriesData: () => undefined,
+            invalidateQueries: () => undefined,
+          }),
+        };
+      if (name === "sonner")
+        return { toast: { success: () => undefined, error: (message: string) => errors.push(message) } };
+      if (name === "./api")
+        return {
+          lmQueryKeys: { graphRoot: ["lorebook-manager", "graph"] },
+          patchEntryRelationships: request,
+          patchLorebookEntry: request,
+        };
+      if (name.endsWith("/entity-ref.js")) return { parseEntityRef, isImpliedMutualLink };
+      if (name.endsWith("/graph-model.js")) return { classifyEntryWithFallback };
+      throw new Error(`Unexpected mutation import: ${name}`);
+    },
+    module,
+    module.exports,
+  );
+  const render = () => module.exports.useEntryMutations();
+  const entry = nodes[0] as LmEntryNode;
+  const other = nodes[1] as LmEntryNode;
+  assert.equal(await render().batchSaveRelationships([]), true);
+  assert.equal(requests.length, 0);
+  const batch = render().batchSaveRelationships([
+    { entry, relationships: {} },
+    { entry: other, relationships: {} },
+  ]);
+  const overlapping = render().saveRelationships(other, {});
+  const edit = render().updateEntry(other, { tag: "lore" });
+  assert.deepEqual([...render().savingRefs], [entry.ref, other.ref], "Every touched batch entry is busy");
+  requests[0].resolve();
+  requests[1].resolve();
+  assert.equal(await batch, true);
+  assert.deepEqual([...render().savingRefs], [other.ref], "Batch completion preserves overlapping saves");
+  requests[2].reject(new Error("Link failed"));
+  assert.equal(await overlapping, false);
+  assert.equal(render().savingRefs.has(other.ref), true, "Failed links preserve an active entry edit");
+  requests[3].reject(new Error("Edit failed"));
+  await assert.rejects(edit, /Edit failed/);
+  assert.equal(render().savingRefs.size, 0);
+  const partial = render().batchSaveRelationships([
+    { entry, relationships: {} },
+    { entry, relationships: {} },
+  ]);
+  requests[4].resolve();
+  requests[5].reject(new Error("Second update failed"));
+  assert.equal(await partial, false);
+  assert.equal(render().savingRefs.size, 0, "Duplicate refs balance after partial batch failure");
+  await module.exports
+    .useEntryMutations(() => {
+      throw new Error("Host refresh failed");
+    })
+    .notifyLorebooksChanged();
+  assert.ok(errors.includes("Saved, but Marinara Engine couldn't refresh its lorebook list."));
+}
+
+Promise.all([runStoreChecks(), runMutationChecks()])
   .then(() => {
     console.log("lorebook-manager-graph.regression: all assertions passed");
   })

@@ -21,19 +21,11 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import {
-  isImpliedMutualLink,
-  parseEntityRef,
-} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
-import {
-  buildLorebookGraph,
-  classifyEntryWithFallback,
-} from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
+import { buildLorebookGraph } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmCompendium,
   LmEntityNode,
   LmEntryNode,
-  LmGraphEdge,
   LmGraphPayload,
   LmRecallSettings,
   LmRetrievalInput,
@@ -49,19 +41,17 @@ import {
   fetchProposals,
   fetchSettings,
   lmQueryKeys,
-  patchEntryRelationships,
-  patchLorebookEntry,
   setChatCompendiumBindingApi,
   updateCompendiumApi,
   type LmCompendiumSavePayload,
-  type LmEntryPatch,
 } from "./api";
 import { ActivityPanel } from "./ActivityPanel";
 import { CompendiumModal } from "./CompendiumModal";
 import { CreateEntryModal } from "./EntryReaderModal";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 import { FAMILY_META, LorebookGraph } from "./LorebookGraph";
-import { ReviewPanel } from "./ReviewPanel";
+import { ReviewPanel, type ReviewDraftCache } from "./ReviewPanel";
+import { useEntryMutations } from "./useEntryMutations";
 import { SettingsPanel } from "./SettingsPanel";
 import { SimulatePanel, type SimGraphHighlight } from "./SimulatePanel";
 import type { CapabilityProps } from "./types";
@@ -113,95 +103,6 @@ const LIBRARY_STYLE = `
 }
 `;
 
-function pairKey(a: string, b: string): string {
-  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-}
-
-function applyOptimisticEntryUpdate(
-  payload: LmGraphPayload | undefined,
-  entryId: string,
-  patch: LmEntryPatch,
-): LmGraphPayload | undefined {
-  if (!payload || !Array.isArray(payload.nodes)) return payload;
-  let changed = false;
-  const nodes = payload.nodes.map((node) => {
-    if (node.nodeType !== "lore" || node.id !== entryId) return node;
-    changed = true;
-    const nextTag = patch.tag !== undefined ? patch.tag.trim() : node.tag;
-    const classification = classifyEntryWithFallback(nextTag, node.lorebookCategory);
-    return {
-      ...node,
-      name: patch.name !== undefined ? patch.name : node.name,
-      description: patch.description !== undefined ? patch.description : node.description,
-      content: patch.content !== undefined ? patch.content : node.content,
-      keys: patch.keys !== undefined ? patch.keys : node.keys,
-      secondaryKeys: patch.secondaryKeys !== undefined ? patch.secondaryKeys : node.secondaryKeys,
-      tag: nextTag,
-      family: classification.family,
-      secondaryFamilies: classification.secondaryFamilies,
-      inferredFamily: classification.inferredFamily,
-      enabled: patch.enabled !== undefined ? patch.enabled : node.enabled,
-      constant: patch.constant !== undefined ? patch.constant : node.constant,
-      selective: patch.selective !== undefined ? patch.selective : node.selective,
-      selectiveLogic:
-        patch.selectiveLogic !== undefined
-          ? patch.selectiveLogic === "and_all"
-            ? "andAll"
-            : patch.selectiveLogic === "or"
-              ? "orAny"
-              : patch.selectiveLogic === "not"
-                ? "notAny"
-                : patch.selectiveLogic === "not_all"
-                  ? "notAll"
-                  : "andAny"
-          : node.selectiveLogic,
-      characterFilterMode:
-        patch.characterFilterMode !== undefined ? patch.characterFilterMode : node.characterFilterMode,
-      characterFilterIds: patch.characterFilterIds !== undefined ? patch.characterFilterIds : node.characterFilterIds,
-      relationships: patch.relationships !== undefined ? patch.relationships : node.relationships,
-    };
-  });
-  return changed ? { ...payload, nodes } : payload;
-}
-
-function applyOptimisticRelationships(
-  payload: LmGraphPayload | undefined,
-  updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }>,
-): LmGraphPayload | undefined {
-  if (!payload || !Array.isArray(payload.nodes) || updates.length === 0) return payload;
-  const relByRef = new Map(updates.map((item) => [item.entry.ref, item.relationships]));
-  const nodes = payload.nodes.map((node) => {
-    if (node.nodeType !== "lore") return node;
-    const nextRels = relByRef.get(node.ref);
-    return nextRels ? { ...node, relationships: nextRels } : node;
-  });
-
-  const nodeRefs = new Set(nodes.map((node) => node.ref));
-  const explicitEdges: LmGraphEdge[] = payload.explicitEdges.filter((edge) => !relByRef.has(edge.sourceRef));
-  for (const [sourceRef, rels] of relByRef) {
-    // Every cached graph scope gets this merge; skip entries this scope doesn't show.
-    if (!nodeRefs.has(sourceRef)) continue;
-    for (const [rawTarget, relation] of Object.entries(rels)) {
-      const parsed = parseEntityRef(rawTarget);
-      if (!parsed || !nodeRefs.has(parsed.ref)) continue;
-      explicitEdges.push({
-        kind: "explicit",
-        sourceRef,
-        targetRef: parsed.ref,
-        relation,
-        ...(isImpliedMutualLink(parsed.ref, relation) ? { bidirectional: true } : {}),
-      });
-    }
-  }
-
-  const explicitPairs = new Set(explicitEdges.map((edge) => pairKey(edge.sourceRef, edge.targetRef)));
-  const mentionEdges = payload.mentionEdges.filter(
-    (edge) => !explicitPairs.has(pairKey(edge.sourceRef, edge.targetRef)),
-  );
-
-  return { ...payload, nodes, explicitEdges, mentionEdges };
-}
-
 function readStoredManagedBooks(): string[] | null {
   if (typeof window === "undefined") return null;
   try {
@@ -231,7 +132,9 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   const [managedLorebookIds, setManagedLorebookIds] = useState<string[] | null>(() => readStoredManagedBooks());
   const [collapsedLorebookIds, setCollapsedLorebookIds] = useState<Set<string>>(() => new Set());
   const [selectedNodeRef, setSelectedNodeRef] = useState<string | null>(null);
-  const [savingRef, setSavingRef] = useState<string | null>(null);
+  const { savingRefs, saveRelationships, batchSaveRelationships, updateEntry, notifyLorebooksChanged } =
+    useEntryMutations(props.onLorebooksChanged);
+  const reviewDraftCache = useRef<ReviewDraftCache>(new Map());
   const [selectedCompendiumId, setSelectedCompendiumId] = useState<string | null>(null);
   const [compendiumModal, setCompendiumModal] = useState<{ open: boolean; editing: LmCompendium | null }>({
     open: false,
@@ -574,98 +477,6 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
       toast.error(error instanceof Error ? error.message : "Could not update chat binding");
     } finally {
       setBindingBusy(false);
-    }
-  };
-
-  const handleBatchSaveRelationships = async (
-    updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }>,
-  ): Promise<boolean> => {
-    if (updates.length === 0) return true;
-    setSavingRef(updates[0]!.entry.ref);
-    try {
-      // A graph GET already in flight would land after the optimistic merge and revert it.
-      const graphWasFetching = queryClient.isFetching({ queryKey: lmQueryKeys.graphRoot }) > 0;
-      if (graphWasFetching) await queryClient.cancelQueries({ queryKey: lmQueryKeys.graphRoot });
-      const results = await Promise.allSettled(
-        updates.map(({ entry, relationships }) => patchEntryRelationships(entry.lorebookId, entry.id, relationships)),
-      );
-      const succeededUpdates: typeof updates = [];
-      const failureReasons: string[] = [];
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled") {
-          succeededUpdates.push(updates[index]!);
-        } else {
-          failureReasons.push(result.reason instanceof Error ? result.reason.message : "Could not save lorebook links");
-        }
-      });
-
-      if (succeededUpdates.length > 0) {
-        const hadRemoved = succeededUpdates.some(({ entry, relationships }) =>
-          Object.keys(entry.relationships).some((key) => !(key in relationships)),
-        );
-        queryClient.setQueriesData<LmGraphPayload>({ queryKey: lmQueryKeys.graphRoot }, (current) =>
-          applyOptimisticRelationships(current, succeededUpdates),
-        );
-        if (hadRemoved || failureReasons.length > 0 || graphWasFetching) {
-          void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-        }
-        void notifyLorebooksChanged();
-      } else if (graphWasFetching) {
-        void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-      }
-
-      if (failureReasons.length === 0) {
-        toast.success(
-          updates.length === 1 ? `Updated links for ${updates[0]!.entry.name}` : "Updated bidirectional link",
-        );
-      } else if (succeededUpdates.length > 0) {
-        toast.error(
-          `Saved ${succeededUpdates.length} of ${updates.length} link updates; refreshed to resync. ${failureReasons[0]}`,
-        );
-      } else {
-        toast.error(failureReasons[0] ?? "Could not save lorebook links");
-      }
-      return failureReasons.length === 0;
-    } finally {
-      setSavingRef(null);
-    }
-  };
-
-  /** Host refresh after a save; its failure must not be reported as a failed save. */
-  const notifyLorebooksChanged = async () => {
-    try {
-      await props.onLorebooksChanged?.();
-    } catch {
-      toast.error("Saved, but Marinara Engine couldn't refresh its lorebook list.");
-    }
-  };
-
-  const handleSaveRelationships = async (entry: LmEntryNode, nextRelationships: Record<string, string>) => {
-    return handleBatchSaveRelationships([{ entry, relationships: nextRelationships }]);
-  };
-
-  const handleUpdateEntry = async (entry: LmEntryNode, patch: LmEntryPatch) => {
-    const needsMentionRescan =
-      patch.name !== undefined ||
-      patch.keys !== undefined ||
-      patch.content !== undefined ||
-      patch.description !== undefined;
-    setSavingRef(entry.ref);
-    try {
-      await patchLorebookEntry(entry.lorebookId, entry.id, patch);
-      queryClient.setQueriesData<LmGraphPayload>({ queryKey: lmQueryKeys.graphRoot }, (current) =>
-        applyOptimisticEntryUpdate(current, entry.id, patch),
-      );
-      if (needsMentionRescan) {
-        void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-      }
-      void notifyLorebooksChanged();
-      toast.success(`Saved ${patch.name ?? entry.name}`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not save lorebook entry");
-      throw error;
-    } finally {
-      setSavingRef(null);
     }
   };
 
@@ -1209,10 +1020,10 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 simHighlight={simHighlight}
                 onClearSimHighlight={() => setSimHighlight(null)}
                 onBackToSimulate={() => setView("simulate")}
-                savingRef={savingRef}
-                onSaveRelationships={handleSaveRelationships}
-                onBatchSaveRelationships={handleBatchSaveRelationships}
-                onUpdateEntry={handleUpdateEntry}
+                savingRefs={savingRefs}
+                onSaveRelationships={saveRelationships}
+                onBatchSaveRelationships={batchSaveRelationships}
+                onUpdateEntry={updateEntry}
               />
             ) : view === "activity" ? (
               <ActivityPanel
@@ -1227,6 +1038,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               <SettingsPanel compendiums={compendiums} />
             ) : view === "review" ? (
               <ReviewPanel
+                draftCache={reviewDraftCache.current}
                 payload={payload}
                 compendium={activeCompendium}
                 onInspectNode={(ref) => {
@@ -1240,9 +1052,9 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 managedLorebookIds={managedSet}
                 config={simConfig}
                 onChangeConfig={setSimConfig}
-                savingRef={savingRef}
+                savingRefs={savingRefs}
                 onOpenLorebook={props.onOpenLorebook}
-                onUpdateEntry={handleUpdateEntry}
+                onUpdateEntry={updateEntry}
                 onHighlightOnGraph={(highlight) => {
                   setSimHighlight(highlight);
                   setView("graph");

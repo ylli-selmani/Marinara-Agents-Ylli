@@ -1,3 +1,4 @@
+import { parseCommaSeparatedList } from "./entry-utils";
 import { LmSelect } from "./LmSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -60,13 +61,6 @@ export interface EntryReaderModalProps {
   onOpenCharacter?: (characterId: string) => void;
   onOpenPersona?: (personaId: string) => void;
   onUpdateEntry: (entry: LmEntryNode, patch: LmEntryPatch) => Promise<void>;
-}
-
-function parseKeywords(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
 }
 
 export function EntryReaderModal({
@@ -183,8 +177,8 @@ export function EntryReaderModal({
     const patch: LmEntryPatch = {};
     if (name !== base.name) patch.name = name.trim() || node.name;
     if (tag !== base.tag) patch.tag = tag.trim();
-    if (keysText !== base.keysText) patch.keys = parseKeywords(keysText);
-    if (secondaryKeysText !== base.secondaryKeysText) patch.secondaryKeys = parseKeywords(secondaryKeysText);
+    if (keysText !== base.keysText) patch.keys = parseCommaSeparatedList(keysText);
+    if (secondaryKeysText !== base.secondaryKeysText) patch.secondaryKeys = parseCommaSeparatedList(secondaryKeysText);
     if (description !== base.description) patch.description = description;
     if (content !== base.content) patch.content = content;
     if (enabled !== base.enabled) patch.enabled = enabled;
@@ -676,8 +670,8 @@ export function CreateEntryModal({
         lorebookId,
         name: name.trim(),
         tag: tag.trim(),
-        keys: parseKeywords(keysText),
-        secondaryKeys: parseKeywords(secondaryKeysText),
+        keys: parseCommaSeparatedList(keysText),
+        secondaryKeys: parseCommaSeparatedList(secondaryKeysText),
         selective,
         selectiveLogic,
         description,

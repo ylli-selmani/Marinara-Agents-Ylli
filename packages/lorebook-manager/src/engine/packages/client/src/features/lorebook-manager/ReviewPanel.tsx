@@ -1,6 +1,6 @@
 import { normalizeFieldEdits } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { LmSelect } from "./LmSelect";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Check, CheckCheck, Loader2, Network, Plus, Redo2, RotateCcw, Sparkles, X } from "lucide-react";
@@ -35,6 +35,7 @@ import { useFillHeight } from "./useFillHeight";
 
 export interface ReviewPanelProps {
   payload: LmGraphPayload | null;
+  draftCache?: ReviewDraftCache;
   /** The Compendium open in the manager: Tidy entries runs over its books. */
   compendium: LmCompendium | null;
   onInspectNode: (ref: string) => void;
@@ -99,7 +100,10 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
  * Your trims per suggestion version, kept while Lorebook Manager stays open: leaving Review and coming back (or a
  * refetch that redraws the list) shows the card as you left it.
  */
-const draftCache = new Map<string, { draft: Record<string, unknown>; dropped: string[]; extraLinks: ReviewLink[] }>();
+export type ReviewDraftCache = Map<
+  string,
+  { draft: Record<string, unknown>; dropped: string[]; extraLinks: ReviewLink[] }
+>;
 const draftKey = (proposal: LmProposal) => `${proposal.id}:${proposal.revision}`;
 
 function formatValue(value: unknown, field?: string): string {
@@ -297,6 +301,7 @@ function FieldValue({
 }
 
 function ProposalCard({
+  draftCache,
   proposal,
   current,
   lorebookName,
@@ -305,6 +310,7 @@ function ProposalCard({
   onDecide,
   onInspectNode,
 }: {
+  draftCache: ReviewDraftCache;
   proposal: LmProposal;
   current: LmEntryNode | null;
   lorebookName: string;
@@ -330,7 +336,7 @@ function ProposalCard({
   useEffect(() => {
     if (edited || hasExtras) draftCache.set(draftKey(proposal), { draft, dropped: [...dropped], extraLinks });
     else draftCache.delete(draftKey(proposal));
-  }, [draft, dropped, extraLinks, edited, hasExtras, proposal]);
+  }, [draftCache, draft, dropped, extraLinks, edited, hasExtras, proposal]);
   const kept = Object.fromEntries(
     Object.entries(draft).filter(([field, value]) => !dropped.has(field) && !isBlank(value)),
   );
@@ -627,7 +633,9 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
   );
 }
 
-export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelProps) {
+export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: providedDraftCache }: ReviewPanelProps) {
+  const localDraftCache = useRef<ReviewDraftCache>(new Map());
+  const draftCache = providedDraftCache ?? localDraftCache.current;
   const fillRef = useFillHeight<HTMLDivElement>();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<LmProposalStatus>("pending");
@@ -853,6 +861,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
         <div className="space-y-1.5">
           {proposals.map((proposal) => (
             <ProposalCard
+              draftCache={draftCache}
               key={`${proposal.id}:${proposal.revision}`}
               proposal={proposal}
               current={proposal.targetEntryId ? (entriesById.get(proposal.targetEntryId) ?? null) : null}

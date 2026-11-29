@@ -1,3 +1,4 @@
+import { parseCommaSeparatedList } from "./entry-utils";
 import { StubEntryModal } from "./StubEntryModal";
 import { LmSelect } from "./LmSelect";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -64,13 +65,6 @@ function nodeSnippet(node: LmGraphNode | undefined): string {
   if (!node) return "";
   const raw = (node.description || (node.nodeType === "lore" ? node.content : "")).replace(/\s+/g, " ").trim();
   return raw.length > 220 ? `${raw.slice(0, 219)}…` : raw;
-}
-
-function parseTagList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
 }
 
 function findRawRelationshipKey(entry: LmEntryNode | null | undefined, targetRef: string): string | null {
@@ -150,7 +144,7 @@ export interface GraphInspectorProps {
   onOpenCharacter?: (characterId: string) => void;
   onOpenPersona?: (personaId: string) => void;
   onToggleCollapseLorebook: (lorebookId: string) => void;
-  savingRef: string | null;
+  savingRefs: ReadonlySet<string>;
   /** Resolves `true` only when every update was saved. */
   onSaveRelationships: (entry: LmEntryNode, nextRelationships: Record<string, string>) => Promise<boolean>;
   /** Resolves `true` only when every update was saved. */
@@ -182,7 +176,7 @@ export function GraphInspector({
   onOpenCharacter,
   onOpenPersona,
   onToggleCollapseLorebook,
-  savingRef,
+  savingRefs,
   onSaveRelationships,
   onBatchSaveRelationships,
   onUpdateEntry,
@@ -754,7 +748,7 @@ export function GraphInspector({
     clearEditingLinkIfCurrent(sourceRef, targetRef);
   };
 
-  const activeTags = activeNode.nodeType === "lore" ? parseTagList(activeNode.tag) : [];
+  const activeTags = activeNode.nodeType === "lore" ? parseCommaSeparatedList(activeNode.tag) : [];
   const primaryTag = activeTags[0] ?? "";
   const extraTagChoices = TAG_OVERRIDES.filter((token) => token && !activeTags.includes(token));
 
@@ -830,7 +824,7 @@ export function GraphInspector({
         </button>
         <button
           type="button"
-          disabled={!eligibility.allowed || savingRef === targetOwnerRef}
+          disabled={!eligibility.allowed || savingRefs.has(targetOwnerRef)}
           title={
             eligibility.reason ??
             (promoteDirection === "both"
@@ -976,7 +970,7 @@ export function GraphInspector({
               <span>Tag:</span>
               <LmSelect
                 label="Entry primary tag override"
-                disabled={savingRef === activeNode.ref}
+                disabled={savingRefs.has(activeNode.ref)}
                 value={TAG_OVERRIDES.includes(primaryTag as (typeof TAG_OVERRIDES)[number]) ? primaryTag : "__custom__"}
                 onChange={(nextValue) => {
                   const nextFirst = nextValue;
@@ -999,7 +993,7 @@ export function GraphInspector({
             {extraTagChoices.length > 0 ? (
               <LmSelect
                 label="Add secondary tag"
-                disabled={savingRef === activeNode.ref}
+                disabled={savingRefs.has(activeNode.ref)}
                 value=""
                 onChange={(nextValue) => {
                   const extra = nextValue;
@@ -1036,7 +1030,7 @@ export function GraphInspector({
                 <button
                   key={tagToken}
                   type="button"
-                  disabled={savingRef === activeNode.ref}
+                  disabled={savingRefs.has(activeNode.ref)}
                   title={`Remove tag "${tagToken}"`}
                   onClick={() => {
                     const remaining = activeTags.filter((t) => t !== tagToken);
@@ -1167,7 +1161,7 @@ export function GraphInspector({
                 key={`dedup-${card.id}`}
                 type="button"
                 aria-pressed={card.excluded}
-                disabled={savingRef === activeNode.ref}
+                disabled={savingRefs.has(activeNode.ref)}
                 title={
                   card.excluded
                     ? `Currently excluded while ${card.name} is active — click to allow`
@@ -1321,7 +1315,7 @@ export function GraphInspector({
                             </button>
                             <button
                               type="button"
-                              disabled={savingRef === effectiveOwner.ref}
+                              disabled={savingRefs.has(effectiveOwner.ref)}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove link to ${item.otherName}`}
                               onClick={() => void handleRemoveExplicit(effectiveOwner, item.outKey)}
@@ -1425,7 +1419,7 @@ export function GraphInspector({
                             </button>
                             <button
                               type="button"
-                              disabled={savingRef === effectiveOwner.ref}
+                              disabled={savingRefs.has(effectiveOwner.ref)}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove link to ${item.targetName}`}
                               onClick={() => void handleRemoveExplicit(effectiveOwner, item.key)}
@@ -1544,7 +1538,7 @@ export function GraphInspector({
                             </button>
                             <button
                               type="button"
-                              disabled={savingRef === item.sourceEntry.ref}
+                              disabled={savingRefs.has(item.sourceEntry.ref)}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove incoming link from ${item.sourceName}`}
                               onClick={() => void handleRemoveExplicit(item.sourceEntry!, item.keyOnSource)}
@@ -1643,7 +1637,7 @@ export function GraphInspector({
                 />
                 <button
                   type="button"
-                  disabled={!bindStubEntryRef || savingRef === bindStubEntryRef}
+                  disabled={!bindStubEntryRef || savingRefs.has(bindStubEntryRef)}
                   onClick={() => void handleBindStubEntry()}
                   className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-50"
                 >
@@ -1741,8 +1735,8 @@ export function GraphInspector({
               type="button"
               disabled={
                 !addTargetRef ||
-                savingRef === effectiveOwner.ref ||
-                (addTargetNode ? savingRef === addTargetNode.ref : false)
+                savingRefs.has(effectiveOwner.ref) ||
+                (addTargetNode ? savingRefs.has(addTargetNode.ref) : false)
               }
               onClick={() => void handleAddExplicit()}
               className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-50"

@@ -636,25 +636,38 @@ export function simulateLorebookRetrieval(
     stubToEntities.set(entry.ref, entities);
     for (const ref of entities) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), entry.ref]);
   }
-  const expandActiveRefs = (refs: Iterable<string>): Set<string> => {
-    const active = new Set(refs);
-    for (const ref of active) {
-      for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
-        active.add(equivalent);
-      }
-    }
-    return active;
-  };
-  const baseActiveRefs = expandActiveRefs([
-    ...[...activeCharSet].map((id) => `char:${id}`),
-    ...(activePersonaId ? [`persona:${activePersonaId}`] : []),
-    ...cardInheritedSeeds.keys(),
-  ]);
   const isNeedsSatisfied = (entry: LmEntryNode, activeRefs: ReadonlySet<string>): boolean => {
     const { targets, mode } = entryNeedsGates(entry.relationships);
     const active = (ref: string) => ref !== entry.ref && activeRefs.has(ref);
     return targets.length === 0 || (mode === "any" ? targets.some(active) : targets.every(active));
   };
+  const deferredCardSeeds = new Map<string, string>();
+  const expandActiveRefs = (refs: Iterable<string>): Set<string> => {
+    const active = new Set(refs);
+    for (const ref of active) {
+      for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
+        if (!deferredCardSeeds.has(equivalent)) active.add(equivalent);
+      }
+    }
+    return active;
+  };
+  const cardEntityRefs = [
+    ...[...activeCharSet].map((id) => `char:${id}`),
+    ...(activePersonaId ? [`persona:${activePersonaId}`] : []),
+  ];
+  let cardNeedsChanged = true;
+  while (cardNeedsChanged) {
+    cardNeedsChanged = false;
+    const active = expandActiveRefs([...cardEntityRefs, ...cardInheritedSeeds.keys()]);
+    for (const [ref, cardName] of cardInheritedSeeds) {
+      const stub = entriesByRef.get(ref);
+      if (!stub || isNeedsSatisfied(stub, active)) continue;
+      cardInheritedSeeds.delete(ref);
+      deferredCardSeeds.set(ref, cardName);
+      cardNeedsChanged = true;
+    }
+  }
+  const baseActiveRefs = expandActiveRefs([...cardEntityRefs, ...cardInheritedSeeds.keys()]);
   const allNodesByRef = new Map(payload.nodes.map((node) => [node.ref, node]));
   const suppressNeeds = (entry: LmEntryNode, activeRefs: ReadonlySet<string>, tokens = estimateEntryTokens(entry)) => {
     const { targets, mode } = entryNeedsGates(entry.relationships);
@@ -839,8 +852,39 @@ export function simulateLorebookRetrieval(
     }
   }
 
-  // Stage 1b — Priming pass: active entries & cards prime their linked sub-entries/children (unlocking secondary
-  // keys and softening text/meaning thresholds) without dumping unmentioned neighbours into context.
+  // Stage 1b — Priming pass: filter blocked direct entries first so unmet `needs` cannot prime child entries.
+  const deferredDirectByNeeds = new Map<string, DirectCandidate>();
+  const deferBlockedDirect = () => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const active = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys()]);
+      for (const [ref, candidate] of directCandidates) {
+        if (isNeedsSatisfied(candidate.entry, active)) continue;
+        directCandidates.delete(ref);
+        deferredDirectByNeeds.set(ref, candidate);
+        changed = true;
+      }
+    }
+  };
+  deferBlockedDirect();
+  // Unblock a card's inherited seed if direct hits already satisfied its `needs` gate.
+  if (deferredCardSeeds.size > 0) {
+    let unblocked = true;
+    while (unblocked) {
+      unblocked = false;
+      const active = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys()]);
+      for (const [ref, cardName] of deferredCardSeeds) {
+        const stub = entriesByRef.get(ref);
+        if (!stub || !isNeedsSatisfied(stub, active)) continue;
+        deferredCardSeeds.delete(ref);
+        cardInheritedSeeds.set(ref, cardName);
+        baseActiveRefs.add(ref);
+        unblocked = true;
+      }
+    }
+  }
+
   const primingSeeds = new Map<string, string>();
   for (const [ref, direct] of directCandidates) {
     if (direct.score >= 2.2) primingSeeds.set(ref, direct.entry.name);
@@ -1016,19 +1060,9 @@ export function simulateLorebookRetrieval(
     }
   }
 
-  // Remove blocked direct entries before they can pull their own prerequisites.
-  const deferredDirectByNeeds = new Map<string, DirectCandidate>();
+  // Defer any newly admitted direct/primed/loose entries with unmet `needs` before 1-hop expansion.
+  deferBlockedDirect();
   let needsChanged = true;
-  while (needsChanged) {
-    needsChanged = false;
-    const active = expandActiveRefs([...baseActiveRefs, ...directCandidates.keys()]);
-    for (const [ref, candidate] of directCandidates) {
-      if (isNeedsSatisfied(candidate.entry, active)) continue;
-      directCandidates.delete(ref);
-      deferredDirectByNeeds.set(ref, candidate);
-      needsChanged = true;
-    }
-  }
 
   type OneHopCandidate = {
     entry: LmEntryNode;
@@ -1232,83 +1266,102 @@ export function simulateLorebookRetrieval(
   ];
 
   const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
-  const usedByBook = new Map<string, number>();
-  const activated: LmRetrievalActivatedItem[] = [];
-  const activatedRefs = new Set<string>();
-  let totalTokens = 0;
-  let oneHopCount = 0;
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
+  const blockedInPacking = new Set<string>();
+  let activated: LmRetrievalActivatedItem[] = [];
+  let totalTokens = 0;
 
-  for (const candidate of orderedPool) {
-    const { requiresActiveVia, ...activatedItem } = candidate;
-    if (requiresActiveVia && !candidate.viaRefs.some((ref) => activatedRefs.has(ref))) {
-      suppressed.push({
-        entry: candidate.entry,
-        tokens: candidate.tokens,
-        reason: "over_budget",
-        detail: "Parent 1-hop entry was skipped by budget",
-      });
-      continue;
-    }
-    if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) {
-      suppressed.push({
-        entry: candidate.entry,
-        tokens: candidate.tokens,
-        reason: "hop_limit",
-        detail: `One-hop limit reached (${maxOneHop} neighbours)`,
-      });
-      continue;
-    }
-    if (totalTokens + candidate.tokens > budget) {
-      suppressed.push({
-        entry: candidate.entry,
-        tokens: candidate.tokens,
-        reason: "over_budget",
-        detail: `Exceeds simulation budget (${totalTokens + candidate.tokens} > ${budget} tokens)`,
-      });
-      continue;
-    }
-    const bookCap = bookBudgetsById.get(candidate.entry.lorebookId);
-    const currentBookUsed = usedByBook.get(candidate.entry.lorebookId) ?? 0;
-    if (bookCap !== undefined && currentBookUsed + candidate.tokens > bookCap) {
-      suppressed.push({
-        entry: candidate.entry,
-        tokens: candidate.tokens,
-        reason: "over_budget",
-        detail: `Exceeds ${candidate.entry.lorebookName} book budget (${bookCap} tokens)`,
-      });
-      continue;
-    }
-    totalTokens += candidate.tokens;
-    usedByBook.set(candidate.entry.lorebookId, currentBookUsed + candidate.tokens);
-    activated.push(activatedItem);
-    activatedRefs.add(candidate.entry.ref);
-    if (candidate.tier === "graph_1hop") oneHopCount += 1;
-  }
+  while (true) {
+    const usedByBook = new Map<string, number>();
+    const passSuppressed: LmRetrievalSuppressedItem[] = [];
+    const passActivated: LmRetrievalActivatedItem[] = [];
+    const activatedRefs = new Set<string>();
+    let passTokens = 0;
+    let oneHopCount = 0;
 
-  needsChanged = true;
-  while (needsChanged) {
-    needsChanged = false;
-    const active = expandActiveRefs([...baseActiveRefs, ...activated.map((item) => item.entry.ref)]);
-    for (let index = activated.length - 1; index >= 0; index -= 1) {
-      const item = activated[index]!;
-      const lostParent =
-        oneHopByRef.get(item.entry.ref)?.requiresActiveVia && !item.viaRefs.some((ref) => activatedRefs.has(ref));
-      if (isNeedsSatisfied(item.entry, active) && !lostParent) continue;
-      activated.splice(index, 1);
-      activatedRefs.delete(item.entry.ref);
-      if (lostParent)
-        suppressed.push({
-          entry: item.entry,
-          tokens: item.tokens,
-          reason: "needs",
-          detail: "Parent 1-hop entry no longer active",
+    for (const candidate of orderedPool) {
+      if (blockedInPacking.has(candidate.entry.ref)) continue;
+      const { requiresActiveVia, ...activatedItem } = candidate;
+      if (requiresActiveVia && !candidate.viaRefs.some((ref) => activatedRefs.has(ref))) {
+        passSuppressed.push({
+          entry: candidate.entry,
+          tokens: candidate.tokens,
+          reason: "over_budget",
+          detail: "Parent 1-hop entry was skipped by budget",
         });
-      else suppressNeeds(item.entry, active, item.tokens);
-      needsChanged = true;
+        continue;
+      }
+      if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) {
+        passSuppressed.push({
+          entry: candidate.entry,
+          tokens: candidate.tokens,
+          reason: "hop_limit",
+          detail: `One-hop limit reached (${maxOneHop} neighbours)`,
+        });
+        continue;
+      }
+      if (passTokens + candidate.tokens > budget) {
+        passSuppressed.push({
+          entry: candidate.entry,
+          tokens: candidate.tokens,
+          reason: "over_budget",
+          detail: `Exceeds simulation budget (${passTokens + candidate.tokens} > ${budget} tokens)`,
+        });
+        continue;
+      }
+      const bookCap = bookBudgetsById.get(candidate.entry.lorebookId);
+      const currentBookUsed = usedByBook.get(candidate.entry.lorebookId) ?? 0;
+      if (bookCap !== undefined && currentBookUsed + candidate.tokens > bookCap) {
+        passSuppressed.push({
+          entry: candidate.entry,
+          tokens: candidate.tokens,
+          reason: "over_budget",
+          detail: `Exceeds ${candidate.entry.lorebookName} book budget (${bookCap} tokens)`,
+        });
+        continue;
+      }
+      passTokens += candidate.tokens;
+      usedByBook.set(candidate.entry.lorebookId, currentBookUsed + candidate.tokens);
+      passActivated.push(activatedItem);
+      activatedRefs.add(candidate.entry.ref);
+      if (candidate.tier === "graph_1hop") oneHopCount += 1;
+    }
+
+    let prunedThisRound = false;
+    let pruneLoop = true;
+    while (pruneLoop) {
+      pruneLoop = false;
+      const active = expandActiveRefs([...baseActiveRefs, ...passActivated.map((item) => item.entry.ref)]);
+      for (let index = passActivated.length - 1; index >= 0; index -= 1) {
+        const item = passActivated[index]!;
+        const lostParent =
+          oneHopByRef.get(item.entry.ref)?.requiresActiveVia && !item.viaRefs.some((ref) => activatedRefs.has(ref));
+        if (isNeedsSatisfied(item.entry, active) && !lostParent) continue;
+        passActivated.splice(index, 1);
+        activatedRefs.delete(item.entry.ref);
+        blockedInPacking.add(item.entry.ref);
+        prunedThisRound = true;
+        pruneLoop = true;
+        if (lostParent) {
+          suppressed.push({
+            entry: item.entry,
+            tokens: item.tokens,
+            reason: "needs",
+            detail: "Parent 1-hop entry no longer active",
+          });
+        } else {
+          suppressNeeds(item.entry, active, item.tokens);
+        }
+      }
+    }
+
+    if (!prunedThisRound) {
+      suppressed.push(...passSuppressed);
+      activated = passActivated;
+      totalTokens = passActivated.reduce((sum, item) => sum + item.tokens, 0);
+      break;
     }
   }
-  totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
 
   return {
     activated,

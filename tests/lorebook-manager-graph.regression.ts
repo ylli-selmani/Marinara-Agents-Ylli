@@ -1614,6 +1614,52 @@ assert.ok(
   const chained = runNeeds([cascade, constant, location], { queryText: "" });
   assert.ok(!chained.activated.length, "fixed-point removal closes prerequisite chains");
 
+  // Codex D6 review P2 fixes: blocked parent cannot prime child; blocked card stub cannot pull missing prereq; budget skips retry after pruning gated constants.
+  const primeParent = makeEntry("prime-parent", "PrimeParent", {
+    keys: ["PrimeParent"],
+    relationships: { missing: "needs", "prime-child": "owns" },
+  });
+  const primeChild = makeEntry("prime-child", "PrimeChild", {
+    keys: [],
+    secondaryKeys: ["condition"],
+    selective: true,
+    relationships: {},
+  });
+  const primedBlocked = runNeeds([primeParent, primeChild], { queryText: "PrimeParent condition", maxTextHits: 0 });
+  assert.ok(!primedBlocked.activated.some((item) => item.entry.ref === primeParent.ref));
+  assert.ok(
+    !primedBlocked.activated.some((item) => item.entry.ref === primeChild.ref),
+    "blocked parent must not prime selective child",
+  );
+
+  const gatedStub = makeEntry("gated-stub", "Gated Stub", {
+    relationships: { "char:deku-card": "represents", "missing-req": "part_of, needs" },
+  });
+  const missingReq = makeEntry("missing-req", "Missing Req", { keys: ["NeverMatched"] });
+  const stubPullRes = simulateLorebookRetrieval(
+    { ...simPayload, nodes: [gatedStub, missingReq] },
+    { queryText: "", activeCharacterIds: ["deku-card"], tokenBudget: 2000, maxOneHop: 6, maxTextHits: 0 },
+  );
+  assert.ok(
+    !stubPullRes.activated.some((item) => item.entry.ref === missingReq.ref),
+    "card stub with unmet needs must not inherit/pull its own missing prerequisite",
+  );
+
+  const heavyText = "word ".repeat(90);
+  const heavyConstant = { ...constant, content: heavyText };
+  const heavyLocation = { ...location, content: heavyText };
+  const retryBudgetRes = runNeeds([heavyConstant, heavyLocation], {
+    queryText: "Location A",
+    tokenBudget: 150,
+    maxTextHits: 0,
+  });
+  assert.ok(
+    retryBudgetRes.activated.some((item) => item.entry.ref === heavyLocation.ref),
+    "re-packing after pruning gated constant rescues budget-skipped prerequisite",
+  );
+  assert.ok(!retryBudgetRes.activated.some((item) => item.entry.ref === heavyConstant.ref));
+  assert.ok(retryBudgetRes.suppressed.some((item) => item.entry.ref === heavyConstant.ref && item.reason === "needs"));
+
   // CR fixes [19, 27]: disabled stub must not seed inherited links; 2-hop skips if its 1-hop parent fails budget.
   const disabledStub = makeEntry("disabled-stub", "Disabled Card Stub", {
     enabled: false,

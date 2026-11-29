@@ -219,7 +219,9 @@ export function SimulatePanel({
     }
     const suppressedRefs = new Set(
       result.suppressed
-        .filter((item) => item.reason === "excluded_by_card" || item.reason === "over_budget")
+        .filter(
+          (item) => item.reason === "excluded_by_card" || item.reason === "over_budget" || item.reason === "hop_limit",
+        )
         .map((item) => item.entry.ref),
     );
     const seedRefs = new Set([...result.cardInheritedSeedRefs, ...config.activeCharacterIds.map((id) => `char:${id}`)]);

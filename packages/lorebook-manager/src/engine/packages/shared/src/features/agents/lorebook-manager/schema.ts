@@ -147,7 +147,8 @@ export interface LmRetrievalActivatedItem {
   viaRefs: string[];
 }
 
-export type LmRetrievalSuppressedReason = "disabled" | "excluded_by_card" | "not_included_by_card" | "over_budget";
+export type LmRetrievalSuppressedReason =
+  "disabled" | "excluded_by_card" | "not_included_by_card" | "over_budget" | "hop_limit";
 
 export interface LmRetrievalSuppressedItem {
   entry: LmEntryNode;

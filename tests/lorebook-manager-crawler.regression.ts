@@ -5,7 +5,11 @@
  * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-crawler.regression.ts
  */
 import assert from "node:assert/strict";
-import { createCompendium } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
+import { mock } from "node:test";
+import {
+  CompendiumStoreError,
+  createCompendium,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
 import {
   CRAWLER_LINKS_SYSTEM,
   CRAWLER_SYSTEM,
@@ -17,6 +21,7 @@ import {
   listCrawlerRuns,
   redoLastCrawl,
   runCrawler,
+  stopCrawler,
   untidiedEntryIds,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/crawler.js";
 import { resetLiveClaims } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
@@ -159,7 +164,7 @@ async function main() {
       },
     },
   };
-  const release = configureLorebookManagerRuntime(runtime);
+  let release = configureLorebookManagerRuntime(runtime);
   const shortId = (prompt: string, name: string) => new RegExp(`\\[(e\\d+)\\] ${name}\\n`).exec(prompt)?.[1] ?? "e?";
   const isLinks = (prompt: string) => prompt.includes("\ntargets:\n");
   const tidyPrompt = () => prompts.filter((p) => !isLinks(p)).at(-1)!;
@@ -799,7 +804,204 @@ ${content}`)
     await undoProposal(runtime, appliedBothUndo.id);
     assert.equal((sheetEntry("stub").relationships as Record<string, string>).complete, undefined);
     assert.equal((sheetEntry("complete").relationships as Record<string, string>).stub, undefined);
+    // Extra links are applied with edited fields or on their own, and Undo restores both ends exactly.
+    books[0]!.entries.push(
+      {
+        id: "slice-source",
+        name: "Slice source",
+        content: "Original",
+        description: "Original",
+        relationships: { gate: "located_in" },
+      },
+      { id: "slice-target", name: "Slice target", content: "Target", relationships: { gate: "part_of" } },
+    );
+    const source = entry("slice-source");
+    const target = entry("slice-target");
+    const makeSliceProposal = () =>
+      createProposal(documents, {
+        kind: "update_entry",
+        lorebookId: "court",
+        targetEntryId: "slice-source",
+        entryName: "Slice source",
+        patch: { description: "Suggested" },
+        source: "archivist",
+      });
+    const extraLinks = [
+      { key: "lore:slice-target", relation: "ally_of", direction: "both" },
+      { key: "slice-target", relation: "rival_of", direction: "in" },
+      { key: "char:scout", relation: "family_of", direction: "both" },
+    ];
+    for (const edits of [{ description: "Edited" }, {}, { description: "Incoming only" }]) {
+      const proposal = await makeSliceProposal();
+      const beforeSource = structuredClone(source);
+      const beforeTarget = structuredClone(target);
+      const incoming = edits.description === "Incoming only";
+      const applied = await applyProposal(
+        runtime,
+        proposal.id,
+        edits,
+        proposal.revision,
+        "manual",
+        incoming ? [{ key: "slice-target", relation: "leads", direction: "in" }] : extraLinks,
+      );
+      assert.equal(applied.status, "applied");
+      assert.equal((target.relationships as Record<string, string>)["slice-source"], incoming ? "leads" : "ally_of");
+      assert.equal((source.relationships as Record<string, string>)["slice-target"], incoming ? undefined : "ally_of");
+      assert.equal(applied.reverseLinks!.length, 1);
+      assert.ok(applied.before && applied.after);
+      if (!incoming) {
+        assert.equal((source.relationships as Record<string, string>)["char:scout"], "family_of");
+        assert.equal((applied.patch.addLinks as unknown[]).length, 2, "typed and bare targets deduplicate");
+      }
+      await undoProposal(runtime, applied.id);
+      assert.deepEqual(source, beforeSource);
+      assert.deepEqual(target, beforeTarget);
+    }
+    const duplicate = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "slice-source",
+      entryName: "Slice source",
+      patch: { addLinks: [{ key: "slice-target", relation: "uses" }] },
+      source: "archivist",
+    });
+    const deduped = await applyProposal(runtime, duplicate.id, undefined, duplicate.revision, "manual", extraLinks);
+    assert.equal((source.relationships as Record<string, string>)["slice-target"], "uses");
+    assert.equal((target.relationships as Record<string, string>)["slice-source"], undefined);
+    await undoProposal(runtime, deduped.id);
+    const invalid = await makeSliceProposal();
+    for (const bad of [
+      null,
+      [{ key: "", relation: "ally_of" }],
+      [{ key: "slice-source", relation: "ally_of" }],
+      [{ key: "slice-target", relation: "represents" }],
+      [{ key: "slice-target", relation: "ally_of", direction: "bad" }],
+      [{ key: "char:scout", relation: "ally_of", direction: "in" }],
+      [{ key: "persona:p", relation: "ally_of", direction: "in" }],
+    ]) {
+      await assert.rejects(applyProposal(runtime, invalid.id, {}, invalid.revision, "manual", bad), {
+        statusCode: 400,
+      });
+    }
+
+    // All three decision paths own the same lock, even while awaiting persistence.
+    const getDocument = documents.getById;
+    for (const owner of ["apply", "dismiss", "undo"] as const) {
+      const proposal = await makeSliceProposal();
+      if (owner === "undo") await applyProposal(runtime, proposal.id);
+      let unblock!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        unblock = resolve;
+      });
+      const reading = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      documents.getById = async (packageId, id) => {
+        if (id === proposal.id) {
+          entered();
+          await gate;
+        }
+        return getDocument(packageId, id);
+      };
+      const decision =
+        owner === "apply"
+          ? applyProposal(runtime, proposal.id)
+          : owner === "dismiss"
+            ? dismissProposal(documents, proposal.id)
+            : undoProposal(runtime, proposal.id);
+      await reading;
+      try {
+        for (const request of [
+          () => applyProposal(runtime, proposal.id),
+          () => dismissProposal(documents, proposal.id),
+          () => undoProposal(runtime, proposal.id),
+        ]) {
+          await assert.rejects(request(), { statusCode: 409 });
+        }
+      } finally {
+        unblock();
+        documents.getById = getDocument;
+      }
+      await decision;
+      if (owner === "apply") await undoProposal(runtime, proposal.id);
+    }
+
+    // A decision CAS failure rolls back all Engine writes; retry is safe after releasing the lock.
+    const updateDocument = documents.update;
+    for (const throws of [false, true]) {
+      const proposal = await makeSliceProposal();
+      const beforeSource = structuredClone(source);
+      const beforeTarget = structuredClone(target);
+      documents.update = async (input) => {
+        if (input.id === proposal.id) {
+          if (throws) throw new CompendiumStoreError("CAS conflict", 409);
+          return null;
+        }
+        return updateDocument(input);
+      };
+      try {
+        await assert.rejects(applyProposal(runtime, proposal.id, undefined, undefined, "manual", extraLinks), {
+          statusCode: 409,
+        });
+        assert.deepEqual(source, beforeSource);
+        assert.deepEqual(target, beforeTarget);
+        assert.equal((await listProposals(documents)).find((p) => p.id === proposal.id)!.status, "pending");
+      } finally {
+        documents.update = updateDocument;
+      }
+      await applyProposal(runtime, proposal.id);
+      await undoProposal(runtime, proposal.id);
+    }
+    runtime.resources.removeLorebookEntry = async (id) => {
+      books[0]!.entries = books[0]!.entries.filter((e) => e.id !== id);
+    };
+    const createConflict = await createProposal(documents, {
+      kind: "create_entry",
+      lorebookId: "court",
+      entryName: "CAS create",
+      patch: { content: "New" },
+      source: "archivist",
+    });
+    documents.update = async (input) => (input.id === createConflict.id ? null : updateDocument(input));
+    try {
+      await assert.rejects(applyProposal(runtime, createConflict.id), { statusCode: 409 });
+      assert.ok(!books[0]!.entries.some((e) => e.name === "CAS create"));
+    } finally {
+      documents.update = updateDocument;
+    }
+
+    // Deactivation clears every pending debounce timer and resolves all callers with the runtime unbound.
+    await saveSettings(documents, { crawler: { trigger: "after_archivist" } });
+    const timerSpy = mock.method(globalThis, "setTimeout");
+    const clearSpy = mock.method(globalThis, "clearTimeout");
+    const pendingCrawls = [
+      crawlAfterArchivist(archivedApplied, { waitMs: 60_000 }),
+      crawlAfterArchivist({ ...archivedApplied, lorebookId: "sheets", appliedEntryId: "stub" }, { waitMs: 60_000 }),
+    ];
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const timers = timerSpy.mock.calls.map((call) => call.result);
+    assert.equal(timers.length, 2);
+    release();
+    try {
+      assert.doesNotThrow(stopCrawler);
+      assert.deepEqual(await Promise.all(pendingCrawls), [null, null]);
+      for (const timer of timers) assert.ok(clearSpy.mock.calls.some((call) => call.arguments[0] === timer));
+      assert.doesNotThrow(stopCrawler);
+    } finally {
+      stopCrawler();
+      timerSpy.mock.restore();
+      clearSpy.mock.restore();
+      release = configureLorebookManagerRuntime(runtime);
+    }
+    // A timer already dequeued when the runtime is unbound still settles its caller after the queue rejects.
+    const unbound = crawlAfterArchivist(archivedApplied, { waitMs: 60 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release();
+    assert.equal(await unbound, null);
+    release = configureLorebookManagerRuntime(runtime);
   } finally {
+    stopCrawler();
     resetLiveClaims();
     release();
   }

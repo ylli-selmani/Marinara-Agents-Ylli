@@ -10,7 +10,6 @@ import {
   parseEntityRef,
   representedCardIds,
   representedPersonaIds,
-  toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
@@ -27,7 +26,6 @@ import {
   fetchCrawlerRuns,
   fetchProposals,
   lmQueryKeys,
-  patchEntryRelationships,
   redoCrawlerApi,
   runCrawlerApi,
 } from "./api";
@@ -665,82 +663,12 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
     return options.sort((a, b) => a.name.localeCompare(b.name));
   }, [payload]);
 
-  const snapshotRels = (cache: Map<string, Record<string, string>>, entryId: string): Record<string, string> | null => {
-    const known = cache.get(entryId);
-    if (known) return known;
-    const entry = entriesById.get(entryId);
-    if (!entry) return null;
-    const copy = { ...entry.relationships };
-    cache.set(entryId, copy);
-    return copy;
-  };
-
   const applyOneProposal = async (
     proposal: LmProposal,
     patch: Record<string, unknown> | undefined,
     extraLinks: readonly ReviewLink[] | undefined,
-    relsCache: Map<string, Record<string, string>>,
   ) => {
-    const onlyExtras = patch !== undefined && Object.keys(patch).length === 0 && (extraLinks?.length ?? 0) > 0;
-    if (!onlyExtras) {
-      await decideProposalApi(proposal.id, "apply", patch, patch ? proposal.revision : undefined);
-    }
-    const targetId = proposal.targetEntryId;
-    const appliedPatch = patch ?? proposal.patch;
-    const serverLinks = Array.isArray(appliedPatch.addLinks) ? (appliedPatch.addLinks as ReviewLink[]) : [];
-    // Keep our in-memory relationship snapshot aligned with what the server just wrote so extraLinks don't overwrite it.
-    if (targetId && !onlyExtras) {
-      for (const link of serverLinks) {
-        const parsed = parseEntityRef(link.key);
-        const relKey = parsed?.kind === "lore" ? toRelationshipKey(link.key) : link.key;
-        if (link.direction !== "in") {
-          const src = snapshotRels(relsCache, targetId);
-          if (src && !(relKey in src)) src[relKey] = link.relation;
-        }
-        if ((link.direction === "in" || link.direction === "both") && parsed?.kind === "lore") {
-          const dst = snapshotRels(relsCache, parsed.id);
-          if (dst && !(targetId in dst)) dst[targetId] = link.relation;
-        }
-      }
-    }
-    if (targetId && extraLinks && extraLinks.length > 0) {
-      const updates = new Map<string, { lorebookId: string; relationships: Record<string, string> }>();
-      const targetEntry = entriesById.get(targetId);
-      const baseSrc = snapshotRels(relsCache, targetId);
-      const nextSrc = baseSrc ? { ...baseSrc } : null;
-      for (const link of extraLinks) {
-        const parsed = parseEntityRef(link.key);
-        const relKey = parsed?.kind === "lore" ? toRelationshipKey(link.key) : link.key;
-        if (link.direction !== "in" && targetEntry && nextSrc && !(relKey in nextSrc)) {
-          nextSrc[relKey] = link.relation;
-          updates.set(targetId, { lorebookId: targetEntry.lorebookId, relationships: { ...nextSrc } });
-        }
-        if ((link.direction === "in" || link.direction === "both") && parsed?.kind === "lore") {
-          const dstEntry = entriesById.get(parsed.id);
-          const baseDst = snapshotRels(relsCache, parsed.id);
-          const nextDst = updates.get(parsed.id)?.relationships ?? (baseDst ? { ...baseDst } : null);
-          if (dstEntry && nextDst && !(targetId in nextDst)) {
-            nextDst[targetId] = link.relation;
-            updates.set(parsed.id, { lorebookId: dstEntry.lorebookId, relationships: nextDst });
-          }
-        }
-      }
-      for (const [entryId, update] of updates) {
-        try {
-          await patchEntryRelationships(update.lorebookId, entryId, update.relationships);
-          relsCache.set(entryId, { ...update.relationships });
-        } catch (err) {
-          if (!onlyExtras) {
-            const msg = err instanceof Error ? err.message : "Failed to save extra ID links";
-            throw new Error(`Suggestion applied, but adding extra links failed: ${msg}`);
-          }
-          throw err;
-        }
-      }
-    }
-    if (onlyExtras) {
-      await decideProposalApi(proposal.id, "dismiss");
-    }
+    await decideProposalApi(proposal.id, "apply", patch, proposal.revision, extraLinks);
   };
 
   const decide = async (
@@ -752,7 +680,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
     setBusyId(proposal.id);
     try {
       if (decision === "apply") {
-        await applyOneProposal(proposal, patch, extraLinks, new Map());
+        await applyOneProposal(proposal, patch, extraLinks);
       } else {
         await decideProposalApi(proposal.id, decision);
       }
@@ -786,7 +714,6 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
     setApplyingAll(true);
     let applied = 0;
     let failed = 0;
-    const relsCache = new Map<string, Record<string, string>>();
     try {
       for (const proposal of proposals) {
         const cached = draftCache.get(draftKey(proposal));
@@ -799,7 +726,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode }: ReviewPanelP
             )
           : undefined;
         try {
-          await applyOneProposal(proposal, kept, cached?.extraLinks, relsCache);
+          await applyOneProposal(proposal, kept, cached?.extraLinks);
           draftCache.delete(draftKey(proposal));
           applied += 1;
         } catch {

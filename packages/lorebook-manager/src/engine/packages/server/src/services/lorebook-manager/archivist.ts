@@ -211,6 +211,7 @@ interface ArchivistState {
   failedAt: string | null;
   processed: string[];
   forwardFrom: { id: string; at: string } | null;
+  backfillCursor: { id: string; at: string } | null;
 }
 
 const stateDocId = (chatId: string) => `archivist_state:${chatId}`;
@@ -238,10 +239,13 @@ async function readState(
   // Read messages after the document when writing: a concurrent read may refer to a newly added message.
   const allMessages = typeof messages === "function" ? await messages() : messages;
   const boundary = asRecord(data.forwardFrom);
+  const cursor = asRecord(data.backfillCursor);
   const state: ArchivistState = {
     lastMessageId: text(data.lastMessageId),
     lastMessageAt: text(data.lastMessageAt),
     failedAt: text(data.failedAt),
+    backfillCursor:
+      text(cursor.id) && typeof cursor.at === "string" ? { id: cursor.id as string, at: cursor.at } : null,
     processed: Array.isArray(data.processed)
       ? data.processed.filter((key): key is string => typeof key === "string")
       : [],
@@ -300,6 +304,18 @@ async function writeState(
       next.lastMessageId = current.state.lastMessageId;
       next.lastMessageAt = current.state.lastMessageAt;
     }
+    const cursor = current.state.backfillCursor;
+    if (cursor) {
+      const currentIndex = current.messages.findIndex((message) => message.id === cursor.id);
+      const nextIndex = current.messages.findIndex((message) => message.id === next.backfillCursor?.id);
+      if (
+        !next.backfillCursor ||
+        cursor.at > next.backfillCursor.at ||
+        (currentIndex >= 0 && nextIndex >= 0 && currentIndex > nextIndex)
+      ) {
+        next.backfillCursor = cursor;
+      }
+    }
     const now = new Date().toISOString();
     const data = { chatId, ...next };
     if (current.revision === null) {
@@ -345,7 +361,17 @@ function unreadMessages(
   const boundary = state.forwardFrom;
   const index = boundary ? allMessages.findIndex((message) => message.id === boundary.id) : -1;
   const forwardIds = index >= 0 ? new Set(allMessages.slice(index).map((message) => message.id)) : null;
+  const cursor = state.backfillCursor;
+  const cursorIndex = cursor ? allMessages.findIndex((message) => message.id === cursor.id) : -1;
+  const backfilledIds =
+    cursorIndex >= 0 ? new Set(allMessages.slice(0, cursorIndex + 1).map((message) => message.id)) : null;
   return messages.filter((message) => {
+    if (
+      mode === "backfill" &&
+      cursor &&
+      (backfilledIds ? backfilledIds.has(message.id) : message.createdAt <= cursor.at)
+    )
+      return false;
     const forward = !boundary || (forwardIds ? forwardIds.has(message.id) : message.createdAt >= boundary.at);
     if (mode === "normal") return !processed.has(messageKey(message)) && forward;
     return !processed.has(messageKey(message)) && (!boundary || !forward);
@@ -927,7 +953,7 @@ export async function runArchivist(
           failedAt: null,
           forwardFrom: { id: window[0]!.id, at: window[0]!.createdAt },
         }
-      : {}),
+      : { backfillCursor: { id: last.id, at: last.createdAt } }),
   });
   const note =
     leftForNext > 0
@@ -1051,7 +1077,9 @@ export function startArchivistBackfill(chatId: string): LmArchivistBackfillJob {
           return {
             outcome,
             remaining: after.pending.length,
-            added: after.state.processed.some((key) => !previous.has(key)),
+            added:
+              after.state.backfillCursor?.id !== before.state.backfillCursor?.id ||
+              after.state.processed.some((key) => !previous.has(key)),
           };
         });
         if (signal.aborted) break;

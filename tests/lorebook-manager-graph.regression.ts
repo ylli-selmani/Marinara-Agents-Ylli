@@ -5,6 +5,7 @@ import {
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/relations.js";
 import {
   formatEntityRef,
+  isImpliedMutualLink,
   parseEntityRef,
   SYMMETRIC_RELATIONS,
   toRelationshipKey,
@@ -831,9 +832,52 @@ assert.equal(
   "One-hop cap must hold exactly the configured number of activated neighbours",
 );
 assert.ok(
-  oneHopCapped.suppressed.some((s) => s.detail.includes("One-hop limit")),
+  oneHopCapped.suppressed.some((s) => s.reason === "hop_limit" && s.detail.includes("One-hop limit")),
   "Neighbours beyond the one-hop cap must be suppressed with a clear reason",
 );
+// Invalid numeric options remain bounded instead of disabling budget/cap comparisons.
+for (const invalid of [NaN, Infinity, -Infinity, -1]) {
+  const invalidBudget = simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: 6, tokenBudget: invalid });
+  assert.ok(Number.isFinite(invalidBudget.tokenBudget) && invalidBudget.tokenBudget > 0);
+  assert.ok(invalidBudget.totalTokens <= invalidBudget.tokenBudget);
+  const invalidHop = simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: invalid });
+  assert.equal(invalidHop.activated.filter((a) => a.tier === "graph_1hop").length, 0);
+  const invalidText = simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: 0, maxTextHits: invalid });
+  const defaultText = simulateLorebookRetrieval(oneHopPayload, {
+    ...simQuery,
+    maxOneHop: 0,
+    maxTextHits: invalid < 0 && Number.isFinite(invalid) ? 0 : 5,
+  });
+  assert.deepEqual(invalidText.activated, defaultText.activated);
+}
+assert.equal(simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: 0, tokenBudget: 0 }).tokenBudget, 1);
+assert.ok(isImpliedMutualLink("char:izuku", " FAMILY_OF "));
+assert.ok(isImpliedMutualLink("persona:user", " LOVER_OF "));
+assert.ok(!isImpliedMutualLink("lore:deku-lore", "ally_of"));
+assert.deepEqual(
+  [...SYMMETRIC_RELATIONS],
+  LM_RELATIONS.filter((r) => r.symmetric).map((r) => r.value),
+);
+assert.deepEqual(Object.fromEntries(LM_RELATIONS.map((r) => [r.value, r.weight])), {
+  related_to: 0.4,
+  part_of: 1,
+  is_a: 0.75,
+  member_of: 0.75,
+  leads: 0.8,
+  located_in: 0.85,
+  owns: 0.7,
+  uses: 0.7,
+  family_of: 0.6,
+  lover_of: 0.6,
+  ally_of: 0.55,
+  rival_of: 0.55,
+  represents: 0.4,
+});
+assert.deepEqual(
+  LM_RELATIONS.filter((r) => r.possessive).map((r) => r.value),
+  ["owns", "uses"],
+);
+
 // The one-hop cap must also hold under a tight token budget.
 const oneHopTight = simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: 1, tokenBudget: 15 });
 assert.ok(
@@ -1200,6 +1244,33 @@ assert.ok(
   );
 
   // 6) parseSelectiveLogic & orAny
+  const legacyAndEntry: LmEntryNode = {
+    ...(simNodes.find((node) => node.nodeType === "lore") as LmEntryNode),
+    ref: "lore:legacy-selective",
+    id: "legacy-selective",
+    name: "Legacy",
+    constant: false,
+    keys: ["Primary"],
+    secondaryKeys: ["Secondary", "Another"],
+    relationships: {},
+    selective: true,
+    selectiveLogic: parseSelectiveLogic("and"),
+    characterFilterMode: "any",
+    characterFilterIds: [],
+  };
+  for (const queryText of ["Primary", "Primary Secondary"]) {
+    const result = simulateLorebookRetrieval(
+      { ...simPayload, nodes: [legacyAndEntry] },
+      {
+        queryText,
+        activeCharacterIds: [],
+        tokenBudget: 2000,
+        maxOneHop: 0,
+        maxTextHits: 0,
+      },
+    );
+    assert.equal(result.activated.length, queryText === "Primary" ? 0 : 1, "legacy and needs any secondary key");
+  }
   assert.equal(parseSelectiveLogic("and"), "andAny");
   assert.equal(parseSelectiveLogic("and_all"), "andAll");
   assert.equal(parseSelectiveLogic("or"), "orAny");

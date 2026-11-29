@@ -1117,6 +1117,15 @@ interface WaitingCrawl {
 }
 const waitingCrawls = new Map<string, WaitingCrawl>();
 
+/** Package deactivation: cancel pending crawls and release their callers. */
+export function stopCrawler(): void {
+  for (const waiting of waitingCrawls.values()) {
+    if (waiting.timer) clearTimeout(waiting.timer);
+    waiting.resolve(null);
+  }
+  waitingCrawls.clear();
+}
+
 /** Add an entry to the Compendium's waiting crawl and start the wait again; all of them share one run. */
 function scheduleCrawl(compendiumId: string, entryId: string, chatId: string | null, waitMs: number) {
   let waiting = waitingCrawls.get(compendiumId);
@@ -1152,7 +1161,14 @@ function scheduleCrawl(compendiumId: string, entryId: string, chatId: string | n
         }
         return outcome;
       }).then(current.resolve, (error: unknown) => {
-        getLorebookManagerRuntime().logger.warn("[lorebook-manager] Crawler after Archivist changes failed: %s", error);
+        try {
+          getLorebookManagerRuntime().logger.warn(
+            "[lorebook-manager] Crawler after Archivist changes failed: %s",
+            error,
+          );
+        } catch {
+          // Runtime unbound during deactivation.
+        }
         current.resolve(null);
       });
     },

@@ -6,7 +6,11 @@ import {
   type LmFieldEdit,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { isDeepStrictEqual } from "node:util";
-import { parseEntityRef } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
+import {
+  isCardOrPersonaRef,
+  parseEntityRef,
+  toRelationshipKey,
+} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
@@ -154,7 +158,9 @@ function resolveCrawlerAdditions(
       const link = asRecord(raw);
       if (typeof link.key !== "string" || typeof link.relation !== "string" || !link.key) continue;
       if (link.direction === "in") continue;
-      if (!(link.key in relationships)) relationships[link.key] = link.relation;
+      const targetRef = parseEntityRef(link.key)?.ref;
+      if (!Object.keys(relationships).some((key) => parseEntityRef(key)?.ref === targetRef))
+        relationships[link.key] = link.relation;
     }
     resolved.relationships = relationships;
   }
@@ -198,6 +204,44 @@ function sanitizeReviewLinks(
     });
   }
   return kept;
+}
+
+/** Manual links share the proposal's apply/rollback and Undo snapshots. */
+function sanitizeExtraLinks(
+  raw: unknown,
+  patch: Record<string, unknown>,
+  sourceRef: string,
+): Record<string, unknown>[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new CompendiumStoreError("Extra links must be an array", 400);
+  const seen = new Set(
+    (Array.isArray(patch.addLinks) ? patch.addLinks : []).flatMap((item) => {
+      const key = asRecord(item).key;
+      const parsed = typeof key === "string" ? parseEntityRef(key) : null;
+      return parsed ? [parsed.ref] : [];
+    }),
+  );
+  const links: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    const link = asRecord(item);
+    const parsed = typeof link.key === "string" ? parseEntityRef(link.key) : null;
+    const relation = typeof link.relation === "string" ? link.relation.trim().toLowerCase() : "";
+    const direction = link.direction === undefined ? "out" : link.direction;
+    if (
+      !parsed ||
+      !EDITABLE_RELATIONS.has(relation) ||
+      typeof direction !== "string" ||
+      !LINK_DIRECTIONS.has(direction) ||
+      parsed.ref === sourceRef ||
+      (direction === "in" && isCardOrPersonaRef(parsed.ref))
+    ) {
+      throw new CompendiumStoreError("Invalid extra link", 400);
+    }
+    if (seen.has(parsed.ref)) continue;
+    seen.add(parsed.ref);
+    links.push({ key: toRelationshipKey(parsed.ref), relation, direction });
+  }
+  return links;
 }
 
 /**
@@ -416,8 +460,13 @@ async function saveDecision(documents: LorebookManagerDocumentStore, next: LmPro
 }
 
 export async function dismissProposal(documents: LorebookManagerDocumentStore, id: string): Promise<LmProposal> {
-  const proposal = await loadPending(documents, id);
-  return saveDecision(documents, { ...proposal, status: "dismissed", decidedAt: new Date().toISOString() });
+  beginDecision(id);
+  try {
+    const proposal = await loadPending(documents, id);
+    return await saveDecision(documents, { ...proposal, status: "dismissed", decidedAt: new Date().toISOString() });
+  } finally {
+    deciding.delete(id);
+  }
 }
 
 /**
@@ -433,208 +482,243 @@ export async function applyProposal(
   /** The revision the edits were made on: a suggestion that grew meanwhile (more facts) is refused, not cut. */
   editedRevision?: number,
   appliedBy: "manual" | "automatic" = "manual",
+  extraLinks?: unknown,
 ): Promise<LmProposal> {
-  const documents = runtime.persistence.documents;
-  const { createLorebookEntry, updateLorebookEntry, listLorebooks } = runtime.resources;
-  if (typeof createLorebookEntry !== "function" || typeof updateLorebookEntry !== "function") {
-    throw new CompendiumStoreError("Applying suggestions needs a newer Marinara Engine (Capability API 1.839)", 501);
-  }
-  const loaded = await loadPending(documents, id);
-  if (edits !== undefined && editedRevision !== undefined && editedRevision !== loaded.revision) {
-    throw new CompendiumStoreError("This suggestion changed while you edited it; check it again", 409);
-  }
-  const proposal = edits === undefined ? loaded : { ...loaded, patch: narrowPatch(loaded.patch, edits) };
-  if (Object.keys(proposal.patch).length === 0) {
-    throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
-  }
-  if (proposal.kind === "create_entry" && typeof loaded.patch.content === "string" && !proposal.patch.content) {
-    throw new CompendiumStoreError("A new entry needs its content", 400);
-  }
-  const decidedAt = new Date().toISOString();
-  const appliedDecision = async (next: LmProposal): Promise<LmProposal> => {
-    return saveDecision(documents, { ...next, appliedBy });
-  };
-
-  if (proposal.kind === "create_entry") {
-    const created = await createLorebookEntry(proposal.lorebookId, { name: proposal.entryName, ...proposal.patch });
-    return appliedDecision({
-      ...proposal,
-      status: "applied",
-      // Only what this create wrote: the Engine may rewrite other fields (embedding, updatedAt) in the background.
-      after: structuredClone(
-        Object.fromEntries(["name", ...Object.keys(proposal.patch)].map((key) => [key, created.data[key] ?? null])),
-      ),
-      appliedEntryId: created.id,
-      decidedAt,
-    });
-  }
-
-  if (proposal.kind === "update_book") {
-    // Whole words on, entry by entry: one the Engine refuses (locked meanwhile, deleted) is left out of what's applied.
-    const listed = Array.isArray(proposal.patch.wholeWords) ? proposal.patch.wholeWords.map(asRecord) : [];
-    const applied: Record<string, unknown>[] = [];
-    for (const item of listed) {
-      if (typeof item.id !== "string") continue;
-      try {
-        if (await updateLorebookEntry(item.id, { matchWholeWords: true })) applied.push(item);
-      } catch {
-        // Locked or gone: the rest still apply.
-      }
-    }
-    if (applied.length === 0) throw new CompendiumStoreError("None of these entries could be changed", 409);
-    // Entries you left out in Review are kept apart, so the next card doesn't list them again. One the Engine refused
-    // (locked, a failed write) is neither: a later card may list it again.
-    const kept = new Set(listed.map((item) => item.id));
-    const original = Array.isArray(loaded.patch.wholeWords) ? loaded.patch.wholeWords.map(asRecord) : [];
-    const leftOut = original.filter((item) => typeof item.id === "string" && !kept.has(item.id));
-    return appliedDecision({
-      ...proposal,
-      patch: { wholeWords: applied, ...(leftOut.length > 0 ? { leftOut } : {}) },
-      status: "applied",
-      before: Object.fromEntries(applied.map((item) => [item.id as string, { matchWholeWords: false }])),
-      after: Object.fromEntries(applied.map((item) => [item.id as string, { matchWholeWords: true }])),
-      decidedAt,
-    });
-  }
-
-  const [book] = await listLorebooks([proposal.lorebookId]);
-  const current = (book?.entries ?? [])
-    .map((entry) => asRecord(entry))
-    .find((entry) => entry.id === proposal.targetEntryId);
-  if (!current) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
-  // Resolve field edits and legacy facts against the full content as it is now.
-  const {
-    newFacts: _newFacts,
-    fieldEdits: _fieldEdits,
-    ...fields
-  } = resolveCrawlerAdditions(proposal.patch, current, proposal.source);
-  const facts = factsOf(proposal.patch);
-  const content = typeof current.content === "string" ? current.content : "";
-  const present = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
-  const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
-    (edit) => proposal.source !== "crawler" || !present.has(edit.field.toLowerCase()),
-  );
-  const patch =
-    facts.length > 0 || fieldEdits.length > 0
-      ? { ...fields, content: applyFieldEdits(mergeNewFacts(content, facts), fieldEdits) }
-      : fields;
-  const reverseLinks = Array.isArray(proposal.patch.addLinks)
-    ? proposal.patch.addLinks
-        .map((raw) => asRecord(raw))
-        .filter((link) => (link.direction === "in" || link.direction === "both") && typeof link.relation === "string")
-        .flatMap((link) => {
-          const parsed = typeof link.key === "string" ? parseEntityRef(link.key) : null;
-          return parsed?.kind === "lore" && parsed.id !== proposal.targetEntryId
-            ? [{ targetId: parsed.id, relation: link.relation as string }]
-            : [];
-        })
-    : [];
-  if (reverseLinks.length > 0 && "relationships" in patch) {
-    const cleanTargetRel = asRecord(patch.relationships);
-    const hadAnyBefore = Object.keys(asRecord(current.relationships)).length > 0;
-    const keysMatchCurrent =
-      Object.keys(cleanTargetRel).length === Object.keys(asRecord(current.relationships)).length &&
-      Object.entries(cleanTargetRel).every(([k, v]) => asRecord(current.relationships)[k] === v);
-    if (keysMatchCurrent && (hadAnyBefore || Object.keys(cleanTargetRel).length === 0)) {
-      delete patch.relationships;
-    }
-  }
-  if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
-    throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
-  const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
-  const crawlerFill = proposal.source === "crawler" && fieldEdits.length > 0;
-  const sheets = crawlerFill ? (await getSettings(documents)).sheets : undefined;
-  const hashOf = (data: Record<string, unknown>) =>
-    crawlHash(
-      {
-        name: typeof data.name === "string" ? data.name : "",
-        content: typeof data.content === "string" ? data.content : "",
-        relationships: asRecord(data.relationships) as Record<string, string>,
-        ...classifyEntryWithFallback(
-          typeof data.tag === "string" ? data.tag : "",
-          typeof book?.data.category === "string" ? book.data.category : "",
-        ),
-      },
-      sheets,
-    );
-  const preApplyHash = crawlerFill ? hashOf(current) : "";
-  let postApplyHash = "";
-  let after: Record<string, unknown> = {};
-  const reverseApplied: Array<{ entryId: string; key: string; relation: string; prevRels: Record<string, string> }> =
-    [];
-  let sourceApplied = false;
+  beginDecision(id);
   try {
-    if (Object.keys(patch).length > 0 || reverseLinks.length === 0) {
-      const updated = await updateLorebookEntry(proposal.targetEntryId!, patch);
-      if (!updated) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
-      sourceApplied = true;
-      after = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, updated.data[key] ?? null])));
-      if (crawlerFill) postApplyHash = hashOf(updated.data);
+    const documents = runtime.persistence.documents;
+    const { createLorebookEntry, updateLorebookEntry, listLorebooks } = runtime.resources;
+    if (typeof createLorebookEntry !== "function" || typeof updateLorebookEntry !== "function") {
+      throw new CompendiumStoreError("Applying suggestions needs a newer Marinara Engine (Capability API 1.839)", 501);
     }
-    if (reverseLinks.length > 0) {
-      const allBooks = await listLorebooks();
-      const entriesById = new Map<string, Record<string, unknown>>();
-      for (const b of allBooks) {
-        for (const e of b.entries) {
-          const rec = asRecord(e);
-          if (typeof rec.id === "string") entriesById.set(rec.id, rec);
+    const loaded = await loadPending(documents, id);
+    if (
+      (edits !== undefined || extraLinks !== undefined) &&
+      editedRevision !== undefined &&
+      editedRevision !== loaded.revision
+    ) {
+      throw new CompendiumStoreError("This suggestion changed while you edited it; check it again", 409);
+    }
+    const proposal =
+      edits === undefined
+        ? { ...loaded, patch: { ...loaded.patch } }
+        : { ...loaded, patch: narrowPatch(loaded.patch, edits) };
+    const links = sanitizeExtraLinks(extraLinks, proposal.patch, `lore:${proposal.targetEntryId ?? ""}`);
+    if (links.length > 0) {
+      if (proposal.kind !== "update_entry") throw new CompendiumStoreError("Extra links need an existing entry", 400);
+      proposal.patch.addLinks = [...(Array.isArray(proposal.patch.addLinks) ? proposal.patch.addLinks : []), ...links];
+    }
+    if (Object.keys(proposal.patch).length === 0) {
+      throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
+    }
+    if (proposal.kind === "create_entry" && typeof loaded.patch.content === "string" && !proposal.patch.content) {
+      throw new CompendiumStoreError("A new entry needs its content", 400);
+    }
+    const decidedAt = new Date().toISOString();
+    const appliedDecision = async (next: LmProposal): Promise<LmProposal> => {
+      return saveDecision(documents, { ...next, appliedBy });
+    };
+
+    if (proposal.kind === "create_entry") {
+      const created = await createLorebookEntry(proposal.lorebookId, { name: proposal.entryName, ...proposal.patch });
+      try {
+        return await appliedDecision({
+          ...proposal,
+          status: "applied",
+          // Only what this create wrote: the Engine may rewrite other fields (embedding, updatedAt) in the background.
+          after: structuredClone(
+            Object.fromEntries(["name", ...Object.keys(proposal.patch)].map((key) => [key, created.data[key] ?? null])),
+          ),
+          appliedEntryId: created.id,
+          decidedAt,
+        });
+      } catch (error) {
+        await runtime.resources.removeLorebookEntry?.(created.id).catch(() => undefined);
+        throw error;
+      }
+    }
+
+    if (proposal.kind === "update_book") {
+      // Whole words on, entry by entry: one the Engine refuses (locked meanwhile, deleted) is left out of what's applied.
+      const listed = Array.isArray(proposal.patch.wholeWords) ? proposal.patch.wholeWords.map(asRecord) : [];
+      const applied: Record<string, unknown>[] = [];
+      for (const item of listed) {
+        if (typeof item.id !== "string") continue;
+        try {
+          if (await updateLorebookEntry(item.id, { matchWholeWords: true })) applied.push(item);
+        } catch {
+          // Locked or gone: the rest still apply.
         }
       }
-      const sourceRef = `lore:${proposal.targetEntryId!}`;
-      for (const rev of reverseLinks) {
-        const targetEntry = entriesById.get(rev.targetId);
-        if (!targetEntry) throw new CompendiumStoreError("A linked target entry no longer exists", 404);
-        const prevRels: Record<string, string> = {};
-        for (const [k, v] of Object.entries(asRecord(targetEntry.relationships))) {
-          if (typeof v === "string") prevRels[k] = v;
-        }
-        const alreadyLinked = Object.keys(prevRels).some((k) => parseEntityRef(k)?.ref === sourceRef);
-        if (!alreadyLinked) {
-          const writeKey = proposal.targetEntryId!;
-          const nextRels = { ...prevRels, [writeKey]: rev.relation };
-          const updatedTarget = await updateLorebookEntry(rev.targetId, { relationships: nextRels });
-          if (!updatedTarget) throw new CompendiumStoreError("The linked target entry no longer exists", 404);
-          reverseApplied.push({ entryId: rev.targetId, key: writeKey, relation: rev.relation, prevRels });
-          // Update cached snapshot in case the same proposal references the same target twice.
-          entriesById.set(rev.targetId, { ...targetEntry, relationships: nextRels });
-        }
+      if (applied.length === 0) throw new CompendiumStoreError("None of these entries could be changed", 409);
+      // Entries you left out in Review are kept apart, so the next card doesn't list them again. One the Engine refused
+      // (locked, a failed write) is neither: a later card may list it again.
+      const kept = new Set(listed.map((item) => item.id));
+      const original = Array.isArray(loaded.patch.wholeWords) ? loaded.patch.wholeWords.map(asRecord) : [];
+      const leftOut = original.filter((item) => typeof item.id === "string" && !kept.has(item.id));
+      try {
+        return await appliedDecision({
+          ...proposal,
+          patch: { wholeWords: applied, ...(leftOut.length > 0 ? { leftOut } : {}) },
+          status: "applied",
+          before: Object.fromEntries(applied.map((item) => [item.id as string, { matchWholeWords: false }])),
+          after: Object.fromEntries(applied.map((item) => [item.id as string, { matchWholeWords: true }])),
+          decidedAt,
+        });
+      } catch (error) {
+        for (const item of applied)
+          await updateLorebookEntry(item.id as string, { matchWholeWords: false }).catch(() => undefined);
+        throw error;
       }
     }
-  } catch (error) {
-    // Roll back partial writes so a failed apply leaves neither dangling source nor reverse links.
-    for (const written of [...reverseApplied].reverse()) {
-      await updateLorebookEntry(written.entryId, { relationships: written.prevRels }).catch(() => undefined);
+
+    const [book] = await listLorebooks([proposal.lorebookId]);
+    const current = (book?.entries ?? [])
+      .map((entry) => asRecord(entry))
+      .find((entry) => entry.id === proposal.targetEntryId);
+    if (!current) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
+    // Resolve field edits and legacy facts against the full content as it is now.
+    const {
+      newFacts: _newFacts,
+      fieldEdits: _fieldEdits,
+      ...fields
+    } = resolveCrawlerAdditions(proposal.patch, current, proposal.source);
+    const facts = factsOf(proposal.patch);
+    const content = typeof current.content === "string" ? current.content : "";
+    const present = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
+    const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
+      (edit) => proposal.source !== "crawler" || !present.has(edit.field.toLowerCase()),
+    );
+    const patch =
+      facts.length > 0 || fieldEdits.length > 0
+        ? { ...fields, content: applyFieldEdits(mergeNewFacts(content, facts), fieldEdits) }
+        : fields;
+    const reverseLinks = Array.isArray(proposal.patch.addLinks)
+      ? proposal.patch.addLinks
+          .map((raw) => asRecord(raw))
+          .filter((link) => (link.direction === "in" || link.direction === "both") && typeof link.relation === "string")
+          .flatMap((link) => {
+            const parsed = typeof link.key === "string" ? parseEntityRef(link.key) : null;
+            return parsed?.kind === "lore" && parsed.id !== proposal.targetEntryId
+              ? [{ targetId: parsed.id, relation: link.relation as string }]
+              : [];
+          })
+      : [];
+    if (reverseLinks.length > 0 && "relationships" in patch) {
+      const cleanTargetRel = asRecord(patch.relationships);
+      const hadAnyBefore = Object.keys(asRecord(current.relationships)).length > 0;
+      const keysMatchCurrent =
+        Object.keys(cleanTargetRel).length === Object.keys(asRecord(current.relationships)).length &&
+        Object.entries(cleanTargetRel).every(([k, v]) => asRecord(current.relationships)[k] === v);
+      if (keysMatchCurrent && (hadAnyBefore || Object.keys(cleanTargetRel).length === 0)) {
+        delete patch.relationships;
+      }
     }
-    if (sourceApplied && Object.keys(before).length > 0) {
-      await updateLorebookEntry(proposal.targetEntryId!, before).catch(() => undefined);
+    if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
+      throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
+    const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
+    const crawlerFill = proposal.source === "crawler" && fieldEdits.length > 0;
+    const sheets = crawlerFill ? (await getSettings(documents)).sheets : undefined;
+    const hashOf = (data: Record<string, unknown>) =>
+      crawlHash(
+        {
+          name: typeof data.name === "string" ? data.name : "",
+          content: typeof data.content === "string" ? data.content : "",
+          relationships: asRecord(data.relationships) as Record<string, string>,
+          ...classifyEntryWithFallback(
+            typeof data.tag === "string" ? data.tag : "",
+            typeof book?.data.category === "string" ? book.data.category : "",
+          ),
+        },
+        sheets,
+      );
+    const preApplyHash = crawlerFill ? hashOf(current) : "";
+    let postApplyHash = "";
+    let after: Record<string, unknown> = {};
+    const reverseApplied: Array<{ entryId: string; key: string; relation: string; prevRels: Record<string, string> }> =
+      [];
+    let applied: LmProposal;
+    let sourceApplied = false;
+    try {
+      if (Object.keys(patch).length > 0 || reverseLinks.length === 0) {
+        const updated = await updateLorebookEntry(proposal.targetEntryId!, patch);
+        if (!updated) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
+        sourceApplied = true;
+        after = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, updated.data[key] ?? null])));
+        if (crawlerFill) postApplyHash = hashOf(updated.data);
+      }
+      if (reverseLinks.length > 0) {
+        const allBooks = await listLorebooks();
+        const entriesById = new Map<string, Record<string, unknown>>();
+        for (const b of allBooks) {
+          for (const e of b.entries) {
+            const rec = asRecord(e);
+            if (typeof rec.id === "string") entriesById.set(rec.id, rec);
+          }
+        }
+        const sourceRef = `lore:${proposal.targetEntryId!}`;
+        for (const rev of reverseLinks) {
+          const targetEntry = entriesById.get(rev.targetId);
+          if (!targetEntry) throw new CompendiumStoreError("A linked target entry no longer exists", 404);
+          const prevRels: Record<string, string> = {};
+          for (const [k, v] of Object.entries(asRecord(targetEntry.relationships))) {
+            if (typeof v === "string") prevRels[k] = v;
+          }
+          const alreadyLinked = Object.keys(prevRels).some((k) => parseEntityRef(k)?.ref === sourceRef);
+          if (!alreadyLinked) {
+            const writeKey = proposal.targetEntryId!;
+            const nextRels = { ...prevRels, [writeKey]: rev.relation };
+            const updatedTarget = await updateLorebookEntry(rev.targetId, { relationships: nextRels });
+            if (!updatedTarget) throw new CompendiumStoreError("The linked target entry no longer exists", 404);
+            reverseApplied.push({ entryId: rev.targetId, key: writeKey, relation: rev.relation, prevRels });
+            // Update cached snapshot in case the same proposal references the same target twice.
+            entriesById.set(rev.targetId, { ...targetEntry, relationships: nextRels });
+          }
+        }
+      }
+      const recordedReverse = reverseApplied.map(({ entryId, key, relation }) => ({ entryId, key, relation }));
+      applied = await appliedDecision({
+        ...proposal,
+        ...(proposal.source === "crawler" && "fieldEdits" in proposal.patch
+          ? { patch: { ...proposal.patch, fieldEdits } }
+          : {}),
+        status: "applied",
+        before,
+        after,
+        appliedEntryId: proposal.targetEntryId,
+        ...(recordedReverse.length > 0 ? { reverseLinks: recordedReverse } : {}),
+        decidedAt,
+      });
+    } catch (error) {
+      // Roll back partial writes so a failed apply leaves neither dangling source nor reverse links.
+      for (const written of [...reverseApplied].reverse()) {
+        await updateLorebookEntry(written.entryId, { relationships: written.prevRels }).catch(() => undefined);
+      }
+      if (sourceApplied && Object.keys(before).length > 0) {
+        await updateLorebookEntry(proposal.targetEntryId!, before).catch(() => undefined);
+      }
+      if (error instanceof CompendiumStoreError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new CompendiumStoreError(message || "The Engine refused this change", 409);
     }
-    if (error instanceof CompendiumStoreError) throw error;
-    const message = error instanceof Error ? error.message : String(error);
-    throw new CompendiumStoreError(message || "The Engine refused this change", 409);
+
+    if (crawlerFill && content !== after.content) await advanceCrawlerFill(applied, preApplyHash, postApplyHash);
+    return applied;
+  } finally {
+    deciding.delete(id);
   }
-  const recordedReverse = reverseApplied.map(({ entryId, key, relation }) => ({ entryId, key, relation }));
-  const applied = await appliedDecision({
-    ...proposal,
-    ...(proposal.source === "crawler" && "fieldEdits" in proposal.patch
-      ? { patch: { ...proposal.patch, fieldEdits } }
-      : {}),
-    status: "applied",
-    before,
-    after,
-    appliedEntryId: proposal.targetEntryId,
-    ...(recordedReverse.length > 0 ? { reverseLinks: recordedReverse } : {}),
-    decidedAt,
-  });
-  if (crawlerFill && content !== after.content) await advanceCrawlerFill(applied, preApplyHash, postApplyHash);
-  return applied;
 }
 
-// Refuse overlapping Undo requests for the same suggestion while its entry write is in flight.
-const undoing = new Set<string>();
+// Keep each proposal's Engine writes and document decision in one critical section.
+const deciding = new Set<string>();
+
+function beginDecision(id: string): void {
+  if (deciding.has(id)) throw new CompendiumStoreError("A decision is already in progress", 409);
+  deciding.add(id);
+}
 
 export async function undoProposal(runtime: LorebookManagerRuntimeHost, id: string): Promise<LmProposal> {
-  if (undoing.has(id)) throw new CompendiumStoreError("Undo is already in progress", 409);
-  undoing.add(id);
+  beginDecision(id);
   try {
     const documents = runtime.persistence.documents;
     const doc = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
@@ -712,6 +796,6 @@ export async function undoProposal(runtime: LorebookManagerRuntimeHost, id: stri
     // Keep the apply time so Undo doesn't move an old change to the top of Activity.
     return await saveDecision(documents, { ...proposal, status: "undone" });
   } finally {
-    undoing.delete(id);
+    deciding.delete(id);
   }
 }

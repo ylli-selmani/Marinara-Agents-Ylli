@@ -426,14 +426,15 @@ export async function decideProposalApi(
   id: string,
   decision: "apply" | "dismiss" | "undo",
   patch?: Record<string, unknown>,
-  /** The revision `patch` was edited on. */
+  /** The revision the patch and extra links were edited on. */
   revision?: number,
+  extraLinks?: readonly { key: string; relation: string; direction?: "out" | "in" | "both" }[],
 ): Promise<LmProposal> {
   const response = await fetch(`${API_ROOT}/proposals/${encodeURIComponent(id)}/${decision}`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
-    body: JSON.stringify(decision === "apply" && patch ? { patch, revision } : {}),
+    body: JSON.stringify(decision === "apply" ? { patch, extraLinks, revision } : {}),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
   return ((await response.json()) as { proposal: LmProposal }).proposal;

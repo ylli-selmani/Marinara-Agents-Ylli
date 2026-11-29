@@ -533,6 +533,7 @@ async function main() {
         failedAt: string | null;
         processed: string[];
         forwardFrom: { id: string; at: string };
+        backfillCursor: { id: string; at: string } | null;
       };
     const bindBackfillChat = async (chatId: string, count = 60, content = (i: number) => `History ${i}.`) => {
       await saveSettings(documents, { archivist: { mode: "suggest", everyNTurns: 1, readBehind: 0 } });
@@ -920,6 +921,81 @@ async function main() {
     assert.equal(stateOf("chat-zero-hidden").forwardFrom.id, hiddenWatermark.id);
     assert.ok(stateOf("chat-zero-hidden").processed.includes(`${hiddenWatermark.id}:0`));
 
+    // Backfill keeps its position even after the bounded processed-key history loses older reads.
+    await bindBackfillChat("chat-cursor-capacity", 20_060);
+    const capacityDoc = documents.docs.get("archivist_state:chat-cursor-capacity")!;
+    const capacityState = stateOf("chat-cursor-capacity");
+    capacityDoc.data = {
+      ...capacityState,
+      backfillCursor: { id: messages[19_999]!.id, at: messages[19_999]!.createdAt },
+      processed: [...messages.slice(0, 20_000).map((m) => `${m.id}:0`), ...capacityState.processed],
+    };
+    assert.equal((await getArchivistBackfillStatus("chat-cursor-capacity")).olderUnread, 36);
+    await runArchivist("chat-cursor-capacity", { mode: "backfill" });
+    assert.equal(stateOf("chat-cursor-capacity").backfillCursor!.id, "history:20023");
+    assert.equal(stateOf("chat-cursor-capacity").processed.length, 20_000);
+    assert.ok(!stateOf("chat-cursor-capacity").processed.includes("history:0:0"));
+    // Simulate restarting the scheduler with only persisted documents and fewer retained read keys.
+    await stopArchivist();
+    resumeArchivist();
+    stateOf("chat-cursor-capacity").processed = capacityState.processed;
+    assert.equal((await getArchivistBackfillStatus("chat-cursor-capacity")).olderUnread, 12);
+    startArchivistBackfill("chat-cursor-capacity");
+    const cursorFinished = await waitBackfill("chat-cursor-capacity");
+    assert.equal(cursorFinished.job!.status, "done");
+    assert.equal(cursorFinished.olderUnread, 0);
+    assert.equal(stateOf("chat-cursor-capacity").backfillCursor!.id, "history:20035");
+    assert.equal((await runArchivist("chat-cursor-capacity", { mode: "backfill" })).status, "nothing_new");
+
+    // A concurrent writer advances farther while this window is in flight: neither index nor time regresses.
+    for (const by of ["index", "timestamp"] as const) {
+      await bindBackfillChat(`chat-cursor-cas-${by}`);
+      const chatId = `chat-cursor-cas-${by}`;
+      const newer = { id: by === "index" ? messages[30]!.id : "deleted-message", at: messages[35]!.createdAt };
+      let conflicted = false;
+      documents.update = async (input) => {
+        if (input.id === `archivist_state:${chatId}` && !conflicted) {
+          conflicted = true;
+          const doc = documents.docs.get(input.id)!;
+          documents.docs.set(input.id, {
+            ...doc,
+            revision: doc.revision + 1,
+            data: { ...stateOf(chatId), backfillCursor: newer },
+          });
+          return null;
+        }
+        return originalUpdate(input);
+      };
+      try {
+        await runArchivist(chatId, { mode: "backfill" });
+        assert.ok(conflicted);
+        assert.deepEqual(stateOf(chatId).backfillCursor, newer);
+        const pending = (await getArchivistBackfillStatus(chatId)).olderUnread;
+        assert.equal(pending, by === "index" ? 5 : 0);
+      } finally {
+        documents.update = originalUpdate;
+      }
+    }
+
+    // Cursor advancement alone is progress, even when the store retains no new processed keys.
+    await bindBackfillChat("chat-cursor-only");
+    documents.update = async (input) => {
+      if (input.id === "archivist_state:chat-cursor-only") {
+        return originalUpdate({ ...input, data: { ...input.data, processed: stateOf("chat-cursor-only").processed } });
+      }
+      return originalUpdate(input);
+    };
+    try {
+      startArchivistBackfill("chat-cursor-only");
+      const cursorOnly = await waitBackfill("chat-cursor-only");
+      assert.equal(cursorOnly.job!.status, "done");
+      assert.equal(cursorOnly.job!.windowsDone, 2);
+      assert.equal(cursorOnly.olderUnread, 0);
+      assert.equal(stateOf("chat-cursor-only").processed.length, 24);
+    } finally {
+      documents.update = originalUpdate;
+    }
+
     // A host that reports success without saving read keys must not cause a hot backfill loop.
     await bindBackfillChat("chat-no-progress");
     documents.update = async (input) => {
@@ -1231,7 +1307,7 @@ async function main() {
     autoEntry().content = "A newer edit must survive.";
     const editedEntry = structuredClone(autoEntry());
     // Exercise the actual route's status and error body without a server or network listener.
-    type Handler = (request: { params: { id: string } }, reply: unknown) => Promise<unknown>;
+    type Handler = (request: { params: { id: string }; body?: unknown }, reply: unknown) => Promise<unknown>;
     const posts = new Map<string, Handler>();
     const app = {
       get() {},
@@ -1258,6 +1334,59 @@ async function main() {
     assert.deepEqual(conflict, { error: "Changed since: Undo would overwrite newer edits" });
     assert.deepEqual(autoEntry(), editedEntry);
     autoEntry().content = beforeAuto;
+
+    const routeProposal = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "syliveera",
+      entryName: "Syliveera",
+      patch: { description: "A route edit" },
+      source: "archivist",
+    });
+    for (const revision of [undefined, "1", NaN, Infinity]) {
+      for (const fields of [{ patch: {} }, { extraLinks: [] }]) {
+        statusCode = 200;
+        await posts.get("/proposals/:id/apply")!(
+          { params: { id: routeProposal.id }, body: { ...fields, revision } },
+          reply,
+        );
+        assert.equal(statusCode, 400, "edited apply requires a finite numeric revision");
+      }
+    }
+    statusCode = 200;
+    await posts.get("/proposals/:id/apply")!(
+      {
+        params: { id: routeProposal.id },
+        body: {
+          patch: {},
+          extraLinks: [{ key: "unseelie", relation: "member_of", direction: "both" }],
+          revision: routeProposal.revision + 1,
+        },
+      },
+      reply,
+    );
+    assert.equal(statusCode, 409, "extra-only edits also check revision");
+    const routeBefore = structuredClone(autoEntry());
+    const routeTarget = books[0]!.entries.find((e) => e.id === "unseelie")!;
+    const targetBefore = structuredClone(routeTarget);
+    statusCode = 200;
+    await posts.get("/proposals/:id/apply")!(
+      {
+        params: { id: routeProposal.id },
+        body: {
+          patch: {},
+          extraLinks: [{ key: "unseelie", relation: "member_of", direction: "both" }],
+          revision: routeProposal.revision,
+        },
+      },
+      reply,
+    );
+    assert.equal(statusCode, 200);
+    assert.equal((autoEntry().relationships as Record<string, string>).unseelie, "member_of");
+    assert.equal((routeTarget.relationships as Record<string, string>).syliveera, "member_of");
+    await undoProposal(runtime, routeProposal.id);
+    assert.deepEqual(autoEntry(), { ...routeBefore, relationships: routeBefore.relationships ?? null });
+    assert.deepEqual(routeTarget, { ...targetBefore, relationships: targetBefore.relationships ?? {} });
 
     // Empty sheets use prose, including lore/concept and unknown categories; event uses quest fields.
     await saveSettings(documents, { archivist: { mode: "suggest" }, sheets: { character: [] } });

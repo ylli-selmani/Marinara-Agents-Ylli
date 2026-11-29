@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { claimLorebooksForChat, refreshLiveClaims, resetLiveClaims } from "./live-claims.js";
+import { stopCrawler } from "./crawler.js";
 import { resumeArchivist, stopArchivist } from "./archivist.js";
 import { contributeLiveLore, type LivePromptContextRequest } from "./live-retrieval.js";
 import { configureLorebookManagerRuntime, type LorebookManagerRuntimeHost } from "./package-runtime.js";
@@ -47,6 +48,7 @@ export async function activate({ api }: ActivationContext) {
   };
   resumeArchivist();
   releases.push(() => void stopArchivist());
+  releases.push(stopCrawler);
   releases.push(resetLiveClaims);
   try {
     try {

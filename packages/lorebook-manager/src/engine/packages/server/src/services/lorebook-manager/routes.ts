@@ -760,9 +760,19 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   app.post("/proposals/:id/apply", async (request, reply) => {
     try {
       const { id } = request.params as { id: string };
-      const body = (request.body ?? {}) as { patch?: unknown; revision?: unknown };
-      const revision = typeof body.revision === "number" ? body.revision : undefined;
-      const proposal = await applyProposal(getLorebookManagerRuntime(), id, body.patch, revision);
+      const body = (request.body ?? {}) as { patch?: unknown; extraLinks?: unknown; revision?: unknown };
+      const revision = typeof body.revision === "number" && Number.isFinite(body.revision) ? body.revision : undefined;
+      if ((body.patch !== undefined || body.extraLinks !== undefined) && revision === undefined) {
+        throw new CompendiumStoreError("Edited suggestions need a finite revision", 400);
+      }
+      const proposal = await applyProposal(
+        getLorebookManagerRuntime(),
+        id,
+        body.patch,
+        revision,
+        "manual",
+        body.extraLinks,
+      );
       // An applied Archivist change gets tidied in the background when the Crawler runs after the Archivist.
       void crawlAfterArchivist(proposal);
       return { proposal };

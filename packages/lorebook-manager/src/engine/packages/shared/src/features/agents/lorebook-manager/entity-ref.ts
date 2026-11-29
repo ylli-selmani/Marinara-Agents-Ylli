@@ -1,3 +1,5 @@
+import { LM_RELATIONS } from "./relations.js";
+
 export type EntityRefKind = "lore" | "char" | "persona" | "book" | "npc" | "item" | "itemdef" | "loc";
 
 export interface ParsedEntityRef {
@@ -47,13 +49,9 @@ export function toRelationshipKey(targetRef: string): string {
 }
 
 /** Relations that read the same in both directions (`A ally_of B` = `B ally_of A`). */
-export const SYMMETRIC_RELATIONS: ReadonlySet<string> = new Set([
-  "related_to",
-  "family_of",
-  "lover_of",
-  "ally_of",
-  "rival_of",
-]);
+export const SYMMETRIC_RELATIONS: ReadonlySet<string> = new Set(
+  LM_RELATIONS.filter((r) => r.symmetric).map((r) => r.value),
+);
 
 /** Character Cards and Personas have no `relationships` map, so links to them live on the entry side only. */
 export function isCardOrPersonaRef(ref: string): boolean {
@@ -66,7 +64,7 @@ export function isCardOrPersonaRef(ref: string): boolean {
  * the card side cannot store the reverse link, so the single entry-side link stands for both.
  */
 export function isImpliedMutualLink(targetRef: string, relation: string): boolean {
-  return isCardOrPersonaRef(targetRef) && SYMMETRIC_RELATIONS.has(relation.trim());
+  return isCardOrPersonaRef(targetRef) && SYMMETRIC_RELATIONS.has(relation.trim().toLowerCase());
 }
 
 /** Character Cards represented by an entry; Personas use `representedPersonaIds`. */

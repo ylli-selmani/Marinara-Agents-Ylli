@@ -1,3 +1,4 @@
+import { LM_RELATIONS } from "./relations.js";
 import { stubSheetLines } from "./sheets.js";
 import { isImpliedMutualLink, parseEntityRef, representedCardIds, representedPersonaIds } from "./entity-ref.js";
 import type {
@@ -423,17 +424,11 @@ function computeBm25Scores(
   return scores;
 }
 
-const POSSESSIVE_RELATIONS = new Set(["owns", "uses", "has"]);
+const POSSESSIVE_RELATIONS = new Set([...LM_RELATIONS.filter((r) => r.possessive).map((r) => r.value), "has"]);
+const RELATION_WEIGHTS = new Map([...LM_RELATIONS.map((r) => [r.value, r.weight] as const), ["has", 0.7] as const]);
 
 function relationWeight(base: string): number {
-  if (base === "part_of") return 1.0;
-  if (base === "located_in") return 0.85;
-  if (base === "leads") return 0.8;
-  if (base === "is_a" || base === "member_of") return 0.75;
-  if (POSSESSIVE_RELATIONS.has(base)) return 0.7;
-  if (base === "family_of" || base === "lover_of") return 0.6;
-  if (base === "ally_of" || base === "rival_of") return 0.55;
-  return 0.4;
+  return RELATION_WEIGHTS.get(base) ?? 0.4;
 }
 
 function oneHopPolicy(
@@ -503,7 +498,7 @@ export function simulateLorebookRetrieval(
   const bookBudgetsById = new Map<string, number>();
   if (input.respectBookBudgets !== false) {
     for (const book of payload.lorebooks) {
-      if (typeof book.tokenBudget === "number" && book.tokenBudget > 0) {
+      if (typeof book.tokenBudget === "number" && Number.isFinite(book.tokenBudget) && book.tokenBudget > 0) {
         bookBudgetsById.set(book.id, book.tokenBudget);
       }
     }
@@ -634,7 +629,8 @@ export function simulateLorebookRetrieval(
     if (hit.score > topBm25) topBm25 = hit.score;
   }
   const bm25Floor = bm25FloorFor(queryTokenCount, topBm25, input.bm25Strictness);
-  const maxTextHits = Math.max(0, input.maxTextHits ?? 5);
+  const maxTextHits =
+    typeof input.maxTextHits === "number" && Number.isFinite(input.maxTextHits) ? Math.max(0, input.maxTextHits) : 5;
   const semanticScores = input.semanticScores ?? null;
   const semanticThreshold = Math.max(0, Math.min(1, input.semanticThreshold ?? 0.3));
   const semanticHit = (ref: string): number | null => {
@@ -1141,13 +1137,13 @@ export function simulateLorebookRetrieval(
     })),
   ];
 
-  const budget = Math.max(1, input.tokenBudget);
+  const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
   const usedByBook = new Map<string, number>();
   const activated: LmRetrievalActivatedItem[] = [];
   const activatedRefs = new Set<string>();
   let totalTokens = 0;
   let oneHopCount = 0;
-  const maxOneHop = Math.max(0, input.maxOneHop);
+  const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
 
   for (const candidate of orderedPool) {
     const { requiresActiveVia, ...activatedItem } = candidate;
@@ -1164,7 +1160,7 @@ export function simulateLorebookRetrieval(
       suppressed.push({
         entry: candidate.entry,
         tokens: candidate.tokens,
-        reason: "over_budget",
+        reason: "hop_limit",
         detail: `One-hop limit reached (${maxOneHop} neighbours)`,
       });
       continue;

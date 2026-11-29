@@ -9,39 +9,68 @@ export interface LmRelationDefinition {
   hint: string;
   /** Reads the same both ways (`A ally_of B` = `B ally_of A`). */
   symmetric: boolean;
+  weight: number;
+  possessive?: boolean;
 }
 
 export const LM_RELATIONS: readonly LmRelationDefinition[] = [
   {
     value: "related_to",
+    weight: 0.4,
     hint: "General link when no specific relation fits: Quest → Town",
     symmetric: true,
   },
   {
     value: "part_of",
+    weight: 1.0,
     hint: "A split-off section of the same subject: Kitty - Abilities → Kitty (use ↔ to always travel together)",
     symmetric: false,
   },
-  { value: "is_a", hint: "A kind, form or instance of: Dark Elf → High Elf, Shiza → Dark Fae", symmetric: false },
-  { value: "member_of", hint: "Belongs to a group: Student → Class 1-A", symmetric: false },
-  { value: "leads", hint: "Rules or heads a group or place: Syliveera → Unseelie Court", symmetric: false },
-  { value: "located_in", hint: "Lives, sits, or happens inside a place: Fae → Fae Realm", symmetric: false },
+  {
+    value: "is_a",
+    weight: 0.75,
+    hint: "A kind, form or instance of: Dark Elf → High Elf, Shiza → Dark Fae",
+    symmetric: false,
+  },
+  { value: "member_of", weight: 0.75, hint: "Belongs to a group: Student → Class 1-A", symmetric: false },
+  {
+    value: "leads",
+    weight: 0.8,
+    hint: "Rules or heads a group or place: Syliveera → Unseelie Court",
+    symmetric: false,
+  },
+  {
+    value: "located_in",
+    weight: 0.85,
+    hint: "Lives, sits, or happens inside a place: Fae → Fae Realm",
+    symmetric: false,
+  },
   {
     value: "owns",
+    weight: 0.7,
+    possessive: true,
     hint: "Physical item, property or place held by someone: Knight → Sword, All Might → Might Tower",
     symmetric: false,
   },
   {
     value: "uses",
+    weight: 0.7,
+    possessive: true,
     hint: "Ability, spell, technique or bloodline practiced by someone: Wizard → Fireball, Uchiha → Sharingan",
     symmetric: false,
   },
-  { value: "family_of", hint: "Blood family, parents, siblings, or household kin, both ways", symmetric: true },
-  { value: "lover_of", hint: "Romantic partners, spouses, or lovers, both ways", symmetric: true },
-  { value: "ally_of", hint: "Friends, companions, or allies, both ways", symmetric: true },
-  { value: "rival_of", hint: "Enemies or rivals, both ways", symmetric: true },
+  {
+    value: "family_of",
+    weight: 0.6,
+    hint: "Blood family, parents, siblings, or household kin, both ways",
+    symmetric: true,
+  },
+  { value: "lover_of", weight: 0.6, hint: "Romantic partners, spouses, or lovers, both ways", symmetric: true },
+  { value: "ally_of", weight: 0.55, hint: "Friends, companions, or allies, both ways", symmetric: true },
+  { value: "rival_of", weight: 0.55, hint: "Enemies or rivals, both ways", symmetric: true },
   {
     value: "represents",
+    weight: 0.4,
     hint: "This entry is that Character Card's stub: while the card is active, only its current-state lines are sent",
     symmetric: false,
   },

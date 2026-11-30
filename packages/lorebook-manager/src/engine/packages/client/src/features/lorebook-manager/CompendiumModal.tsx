@@ -1,38 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Loader2, Save, Sparkles, Trash2, X } from "lucide-react";
+import { Loader2, Save, Settings, Sparkles, Trash2, X } from "lucide-react";
 import {
   collectLinkedCastForLorebooks,
   normalizeBookTokenBudgets,
 } from "../../../../shared/src/features/agents/lorebook-manager/compendium-helpers.js";
 import {
-  DEFAULT_LORESMITH_SETTINGS,
-  DEFAULT_RECALL_SETTINGS,
   normalizeLoresmithOverride,
   normalizeRecallOverrides,
-  normalizeRecallSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
-  LmLoresmithOverride,
   LmCompendium,
   LmEntityNode,
   LmEntryNode,
   LmLorebookSummary,
-  LmRecallSettings,
   LmSemanticIndexStatus,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import {
-  fetchLorebookManagerGraph,
-  fetchSettings,
-  indexSemanticApi,
-  lmQueryKeys,
-  type LmCompendiumSavePayload,
-} from "./api";
+import { fetchLorebookManagerGraph, indexSemanticApi, type LmCompendiumSavePayload } from "./api";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
-import { RecallFields, type RecallKey } from "./RecallFields";
-import { LoresmithOverrideFields } from "./AgentFields";
 
 const MODAL_STYLE = `
 [data-lm-compendium-body] {
@@ -53,6 +39,8 @@ export interface CompendiumModalProps {
   onClose: () => void;
   onSave: (payload: LmCompendiumSavePayload, existingId?: string) => Promise<void>;
   onDelete?: (compendium: LmCompendium) => Promise<void>;
+  /** Parent navigates to the full Compendium settings page (Recall, categories, placement, Loresmith). */
+  onOpenSettings?: () => void;
 }
 
 function toggleId(list: readonly string[], id: string): string[] {
@@ -82,6 +70,7 @@ export function CompendiumModal({
   onClose,
   onSave,
   onDelete,
+  onOpenSettings,
 }: CompendiumModalProps) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -91,18 +80,7 @@ export function CompendiumModal({
   // Latest committed ids, read after the awaited cast scan so the "added N" counts match what the setters merge into.
   const latestCastRef = useRef({ characterIds: [] as string[], personaIds: [] as string[] });
   latestCastRef.current = { characterIds, personaIds };
-  // Only what this Compendium sets itself; every other Recall field follows the defaults in the Settings tab.
-  const [recallOverrides, setRecallOverrides] = useState<Partial<LmRecallSettings>>({});
-  const [loresmithOverrides, setLoresmithOverrides] = useState<LmLoresmithOverride>({});
   const [bookTokenBudgets, setBookTokenBudgets] = useState<Record<string, number>>({});
-  const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings, enabled: open });
-  const recallDefaults = settingsQuery.data?.recall ?? DEFAULT_RECALL_SETTINGS;
-  const loresmithDefaults = settingsQuery.data?.loresmith ?? DEFAULT_LORESMITH_SETTINGS;
-  const recall = useMemo(
-    () => normalizeRecallSettings({ ...recallDefaults, ...recallOverrides }, recallDefaults),
-    [recallDefaults, recallOverrides],
-  );
-  const overriddenKeys = useMemo(() => new Set(Object.keys(recallOverrides) as RecallKey[]), [recallOverrides]);
   const [indexing, setIndexing] = useState(false);
   const [indexStatus, setIndexStatus] = useState<LmSemanticIndexStatus | null>(null);
   const [discoveringCast, setDiscoveringCast] = useState(false);
@@ -117,8 +95,6 @@ export function CompendiumModal({
       setLorebookIds(compendium.lorebookIds);
       setCharacterIds(compendium.characterIds);
       setPersonaIds(compendium.personaIds);
-      setRecallOverrides(compendium.overrides?.recall ?? {});
-      setLoresmithOverrides(compendium.overrides?.loresmith ?? {});
       setBookTokenBudgets(compendium.retrievalSettings.bookTokenBudgets);
     } else {
       setName("");
@@ -126,8 +102,6 @@ export function CompendiumModal({
       setLorebookIds([]);
       setCharacterIds([]);
       setPersonaIds([]);
-      setRecallOverrides({});
-      setLoresmithOverrides({});
       setBookTokenBudgets({});
     }
     setIndexStatus(null);
@@ -250,6 +224,10 @@ export function CompendiumModal({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (discoveringCast) {
+      toast.info("Wait for the linked cast scan to finish before saving.");
+      return;
+    }
     const cleanName = name.trim();
     if (!cleanName) {
       toast.error("Give this Compendium a name.");
@@ -260,6 +238,8 @@ export function CompendiumModal({
     for (const bookId of lorebookIds) {
       if (normalizedBudgets[bookId]) filteredBookBudgets[bookId] = normalizedBudgets[bookId];
     }
+    // Remembered groups stay as they are; the world bundle is omitted so the server keeps the stored one.
+    const existingOverrides = compendium?.overrides;
     await onSave(
       {
         name: cleanName,
@@ -268,8 +248,8 @@ export function CompendiumModal({
         characterIds,
         personaIds,
         overrides: {
-          recall: normalizeRecallOverrides(recallOverrides),
-          loresmith: normalizeLoresmithOverride(loresmithOverrides),
+          recall: normalizeRecallOverrides(existingOverrides?.recall),
+          loresmith: normalizeLoresmithOverride(existingOverrides?.loresmith),
         },
         bookTokenBudgets: filteredBookBudgets,
         expectedRevision: compendium?.revision,
@@ -319,6 +299,23 @@ export function CompendiumModal({
             />
           </label>
         </div>
+
+        {compendium && onOpenSettings ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 px-3 py-2">
+            <p className="min-w-0 flex-1 text-[0.6875rem] text-[var(--muted-foreground)]">
+              Recall, categories, placement and Loresmith moved to this Compendium&apos;s settings page.
+            </p>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onOpenSettings}
+              className="mari-chrome-control mari-chrome-control--small shrink-0"
+            >
+              <Settings aria-hidden="true" size="0.75rem" />
+              Open settings
+            </button>
+          </div>
+        ) : null}
 
         <div className="space-y-1.5">
           <span className="block font-medium text-[var(--muted-foreground)]">Lorebooks</span>
@@ -442,77 +439,48 @@ export function CompendiumModal({
         </div>
 
         <div className="space-y-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <span className="block font-medium text-[var(--foreground)]">Retrieval & Token Budgets</span>
+          <div>
+            <span className="block font-medium text-[var(--foreground)]">Retrieval & Token Budgets</span>
+            <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
+              Per-lorebook budgets override each lorebook&apos;s native budget; leave a field blank for its native
+              default.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={saving || indexing || lorebookIds.length === 0}
+              className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
+              onClick={() => void vectorizeMissing()}
+            >
+              {indexing ? (
+                <Loader2 aria-hidden="true" size="0.8rem" className="animate-spin" />
+              ) : (
+                <Sparkles aria-hidden="true" size="0.8rem" />
+              )}
+              Vectorize missing
+            </button>
+            {indexStatus ? (
               <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                {overriddenKeys.size === 0
-                  ? "Follows the defaults from the Settings tab. Change a field to set this Compendium's own."
-                  : `This Compendium sets ${overriddenKeys.size} of its own; the rest follow the Settings tab.`}
+                {indexStatus.indexed}/{indexStatus.total - indexStatus.excluded} entries vectorized ·{" "}
+                {indexStatus.spaceLabel}
+                {indexStatus.engineVectors > 0 ? ` · ${indexStatus.engineVectors} reused from the lorebooks` : ""}
               </span>
-            </div>
-            {overriddenKeys.size > 0 ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setRecallOverrides({})}
-                className="mari-chrome-control mari-chrome-control--small"
-              >
-                Use the defaults
-              </button>
+            ) : null}
+            {vectorsOffBooks.length > 0 ? (
+              <span className="basis-full text-[0.6875rem] text-amber-400">
+                Vectors are off in {vectorsOffBooks.join(", ")}, so those entries match by keywords, shared words, and
+                links instead of meaning. Turn on Vectors in the lorebook editor to include them.
+              </span>
+            ) : null}
+            {!indexStatus ? (
+              <span className="basis-full text-[0.6875rem] text-[var(--muted-foreground)]">
+                Uses Lorebook Manager&apos;s vector cache (separate from each lorebook&apos;s Vectors index; reuses
+                matching Engine vectors). Missing vectors also fill in after the first turns.
+              </span>
             ) : null}
           </div>
-          <RecallFields
-            value={recall}
-            disabled={saving}
-            onChange={(key, value) => setRecallOverrides((prev) => ({ ...prev, [key]: value }))}
-            inherit={{
-              defaults: recallDefaults,
-              overridden: overriddenKeys,
-              onUseDefault: (key) =>
-                setRecallOverrides((prev) => {
-                  const next = { ...prev };
-                  delete next[key];
-                  return next;
-                }),
-            }}
-            meaningExtra={
-              <>
-                <button
-                  type="button"
-                  disabled={saving || indexing || lorebookIds.length === 0}
-                  className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
-                  onClick={() => void vectorizeMissing()}
-                >
-                  {indexing ? (
-                    <Loader2 aria-hidden="true" size="0.8rem" className="animate-spin" />
-                  ) : (
-                    <Sparkles aria-hidden="true" size="0.8rem" />
-                  )}
-                  Vectorize missing
-                </button>
-                {indexStatus ? (
-                  <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                    {indexStatus.indexed}/{indexStatus.total - indexStatus.excluded} entries vectorized ·{" "}
-                    {indexStatus.spaceLabel}
-                    {indexStatus.engineVectors > 0 ? ` · ${indexStatus.engineVectors} reused from the lorebooks` : ""}
-                  </span>
-                ) : null}
-                {vectorsOffBooks.length > 0 ? (
-                  <span className="basis-full text-[0.6875rem] text-amber-400">
-                    Vectors are off in {vectorsOffBooks.join(", ")}, so those entries match by keywords, shared words,
-                    and links instead of meaning. Turn on Vectors in the lorebook editor to include them.
-                  </span>
-                ) : null}
-                {!indexStatus ? (
-                  <span className="basis-full text-[0.6875rem] text-[var(--muted-foreground)]">
-                    Uses Lorebook Manager&apos;s vector cache (separate from each lorebook&apos;s Vectors index; reuses
-                    matching Engine vectors). Missing vectors also fill in after the first turns.
-                  </span>
-                ) : null}
-              </>
-            }
-          />
 
           {selectedBookRows.length > 0 ? (
             <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
@@ -552,22 +520,6 @@ export function CompendiumModal({
             </div>
           ) : null}
         </div>
-
-        <div className="space-y-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3">
-          <div>
-            <span className="block font-medium text-[var(--foreground)]">Loresmith</span>
-            <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-              Whether Loresmith reads this Compendium&apos;s chats, and how often. The connection and the rest follow
-              the Settings tab.
-            </span>
-          </div>
-          <LoresmithOverrideFields
-            defaults={loresmithDefaults}
-            overrides={loresmithOverrides}
-            onChange={setLoresmithOverrides}
-            disabled={saving}
-          />
-        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
@@ -595,7 +547,8 @@ export function CompendiumModal({
           </button>
           <button
             type="submit"
-            disabled={saving || !name.trim()}
+            disabled={saving || discoveringCast || !name.trim()}
+            title={discoveringCast ? "Wait for the linked cast scan to finish" : undefined}
             className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-50"
           >
             {saving ? <Loader2 size="0.75rem" className="animate-spin" /> : <Save size="0.75rem" />}

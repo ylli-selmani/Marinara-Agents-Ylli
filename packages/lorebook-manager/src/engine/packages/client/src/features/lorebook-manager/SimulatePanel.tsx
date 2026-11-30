@@ -10,12 +10,14 @@ import type {
   LmGraphPayload,
   LmRetrievalActivatedItem,
   LmRetrievalInput,
+  LmCompendium,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { fetchSettings, fetchSemanticScores, lmQueryKeys, type LmEntryPatch } from "./api";
 import { LmSelect } from "./LmSelect";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
+import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 
 export type SimGraphHighlight = {
   directRefs: ReadonlySet<string>;
@@ -26,6 +28,7 @@ export type SimGraphHighlight = {
 };
 
 export interface SimulatePanelProps {
+  compendium?: LmCompendium | null;
   embedded?: boolean;
   payload: LmGraphPayload;
   managedLorebookIds: ReadonlySet<string>;
@@ -119,6 +122,7 @@ function ClampedNumberInput({
 }
 
 export function SimulatePanel({
+  compendium,
   embedded = false,
   onEntryTransferred,
   compendiumLorebookIds,
@@ -136,6 +140,10 @@ export function SimulatePanel({
   const compact = useCompactViewport();
   const fillRef = useFillHeight<HTMLDivElement>({ enabled: !embedded && !compact });
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
+  const effectiveSettings = useMemo(
+    () => (settingsQuery.data ? resolveCompendiumSettings(settingsQuery.data, compendium?.overrides) : null),
+    [settingsQuery.data, compendium?.overrides],
+  );
   const [presetOutlets, setPresetOutlets] = useState("");
   const [placementView, setPlacementView] = useState(false);
   const [showSuppressed, setShowSuppressed] = useState(true);
@@ -199,24 +207,24 @@ export function SimulatePanel({
         {
           ...config,
           ...(semanticInfo?.status === "used" ? { semanticScores: semanticQuery.data!.scores } : {}),
-          cardStateFields: cardStateFields(settingsQuery.data?.sheets),
+          cardStateFields: cardStateFields(effectiveSettings?.sheets),
         },
         managedLorebookIds,
       ),
-    [payload, config, managedLorebookIds, semanticInfo, semanticQuery.data, settingsQuery.data?.sheets],
+    [payload, config, managedLorebookIds, semanticInfo, semanticQuery.data, effectiveSettings?.sheets],
   );
 
   const planned = useMemo(
     () =>
       planLorebookPlacement(
         result.activated,
-        settingsQuery.data?.placement,
+        effectiveSettings?.placement,
         presetOutlets
           .split(",")
           .map((name) => name.trim())
           .filter(Boolean),
       ),
-    [result.activated, settingsQuery.data?.placement, presetOutlets],
+    [result.activated, effectiveSettings?.placement, presetOutlets],
   );
   const displayItems = placementView
     ? [...planned.items].sort(
@@ -650,6 +658,8 @@ export function SimulatePanel({
       </div>
 
       <EntryReaderModal
+        placementGroups={effectiveSettings?.placement.groups}
+        sheetOverrides={effectiveSettings?.sheets}
         lorebooks={payload.lorebooks}
         compendiumLorebookIds={compendiumLorebookIds}
         onEntryTransferred={onEntryTransferred}

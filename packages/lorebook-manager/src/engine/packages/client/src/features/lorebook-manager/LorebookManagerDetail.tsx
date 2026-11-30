@@ -25,7 +25,11 @@ import type {
   LmRecallSettings,
   LmRetrievalInput,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { DEFAULT_RECALL_SETTINGS } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import {
+  DEFAULT_RECALL_SETTINGS,
+  defaultSettings,
+  resolveCompendiumSettings,
+} from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { remapPlacementEntryId } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   createCompendiumApi,
@@ -37,7 +41,6 @@ import {
   fetchProposals,
   fetchSettings,
   lmQueryKeys,
-  saveSettingsApi,
   setChatCompendiumBindingApi,
   updateCompendiumApi,
   type LmCompendiumSavePayload,
@@ -50,6 +53,9 @@ import { LorebookGraph } from "./LorebookGraph";
 import { ReviewPanel, type ReviewDraftCache } from "./ReviewPanel";
 import { useEntryMutations } from "./useEntryMutations";
 import { SettingsPanel, type SettingsTab } from "./SettingsPanel";
+import { CompendiumSettingsPanel } from "./CompendiumSettingsPanel";
+import { LmSelect } from "./LmSelect";
+import { updatePlacementReferences } from "./scoped-settings";
 import { SimulatePanel, type SimGraphHighlight } from "./SimulatePanel";
 import type { CapabilityProps } from "./types";
 
@@ -126,6 +132,21 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   const [surface, setSurface] = useState<"library" | "workbench" | "settings">("library");
   const [view, setView] = useState<"graph" | "activity" | "review" | "settings">("graph");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("recall");
+  const [settingsScope, setSettingsScope] = useState<"compendium" | "defaults">("compendium");
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const navigateSettings = async (action: () => void) => {
+    if (
+      settingsDirty &&
+      !(await confirmWithHostOrBrowser({
+        title: "Discard settings changes?",
+        message: "Your unsaved settings changes will be lost.",
+        confirmLabel: "Discard changes",
+      }))
+    )
+      return;
+    setSettingsDirty(false);
+    action();
+  };
   const [search, setSearch] = useState("");
   const [managedLorebookIds, setManagedLorebookIds] = useState<string[] | null>(() => readStoredManagedBooks());
   const [collapsedLorebookIds, setCollapsedLorebookIds] = useState<Set<string>>(() => new Set());
@@ -189,6 +210,12 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     () => (selectedCompendiumId ? (compendiums.find((c) => c.id === selectedCompendiumId) ?? null) : null),
     [compendiums, selectedCompendiumId],
   );
+  const effectiveSettings = useMemo(
+    () => resolveCompendiumSettings(settingsQuery.data ?? defaultSettings(), activeCompendium?.overrides),
+    [settingsQuery.data, activeCompendium?.overrides],
+  );
+  const activeCompendiumIdRef = useRef(activeCompendium?.id);
+  activeCompendiumIdRef.current = activeCompendium?.id;
 
   const applyCompendiumSettings = useCallback((compendium: LmCompendium | null) => {
     if (!compendium) {
@@ -233,6 +260,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         setSurface("library");
       }
     };
+    if (settingsDirty) return;
     if (!chatId) {
       if (autoBoundChatRef.current !== null) closeAutoOpened();
       autoBoundChatRef.current = null;
@@ -259,6 +287,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     compendiums,
     compendiumsQuery.isSuccess,
     selectedCompendiumId,
+    settingsDirty,
   ]);
 
   // Drop stale selection if a Compendium was deleted externally.
@@ -344,14 +373,11 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         const oldId = oldEntryRef.slice(5);
         void (async () => {
           try {
-            const currentSettings =
-              queryClient.getQueryData<Awaited<ReturnType<typeof fetchSettings>>>(lmQueryKeys.settings) ??
-              (await fetchSettings());
-            const remapped = remapPlacementEntryId(currentSettings.placement, oldId, createdId);
-            if (!remapped) return;
-            const saved = await saveSettingsApi({ placement: remapped, expectedRevision: currentSettings.revision });
-            queryClient.setQueryData(lmQueryKeys.settings, saved);
-            void queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings });
+            await updatePlacementReferences((placement) => remapPlacementEntryId(placement, oldId, createdId));
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings }),
+              queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }),
+            ]);
           } catch {
             toast.warning("Moved entry, but its placement group assignment could not be migrated.");
           }
@@ -413,12 +439,11 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   };
 
   const handleSelectCompendium = (nextValue: string) => {
-    if (nextValue === ADHOC_SCOPE_VALUE) {
-      openCompendiumWorkbench(null);
-      return;
-    }
-    const target = compendiums.find((c) => c.id === nextValue) ?? null;
-    openCompendiumWorkbench(target);
+    void navigateSettings(() => {
+      const target = nextValue === ADHOC_SCOPE_VALUE ? null : (compendiums.find((c) => c.id === nextValue) ?? null);
+      openCompendiumWorkbench(target);
+      setSettingsScope("compendium");
+    });
   };
 
   const handleSaveCompendium = async (data: LmCompendiumSavePayload, existingId?: string) => {
@@ -532,6 +557,35 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     () => (payload?.nodes ?? []).filter((node): node is LmEntityNode => node.nodeType === "persona"),
     [payload],
   );
+
+  const simulation = payload ? (
+    <SimulatePanel
+      compendium={activeCompendium}
+      embedded
+      onEntryTransferred={handleEntryTransferred}
+      compendiumLorebookIds={activeCompendium?.lorebookIds}
+      payload={payload}
+      managedLorebookIds={managedSet}
+      config={simConfig}
+      onChangeConfig={setSimConfig}
+      savingRefs={savingRefs}
+      onOpenLorebook={props.onOpenLorebook}
+      onUpdateEntry={updateEntry}
+      onHighlightOnGraph={(highlight) => {
+        void navigateSettings(() => {
+          setSimHighlight(highlight);
+          setView("graph");
+        });
+      }}
+      semanticEnabled={activeCompendium?.retrievalSettings.semanticEnabled ?? false}
+      onInspectNode={(ref) => {
+        void navigateSettings(() => {
+          setSelectedNodeRef(ref);
+          setView("graph");
+        });
+      }}
+    />
+  ) : undefined;
 
   return (
     <div data-lm-scroll-root className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -764,7 +818,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               <button
                 type="button"
                 className="mari-chrome-control mari-chrome-control--small"
-                onClick={() => setSurface("library")}
+                onClick={() => void navigateSettings(() => setSurface("library"))}
               >
                 <ArrowLeft aria-hidden="true" size="0.75rem" />
                 Compendiums
@@ -773,6 +827,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             <SettingsPanel
               nodes={payload?.nodes}
               compendiums={compendiums}
+              onDirtyChange={setSettingsDirty}
               tab={settingsTab === "simulate" ? "recall" : settingsTab}
               onTabChange={setSettingsTab}
             />
@@ -785,7 +840,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   <button
                     type="button"
                     className="mari-chrome-control mari-chrome-control--small"
-                    onClick={() => setView("graph")}
+                    onClick={() => void navigateSettings(() => setView("graph"))}
                     title="Back to graph"
                   >
                     <ArrowLeft aria-hidden="true" size="0.75rem" />
@@ -795,7 +850,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   <button
                     type="button"
                     className="mari-chrome-control mari-chrome-control--small"
-                    onClick={() => setSurface("library")}
+                    onClick={() => void navigateSettings(() => setSurface("library"))}
                     title="All Compendiums"
                   >
                     <FolderOpen aria-hidden="true" size="0.75rem" />
@@ -885,7 +940,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
                   aria-pressed={view === "graph"}
-                  onClick={() => setView("graph")}
+                  onClick={() => void navigateSettings(() => setView("graph"))}
                 >
                   <Network aria-hidden="true" size="0.875rem" />
                   Graph
@@ -894,7 +949,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
                   aria-pressed={view === "activity"}
-                  onClick={() => setView("activity")}
+                  onClick={() => void navigateSettings(() => setView("activity"))}
                 >
                   <ActivityIcon aria-hidden="true" size="0.875rem" />
                   Activity
@@ -903,7 +958,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   type="button"
                   className="mari-chrome-control mari-chrome-control--small flex-1 justify-center whitespace-nowrap sm:flex-none"
                   aria-pressed={view === "review"}
-                  onClick={() => setView("review")}
+                  onClick={() => void navigateSettings(() => setView("review"))}
                 >
                   <Inbox aria-hidden="true" size="0.875rem" />
                   Review
@@ -1070,35 +1125,71 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   }}
                 />
               ) : view === "settings" ? (
-                <SettingsPanel
-                  nodes={payload?.nodes}
-                  compendiums={compendiums}
-                  tab={settingsTab}
-                  onTabChange={setSettingsTab}
-                  simulatePanel={
-                    <SimulatePanel
-                      embedded
-                      onEntryTransferred={handleEntryTransferred}
-                      compendiumLorebookIds={activeCompendium?.lorebookIds}
-                      payload={payload}
-                      managedLorebookIds={managedSet}
-                      config={simConfig}
-                      onChangeConfig={setSimConfig}
-                      savingRefs={savingRefs}
-                      onOpenLorebook={props.onOpenLorebook}
-                      onUpdateEntry={updateEntry}
-                      onHighlightOnGraph={(highlight) => {
-                        setSimHighlight(highlight);
-                        setView("graph");
-                      }}
-                      semanticEnabled={activeCompendium?.retrievalSettings.semanticEnabled ?? false}
-                      onInspectNode={(ref) => {
-                        setSelectedNodeRef(ref);
-                        setView("graph");
+                <div className="space-y-3">
+                  {activeCompendium ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm text-[var(--muted-foreground)]">Settings for</span>
+                      <LmSelect
+                        label="Settings scope"
+                        value={settingsScope}
+                        options={[
+                          { value: "compendium", label: activeCompendium.name },
+                          { value: "defaults", label: "Global defaults" },
+                        ]}
+                        onChange={(value) =>
+                          void navigateSettings(() =>
+                            setSettingsScope(value === "defaults" ? "defaults" : "compendium"),
+                          )
+                        }
+                        className="mari-chrome-field min-h-11 max-w-full rounded-lg px-3 text-base sm:text-sm"
+                      />
+                    </div>
+                  ) : null}
+                  {activeCompendium && settingsScope === "compendium" && settingsQuery.data ? (
+                    <CompendiumSettingsPanel
+                      key={activeCompendium.id}
+                      compendium={activeCompendium}
+                      compendiums={compendiums}
+                      defaults={settingsQuery.data}
+                      nodes={payload.nodes}
+                      onDirtyChange={setSettingsDirty}
+                      initialTab={
+                        settingsTab === "categories" ||
+                        settingsTab === "placement" ||
+                        settingsTab === "loresmith" ||
+                        settingsTab === "simulate"
+                          ? settingsTab
+                          : "recall"
+                      }
+                      simulatePanel={simulation}
+                      onSave={async (overrides, expectedRevision) => {
+                        const saved = await updateCompendiumApi(activeCompendium.id, { overrides, expectedRevision });
+                        queryClient.setQueryData<LmCompendium[]>(lmQueryKeys.compendiums, (previous) =>
+                          previous?.map((item) => (item.id === saved.id ? saved : item)),
+                        );
+                        if (activeCompendiumIdRef.current === saved.id) {
+                          applyCompendiumSettings(saved);
+                          setSimHighlight(null);
+                        }
+                        await Promise.all([
+                          queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }),
+                          queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] }),
+                          queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] }),
+                        ]);
+                        return saved;
                       }}
                     />
-                  }
-                />
+                  ) : (
+                    <SettingsPanel
+                      nodes={payload.nodes}
+                      compendiums={compendiums}
+                      tab={settingsTab}
+                      onTabChange={setSettingsTab}
+                      onDirtyChange={setSettingsDirty}
+                      simulatePanel={simulation}
+                    />
+                  )}
+                </div>
               ) : (
                 <ReviewPanel
                   draftCache={reviewDraftCache.current}
@@ -1123,6 +1214,14 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
           personas={modalPersonas}
           saving={savingCompendium}
           onClose={() => setCompendiumModal({ open: false, editing: null })}
+          onOpenSettings={() => {
+            const editing = compendiumModal.editing;
+            if (!editing) return;
+            setCompendiumModal({ open: false, editing: null });
+            openCompendiumWorkbench(editing);
+            setSettingsScope("compendium");
+            setView("settings");
+          }}
           onSave={handleSaveCompendium}
           onDelete={handleDeleteCompendium}
         />
@@ -1131,8 +1230,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
           open={createEntryOpen}
           lorebooks={visibleLorebooks.length > 0 ? visibleLorebooks : (payload?.lorebooks ?? [])}
           defaultLorebookId={visibleLorebooks[0]?.id ?? payload?.lorebooks[0]?.id ?? null}
-          placementGroups={settingsQuery.data?.placement?.groups}
-          sheetOverrides={settingsQuery.data?.sheets}
+          placementGroups={effectiveSettings.placement.groups}
+          sheetOverrides={effectiveSettings.sheets}
           onClose={() => setCreateEntryOpen(false)}
           onCreated={(entryId) => {
             setSelectedNodeRef(`lore:${entryId}`);

@@ -1,3 +1,4 @@
+import * as settingsHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import {
   transferLorebookEntryApi,
   remapMovedEntryLinksApi,
@@ -2658,7 +2659,7 @@ async function groupingGestureCases() {
       }),
     },
     "./api": {
-      lmQueryKeys: { settings: "settings", scribeUntidied: () => "untidied" },
+      lmQueryKeys: { settings: "settings", compendiums: "compendiums", scribeUntidied: () => "untidied" },
       saveSettingsApi: async (input: (typeof requests)[number]) => {
         requests.push(input);
         if (conflict) throw new Error("Settings were changed elsewhere; reload them and try again");
@@ -2666,6 +2667,19 @@ async function groupingGestureCases() {
       },
     },
     "./useCompactViewport": { useCompactViewport: () => false },
+    "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
+    "./scoped-settings": {
+      saveScopedPlacement: async (
+        defaults: typeof settings,
+        _compendium: unknown,
+        placement: typeof settings.placement,
+      ) => {
+        requests.push({ placement, expectedRevision: defaults.revision });
+        if (conflict) throw new Error("Settings were changed elsewhere; reload them and try again");
+        settings = { ...settings, placement, revision: settings.revision + 1 };
+        cached.push(settings);
+      },
+    },
     "./useFillHeight": { useFillHeight: () => ({ current: null }) },
     "./category-icons": {
       categoryDisplayLabel: (group: { label?: string } | undefined, family: string) =>
@@ -2826,7 +2840,11 @@ async function groupingGestureCases() {
   assert.equal(requests.at(-1)!.expectedRevision, 0);
   assert.deepEqual(settings.placement.entryGroups, { "bulk-0": "custom-group", "bulk-1": "custom-group" });
   assert.equal(cached.length, 1);
-  assert.equal(invalidations.length, 1);
+  assert.deepEqual(
+    new Set(invalidations.map((query) => (query as { queryKey: string }).queryKey)),
+    new Set(["settings", "compendiums"]),
+    "placement changes refresh both default and Compendium scopes",
+  );
   assert.equal(messages.at(-1), "Assigned 2 entries to Custom group");
   assert.equal(node(entries[0]!.ref).props.bulkSelected, false);
   const groupHeader = () => find((element) => element.props["aria-label"] === "Select group Custom group");

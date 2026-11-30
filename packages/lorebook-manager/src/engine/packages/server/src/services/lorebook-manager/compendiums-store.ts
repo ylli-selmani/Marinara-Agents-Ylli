@@ -177,6 +177,19 @@ function nextOverrides(
     loresmith = input.loresmith === null ? undefined : normalizeLoresmithOverride(input.loresmith);
   }
   if (input && input.world !== undefined) {
+    if (input.world !== null) {
+      const world = asRecord(input.world);
+      if (
+        !world.placement ||
+        typeof world.placement !== "object" ||
+        Array.isArray(world.placement) ||
+        !world.sheets ||
+        typeof world.sheets !== "object" ||
+        Array.isArray(world.sheets)
+      ) {
+        throw new CompendiumStoreError("World configuration needs both placement and sheet template objects", 400);
+      }
+    }
     world = input.world === null ? undefined : normalizeWorldSettings(input.world);
   }
   if (legacy) {

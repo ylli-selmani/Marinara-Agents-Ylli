@@ -19,7 +19,10 @@ import {
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
-import { resolveLoresmithSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import {
+  resolveCompendiumSettings,
+  resolveLoresmithSettings,
+} from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
   LmLoresmithBackfillJob,
   LmLoresmithBackfillStatus,
@@ -675,7 +678,7 @@ export async function runLoresmith(
   if (!force && !agentAddedToChat(parseExtra(chat?.metadata))) return quiet("off");
   if (!compendium || compendium.lorebookIds.length === 0)
     return quiet("not_bound", "No Compendium is bound to this chat");
-  const settings = await getSettings(documents);
+  const settings = resolveCompendiumSettings(await getSettings(documents), compendium.overrides);
   const loresmith = resolveLoresmithSettings(settings.loresmith, compendium.overrides);
   if (loresmith.mode === "off" && !force) return quiet("off");
 
@@ -938,6 +941,7 @@ export async function runLoresmith(
       patch: { fieldEdits: fresh },
       reason,
       source: "loresmith",
+      compendiumId: compendium.id,
       chatId,
       sourceMessageRefs,
     });
@@ -1019,6 +1023,7 @@ export async function runLoresmith(
       patch: { content, keys: keys.length > 0 ? keys : [name], tag: category },
       reason,
       source: "loresmith",
+      compendiumId: compendium.id,
       chatId,
       sourceMessageRefs,
       duplicateOfEntryId: duplicate?.id ?? null,

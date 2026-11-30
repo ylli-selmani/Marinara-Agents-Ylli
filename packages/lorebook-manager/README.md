@@ -25,6 +25,16 @@ Use **Entry** beside the graph's category filters to create an entry, and **Refr
 
 Open **Settings** from the Compendiums library to edit global defaults. Inside a workbench, **Settings → Simulate** tests the selected Compendium or library scene. **Highlight on Graph** shows the simulation results on the graph; the highlight banner's **Simulate** button returns to the simulation.
 
+## Settings for each world
+
+Inside a Compendium, **Settings** opens that world's Recall, Categories, Placement and Loresmith controls. **Settings for** switches between the selected Compendium and **Global defaults**. The Compendium editor keeps its name, books, cast and per-book token budgets; **Open settings** takes you to the full settings page.
+
+Recall and Loresmith inherit each global field until you change it. Categories, placement and sheet templates follow global defaults together until you choose **Customize** or edit one of their fields. The Compendium then keeps its own configuration. **Use global defaults** restores inheritance for those three groups; save to apply either choice.
+
+In **Categories → Copy configuration**, choose another Compendium to copy its categories, placement and templates. This keeps the target's Recall, Loresmith, books, cast and budgets. Entry-specific placement assignments and lead-entry selections are not copied. Graph placement assignments made inside a Compendium are saved for that world; assignments in **Browse library** belong to global defaults.
+
+These settings do not duplicate lorebooks. If two Compendiums use the same book, editing its entry text still changes the same underlying Engine entry. Simulation uses saved settings, so save changes before testing them.
+
 When Review shows that every entry is tidied, **Recheck batch** clears Scribe & Weaver's progress for the selected Compendium and runs a fresh batch after confirmation. Applied edits stay intact.
 
 Conditional entries with secondary keys show a lock badge in the graph. Shared-word and meaning matches cannot activate conditional entries. Keyword, location and constant hits can seed graph links, as can inherited card links. Shared-word or meaning hits need a combined score of at least `3.5` to seed links.

@@ -795,7 +795,8 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
               .map((id) => id.trim())
               .filter(Boolean)
           : [];
-      return { entryIds: await untidiedEntryIds(lorebookIds) };
+      const compendiumId = asString(asRecord(request.query).compendiumId).trim() || undefined;
+      return { entryIds: await untidiedEntryIds(lorebookIds, compendiumId) };
     } catch (error) {
       return sendRouteError(reply, error);
     }

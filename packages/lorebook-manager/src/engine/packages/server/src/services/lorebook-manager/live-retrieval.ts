@@ -7,6 +7,10 @@ export type { LiveLorebookProviderContribution };
 import { createHash } from "node:crypto";
 import { cardStateFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { getSettings } from "./settings-store.js";
+import {
+  defaultSettings,
+  resolveCompendiumSettings,
+} from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import type {
   LmChatRuns,
@@ -440,7 +444,7 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
   if (typeof persistence.listMessages !== "function") throw new Error("persistence.listMessages is unavailable");
 
   const needsWorldState = !request.currentLocation && typeof persistence.listGameStates === "function";
-  const [messages, chat, gameStates, packageSettings] = await Promise.all([
+  const [messages, chat, gameStates, globalSettings] = await Promise.all([
     persistence.listMessages(chatId),
     typeof persistence.getChat === "function" ? persistence.getChat(chatId) : Promise.resolve(null),
     needsWorldState
@@ -454,6 +458,7 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
       return null;
     }),
   ]);
+  const packageSettings = resolveCompendiumSettings(globalSettings ?? defaultSettings(), compendium.overrides);
   const location = resolveLiveLocation(request, messages, gameStates);
   // Every card in the chat counts as active, like the Engine's scan; the generation's targets come first so
   // `{{char}}` names the one who speaks.

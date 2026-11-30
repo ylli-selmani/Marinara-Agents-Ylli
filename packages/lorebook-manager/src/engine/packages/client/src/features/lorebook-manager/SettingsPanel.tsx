@@ -52,6 +52,7 @@ export type SettingsTab =
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export interface SettingsPanelProps {
+  onDirtyChange?: (dirty: boolean) => void;
   compendiums: readonly LmCompendium[];
   nodes?: readonly LmGraphNode[];
   tab?: SettingsTab;
@@ -64,6 +65,7 @@ export interface SettingsPanelProps {
  * own, one Save for the whole page (Recall, Loresmith and Scribe & Weaver together), and the maintenance actions.
  */
 export function SettingsPanel({
+  onDirtyChange,
   nodes,
   compendiums,
   tab: controlledTab,
@@ -75,6 +77,7 @@ export function SettingsPanel({
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
   const saved = settingsQuery.data ?? null;
+  const [baseline, setBaseline] = useState<LmSettings | null>(null);
   const [internalTab, setInternalTab] = useState<SettingsTab>("recall");
   const [focusCategoryId, setFocusCategoryId] = useState<string | null>(null);
   const requestedTab = controlledTab ?? internalTab;
@@ -102,21 +105,29 @@ export function SettingsPanel({
   const [busy, setBusy] = useState<"save" | "reset" | "index" | "clear" | null>(null);
   const [justSaved, setJustSaved] = useState(false);
 
-  const recallDirty = Boolean(saved && draft && Object.keys(diffRecallSettings(saved.recall, draft)).length > 0);
-  const loresmithDirty = Boolean(saved && loresmithDraft && !sameJson(saved.loresmith, loresmithDraft));
-  const scribeDirty = Boolean(saved && scribeDraft && !sameJson(saved.scribe, scribeDraft));
+  const recallDirty = Boolean(baseline && draft && Object.keys(diffRecallSettings(baseline.recall, draft)).length > 0);
+  const loresmithDirty = Boolean(baseline && loresmithDraft && !sameJson(baseline.loresmith, loresmithDraft));
+  const scribeDirty = Boolean(baseline && scribeDraft && !sameJson(baseline.scribe, scribeDraft));
   const promptsDirty = Boolean(
-    saved && promptsDraft && !sameJson(normalizePromptOverrides(saved.prompts), normalizePromptOverrides(promptsDraft)),
+    baseline &&
+    promptsDraft &&
+    !sameJson(normalizePromptOverrides(baseline.prompts), normalizePromptOverrides(promptsDraft)),
   );
   const sheetsDirty = Boolean(
-    saved && sheetsDraft && !sameJson(normalizeSheetOverrides(saved.sheets), normalizeSheetOverrides(sheetsDraft)),
+    baseline &&
+    sheetsDraft &&
+    !sameJson(normalizeSheetOverrides(baseline.sheets), normalizeSheetOverrides(sheetsDraft)),
   );
   const placementDirty = Boolean(
-    saved &&
+    baseline &&
     placementDraft &&
-    !sameJson(normalizePlacementSettings(saved.placement), normalizePlacementSettings(placementDraft)),
+    !sameJson(normalizePlacementSettings(baseline.placement), normalizePlacementSettings(placementDraft)),
   );
   const dirty = placementDirty || recallDirty || loresmithDirty || scribeDirty || promptsDirty || sheetsDirty;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const tabDirty: Record<SettingsTab, boolean> = {
     categories: placementDirty || sheetsDirty,
     placement: placementDirty,
@@ -130,6 +141,7 @@ export function SettingsPanel({
   // Follow the server while nothing is edited (first load, a save, a reset, a refetch).
   useEffect(() => {
     if (saved && !dirty) {
+      setBaseline(saved);
       setDraft(saved.recall);
       setLoresmithDraft(saved.loresmith);
       setScribeDraft(saved.scribe);
@@ -137,11 +149,10 @@ export function SettingsPanel({
       setSheetsDraft(saved.sheets);
       setPlacementDraft(normalizePlacementSettings(saved.placement));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saved]);
+  }, [saved, dirty]);
 
   const customCount = useMemo(
-    () => compendiums.filter((compendium) => Object.keys(compendium.overrides?.recall ?? {}).length > 0).length,
+    () => compendiums.filter((compendium) => Object.keys(compendium.overrides ?? {}).length > 0).length,
     [compendiums],
   );
   const compendiumBookIds = useMemo(
@@ -150,6 +161,7 @@ export function SettingsPanel({
   );
 
   const applySaved = (next: LmSettings) => {
+    setBaseline(next);
     queryClient.setQueryData(lmQueryKeys.settings, next);
     setDraft(next.recall);
     setLoresmithDraft(next.loresmith);
@@ -180,7 +192,7 @@ export function SettingsPanel({
             : {}),
           ...(sheetsDirty && sheetsDraft ? { sheets: normalizeSheetOverrides(sheetsDraft) } : {}),
           ...(placementDirty && placementDraft ? { placement: normalizePlacementSettings(placementDraft) } : {}),
-          expectedRevision: saved.revision,
+          expectedRevision: baseline?.revision ?? saved.revision,
         }),
       );
       setJustSaved(true);
@@ -203,7 +215,7 @@ export function SettingsPanel({
     if (!confirmed) return;
     setBusy("reset");
     try {
-      applySaved(await resetSettingsApi(saved.revision));
+      applySaved(await resetSettingsApi(baseline?.revision ?? saved.revision));
       setJustSaved(false);
       toast.success("Settings are back to the defaults");
     } catch (error) {

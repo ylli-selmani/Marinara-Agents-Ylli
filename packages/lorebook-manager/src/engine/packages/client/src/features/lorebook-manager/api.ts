@@ -12,6 +12,8 @@ import type {
   LmProposalStatus,
   LmChatCompendiumBinding,
   LmCompendium,
+  LmCompendiumOverrides,
+  LmWorldSettings,
   LmGraphPayload,
   LmRecallSettings,
   LmPromptKey,
@@ -102,7 +104,7 @@ export interface LmCompendiumSavePayload {
   personaIds: string[];
   worldMapId?: string | null;
   /** The fields this Compendium sets itself, per group (replaces the stored ones; {} = follows every default). */
-  overrides: { recall: Partial<LmRecallSettings>; loresmith: LmLoresmithOverride };
+  overrides: { recall: Partial<LmRecallSettings>; loresmith: LmLoresmithOverride; world?: LmWorldSettings };
   bookTokenBudgets: Record<string, number>;
   expectedRevision?: number;
 }
@@ -192,7 +194,11 @@ export async function createCompendiumApi(input: LmCompendiumSavePayload): Promi
   return payload.compendium;
 }
 
-export async function updateCompendiumApi(id: string, input: LmCompendiumSavePayload): Promise<LmCompendium> {
+export type LmCompendiumPatch = Partial<Omit<LmCompendiumSavePayload, "overrides">> & {
+  overrides?: { [K in keyof LmCompendiumOverrides]?: LmCompendiumOverrides[K] | null };
+};
+
+export async function updateCompendiumApi(id: string, input: LmCompendiumPatch): Promise<LmCompendium> {
   const response = await fetch(`${API_ROOT}/compendiums/${encodeURIComponent(id)}`, {
     method: "PATCH",
     credentials: "same-origin",
@@ -384,9 +390,9 @@ export async function redoScribeApi(
 }
 
 /** Entry ids of these books that no Compendium has tidied yet (the Graph's "Not tidied" marker). */
-export async function fetchUntidiedEntryIds(lorebookIds: readonly string[]): Promise<string[]> {
+export async function fetchUntidiedEntryIds(lorebookIds: readonly string[], compendiumId?: string): Promise<string[]> {
   const payload = await readJson<{ entryIds?: unknown }>(
-    `/scribe/untidied?lorebookIds=${encodeURIComponent(lorebookIds.join(","))}`,
+    `/scribe/untidied?lorebookIds=${encodeURIComponent(lorebookIds.join(","))}${compendiumId ? `&compendiumId=${encodeURIComponent(compendiumId)}` : ""}`,
   );
   return Array.isArray(payload.entryIds) ? payload.entryIds.filter((id): id is string => typeof id === "string") : [];
 }

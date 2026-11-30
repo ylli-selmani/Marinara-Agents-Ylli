@@ -17,6 +17,8 @@ The manifest (`manifest.json`) targets `capabilityApi` `1.840` on Engine `>=2.5.
 
 Package-owned metadata (`compendium`, `chat_binding`, `settings`, `loresmith_*`, `scribe_*`, `proposal`, `vectors`, `live_run`) is stored through `LorebookManagerDocumentStore` (`package-runtime.ts`), which supports `expectedRevision` compare-and-set. Engine lorebooks, entries, Character Cards, and Personas use `runtime.resources` (such as `updateLorebookEntry`), which has no revision CAS or multi-entry transactions.
 
+Compendium `overrides.world` optionally stores a complete `{placement, sheets}` configuration. Both objects are required on writes; omitting the bundle preserves it, and `null` clears it. `resolveCompendiumSettings` merges Recall/Loresmith field overrides, inherits the global world configuration when absent, and otherwise uses the saved world snapshot. Runtime retrieval, Loresmith, Scribe, entry dialogs, Graph and Simulate use that resolver. Explicit empty custom sheet arrays mean free text. Shared Engine entry content remains shared across Compendiums.
+
 Explicit links are saved in each Engine `LorebookEntry.relationships` map (`targetKey -> relation`). In `entity-ref.ts`, `toRelationshipKey("lore:<id>")` strips `"lore:"` to a bare `<id>` so it matches native Engine deduplication; Character Cards and Personas keep `"char:<id>"` and `"persona:<id>"`.
 
 Because Engine Character Cards and Personas have no `relationships` map of their own, any link touching a card or persona lives on the lorebook entry. Symmetric relations (`isImpliedMutualLink`) resolve in both directions during graph rendering and retrieval even when stored only on one side.
@@ -79,8 +81,10 @@ Live retrieval (`live-claims.ts`, `live-retrieval.ts`, `retrieval.ts`, `stage2-g
 
 ### Proposals and undo
 
-Accepted proposals flow through `proposals-store.ts`: updates apply `patch` diffs to Engine entries, store prior field values and link states in `undoSnapshot`, notify `advanceScribeFill`, and move status from `pending` to `applied` (`dismiss` skips without writing; `undo` restores prior fields and links under the in-memory `undoing` set).
+Accepted proposals flow through `proposals-store.ts`: updates apply `patch` diffs to Engine entries, store prior field values and link states in `undoSnapshot`, notify `advanceScribeFill`, and move status from `pending` to `applied` (`dismiss` skips without writing; `undo` restores prior fields and links under the in-memory `undoing` set). New suggestions retain their source `compendiumId`, so Scribe fill hashes use the proposing world's templates even after its recorded run expires. Missing field names contribute to unfinished-sheet fingerprints; changing required fields makes those entries eligible for another pass.
 
 ## Client workbench
 
-`LorebookManagerDetail.tsx` manages Compendium queries, chat binding sync (`autoBoundChatRef` waits until `compendiumsQuery.isSuccess`), Settings queries, Review badge counts, and batch entry saves across the workbench tabs (`Graph`, `List`, `Simulate`, `Activity`, `Review`, `Settings`). `LorebookGraph.tsx` controls the D3 simulation, filters, and `navHistory`/`navIndex`, delegating entry and link editing to `GraphInspector.tsx` and `EntryReaderModal.tsx`.
+`LorebookManagerDetail.tsx` manages Compendium queries, chat binding sync (`autoBoundChatRef` waits until `compendiumsQuery.isSuccess`), Settings queries, Review badge counts, and batch entry saves across Graph, Activity, Review and Settings. `CompendiumSettingsPanel.tsx` reuses the existing field editors for scoped Recall, Categories, Placement and Loresmith; `SettingsPanel.tsx` edits global defaults. Dirty drafts keep their original revision through refetches. Simulation is embedded in either settings view.
+
+`scoped-settings.ts` saves Graph placement assignments to the active Compendium's world bundle, or to globals in Browse library. Moves and bulk deletes maintain saved entry references across globals and existing world bundles because the Engine entries themselves are shared. Configuration copying clears source entry assignments and lead IDs. `LorebookGraph.tsx` controls the D3 simulation, filters, and `navHistory`/`navIndex`, delegating entry and link editing to `GraphInspector.tsx` and `EntryReaderModal.tsx`.

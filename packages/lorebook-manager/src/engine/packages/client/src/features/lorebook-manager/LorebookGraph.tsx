@@ -70,7 +70,12 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import { categoryDisplayLabel, categoryIconComponent } from "./category-icons";
 import { confirmWithHostOrBrowser } from "./host-components";
-import { fetchSettings, saveSettingsApi, fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
+import { fetchSettings, fetchUntidiedEntryIds, lmQueryKeys, type LmEntryPatch } from "./api";
+import {
+  defaultSettings,
+  resolveCompendiumSettings,
+} from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import { saveScopedPlacement, updatePlacementReferences } from "./scoped-settings";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { EntryReaderModal, type EntryReaderModalProps } from "./EntryReaderModal";
@@ -736,8 +741,10 @@ export function LorebookGraph({
   const [relation, setRelation] = useState("all");
   const shownBookIds = useMemo(() => [...selectedLorebookIds].sort(), [selectedLorebookIds]);
   const untidiedQuery = useQuery({
-    queryKey: lmQueryKeys.scribeUntidied(shownBookIds.join(",")),
-    queryFn: () => fetchUntidiedEntryIds(shownBookIds),
+    queryKey: lmQueryKeys.scribeUntidied(
+      `${compendium?.id ?? "library"}:${compendium?.revision ?? 0}:${shownBookIds.join(",")}`,
+    ),
+    queryFn: () => fetchUntidiedEntryIds(shownBookIds, compendium?.id),
     enabled: mark === "untidied" && shownBookIds.length > 0,
   });
   // An edit changes what counts as tidied: ask again whenever the Graph's entries change.
@@ -775,9 +782,13 @@ export function LorebookGraph({
   const [pinnedPositions, setPinnedPositions] = useState<Record<string, GraphPoint>>({});
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings });
+  const effectiveSettings = useMemo(
+    () => resolveCompendiumSettings(settingsQuery.data ?? defaultSettings(), compendium?.overrides),
+    [settingsQuery.data, compendium?.overrides],
+  );
   const placement = useMemo(
-    () => normalizePlacementSettings(settingsQuery.data?.placement),
-    [settingsQuery.data?.placement],
+    () => normalizePlacementSettings(effectiveSettings.placement),
+    [effectiveSettings.placement],
   );
   const [showGroupFrames, setShowGroupFrames] = useState(true);
   const [selectMode, setSelectMode] = useState(false);
@@ -1070,7 +1081,7 @@ export function LorebookGraph({
     if (!settings || savingPlacementRef.current) return;
     const selectedIds = [...bulkSelectedRefs].filter((ref) => ref.startsWith("lore:")).map((ref) => ref.slice(5));
     if (!selectedIds.length) return;
-    const nextPlacement = normalizePlacementSettings(settings.placement);
+    const nextPlacement = normalizePlacementSettings(effectiveSettings.placement);
     let group = nextPlacement.groups.find((candidate) => candidate.id === assignGroupId);
     if (!clear && assignGroupId === "__new__") {
       const label = newGroupName.trim() || "Custom group";
@@ -1109,12 +1120,15 @@ export function LorebookGraph({
     savingPlacementRef.current = true;
     setSavingPlacement(true);
     try {
-      const saved = await saveSettingsApi({
-        placement: normalizePlacementSettings({ ...nextPlacement, entryGroups }),
-        expectedRevision: settings.revision,
-      });
-      queryClient.setQueryData(lmQueryKeys.settings, saved);
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings });
+      await saveScopedPlacement(
+        settings,
+        compendium ?? null,
+        normalizePlacementSettings({ ...nextPlacement, entryGroups }),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings }),
+        queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }),
+      ]);
       setBulkSelectedRefs((previous) => new Set([...previous].filter((ref) => !selectedIds.includes(ref.slice(5)))));
       toast.success(
         clear
@@ -1123,6 +1137,7 @@ export function LorebookGraph({
       );
     } catch (error) {
       const refreshed = await settingsQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums });
       toast.error(
         error instanceof Error
           ? `${error.message}. ${refreshed?.isError ? "Could not refresh settings" : "Settings refreshed"}; your selection is kept.`
@@ -1185,29 +1200,23 @@ export function LorebookGraph({
         const deletedSet = new Set(deletedIds);
         setBulkSelectedRefs((previous) => new Set([...previous].filter((ref) => !deletedSet.has(ref.slice(5)))));
         try {
-          const freshSettings = await fetchSettings();
-          const nextPlacement = normalizePlacementSettings(freshSettings.placement);
-          if (nextPlacement.entryGroups && deletedIds.some((id) => Boolean(nextPlacement.entryGroups?.[id]))) {
-            const stripDeleted = (source: typeof nextPlacement) => {
-              const entryGroups = { ...source.entryGroups };
-              for (const id of deletedIds) delete entryGroups[id];
-              return normalizePlacementSettings({ ...source, entryGroups });
-            };
-            let saved;
-            try {
-              saved = await saveSettingsApi({
-                placement: stripDeleted(nextPlacement),
-                expectedRevision: freshSettings.revision,
-              });
-            } catch {
-              const latest = await fetchSettings();
-              saved = await saveSettingsApi({
-                placement: stripDeleted(normalizePlacementSettings(latest.placement)),
-                expectedRevision: latest.revision,
-              });
-            }
-            queryClient.setQueryData(lmQueryKeys.settings, saved);
-          }
+          await updatePlacementReferences((source) => {
+            if (
+              !deletedIds.some((id) => source.entryGroups?.[id]) &&
+              !source.groups.some((group) => group.masterEntryId && deletedSet.has(group.masterEntryId))
+            )
+              return null;
+            const entryGroups = { ...source.entryGroups };
+            for (const id of deletedIds) delete entryGroups[id];
+            const groups = source.groups.map((group) =>
+              group.masterEntryId && deletedSet.has(group.masterEntryId) ? { ...group, masterEntryId: null } : group,
+            );
+            return normalizePlacementSettings({ ...source, groups, entryGroups });
+          });
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings }),
+            queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }),
+          ]);
         } catch {
           toast.error("Deleted entries, but could not clean up their old group overrides.");
         }
@@ -2863,7 +2872,7 @@ export function LorebookGraph({
         lorebooks={payload.lorebooks}
         compendiumLorebookIds={compendium?.lorebookIds}
         placementGroups={placement.groups}
-        sheetOverrides={settingsQuery.data?.sheets}
+        sheetOverrides={effectiveSettings.sheets}
         onEntryTransferred={onEntryTransferred}
         node={readerNode}
         initialMode={readerState?.mode ?? "read"}

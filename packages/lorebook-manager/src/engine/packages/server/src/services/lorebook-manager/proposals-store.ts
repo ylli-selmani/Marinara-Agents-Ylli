@@ -20,8 +20,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import type { LorebookManagerDocumentStore, LorebookManagerRuntimeHost } from "./package-runtime.js";
-import { advanceScribeFill, scribeHash } from "./scribe-weaver.js";
-import { getSettings } from "./settings-store.js";
+import { advanceScribeFill, scribeHash, scribeSettingsForProposal } from "./scribe-weaver.js";
 
 /**
  * Suggested lorebook changes waiting in the Review tab. Loresmith and Scribe & Weaver write them when the chat's
@@ -53,6 +52,7 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
     patch: asRecord(data.patch),
     reason: typeof data.reason === "string" ? data.reason : "",
     source: data.source === "scribe_weaver" ? "scribe_weaver" : "loresmith",
+    compendiumId: typeof data.compendiumId === "string" ? data.compendiumId : null,
     chatId: typeof data.chatId === "string" ? data.chatId : null,
     sourceMessageRefs: Array.isArray(data.sourceMessageRefs)
       ? (data.sourceMessageRefs as LmProposal["sourceMessageRefs"])
@@ -435,6 +435,7 @@ export async function createProposal(
     patch: { ...input.patch },
     reason: input.reason ?? "",
     source: input.source,
+    compendiumId: input.compendiumId ?? null,
     chatId: input.chatId ?? null,
     sourceMessageRefs: input.sourceMessageRefs ?? [],
     duplicateOfEntryId: input.duplicateOfEntryId ?? null,
@@ -682,7 +683,7 @@ export async function applyProposal(
       throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
     const scribeFill = proposal.source === "scribe_weaver" && fieldEdits.length > 0;
-    const scribeSettings = scribeFill ? await getSettings(documents) : undefined;
+    const scribeSettings = scribeFill ? await scribeSettingsForProposal(proposal) : undefined;
     const hashOf = (data: Record<string, unknown>) =>
       scribeHash(
         {

@@ -544,6 +544,8 @@ export interface LmProposalInput {
   patch: Record<string, unknown>;
   reason?: string;
   source: "loresmith" | "scribe_weaver";
+  /** The world whose templates produced this suggestion, retained after run history expires. */
+  compendiumId?: string | null;
   chatId?: string | null;
   sourceMessageRefs?: Array<{ messageId: string; swipeIndex: number }>;
   duplicateOfEntryId?: string | null;

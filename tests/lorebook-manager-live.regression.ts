@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import type { LmLiveRunRecord } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import {
   createCompendium,
+  updateCompendium,
   setChatCompendiumBinding,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
 import {
@@ -511,6 +512,59 @@ async function main() {
     assert.equal(placedOath.depth, 9);
     assert.equal(placedOath.role, "user");
     assert.equal(placedOath.order, 7);
+
+    // Two worlds can route the same Engine entry differently without modifying it.
+    delete oath.position;
+    await updateCompendium(documents, compendium.id, {
+      overrides: {
+        world: {
+          placement: normalizePlacementSettings({ groups: [{ id: "lore", slot: "after", wrapTag: "world_a" }] }),
+          sheets: { cardState: [] },
+        },
+      },
+    });
+    await refreshLiveClaims();
+    const worldA = await provideLiveLore(previewRequest);
+    assert.equal(worldA.entries.find((entry) => entry.entryId === "oath")!.position, "after");
+    assert.equal(worldA.entries.find((entry) => entry.entryId === "oath")!.groupTag, "world_a");
+    const readDocument = documents.getById.bind(documents);
+    documents.getById = async (packageId, id) => {
+      if (id === "settings:global") throw new Error("Temporary settings read failure");
+      return readDocument(packageId, id);
+    };
+    try {
+      const degraded = await provideLiveLore({ ...previewRequest, presetOutletNames: ["invalidate-reuse"] });
+      assert.equal(
+        degraded.entries.find((entry) => entry.entryId === "oath")!.groupTag,
+        "world_a",
+        "a pinned world survives a failed global settings read",
+      );
+    } finally {
+      documents.getById = readDocument;
+    }
+    const worldBCompendium = await createCompendium(documents, {
+      name: "Different routing, same books",
+      lorebookIds: compendium.lorebookIds,
+      overrides: {
+        world: {
+          placement: normalizePlacementSettings({ groups: [{ id: "lore", slot: "before", wrapTag: "world_b" }] }),
+          sheets: {},
+        },
+      },
+    });
+    await setChatCompendiumBinding(documents, "chat-1", worldBCompendium.id);
+    await refreshLiveClaims();
+    const worldB = await provideLiveLore(previewRequest);
+    assert.equal(worldB.entries.find((entry) => entry.entryId === "oath")!.position, "before");
+    assert.equal(worldB.entries.find((entry) => entry.entryId === "oath")!.groupTag, "world_b");
+    await updateCompendium(documents, worldBCompendium.id, { overrides: { world: null } });
+    await refreshLiveClaims();
+    const inherited = await provideLiveLore(previewRequest);
+    assert.equal(
+      inherited.entries.find((entry) => entry.entryId === "oath")!.position,
+      "after",
+      "clearing a world's bundle restores the global entry assignment",
+    );
 
     await setChatCompendiumBinding(documents, "chat-1", null);
     await refreshLiveClaims();

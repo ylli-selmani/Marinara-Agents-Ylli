@@ -16,6 +16,7 @@ import {
   countUntidied,
   scribeAfterLoresmith,
   scribeHash,
+  scribeSettingsForProposal,
   scribeUserPrompt,
   groundedSheetValue,
   isPlaceholderEntryTitle,
@@ -41,7 +42,10 @@ import {
   type LorebookManagerDocumentStore,
   type LorebookManagerRuntimeHost,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
-import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
+import {
+  getSettings,
+  saveSettings,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
 import { missingSheetFields } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
 import type { LmEntryNode } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 
@@ -106,6 +110,17 @@ type Answer = (prompt: string) => string | Error;
 async function main() {
   assert.equal(scribeHash({ name: "A", content: "x" }), scribeHash({ name: "A", content: "x" }));
   assert.notEqual(scribeHash({ name: "A", content: "x" }), scribeHash({ name: "A", content: "y" }));
+  const unfinishedSheet = { name: "Pilot", content: "Role: pilot", tag: "character", family: "character" as const };
+  assert.notEqual(
+    scribeHash(unfinishedSheet, { character: ["Role", "Ship"] }),
+    scribeHash(unfinishedSheet, { character: ["Role", "Rank"] }),
+    "changing a world's missing fields invalidates its checked fingerprint",
+  );
+  assert.equal(
+    scribeHash(unfinishedSheet, { character: ["Role"] }),
+    scribeHash(unfinishedSheet, { character: [] }),
+    "completed templates preserve the existing no-gap fingerprint",
+  );
   for (const system of [SCRIBE_SYSTEM, WEAVER_SYSTEM]) {
     assert.ok(!system.includes("represents"), "Scribe & Weaver never writes represents links");
     assert.ok(!system.includes("related_to"), "Scribe & Weaver never writes related_to links");
@@ -601,10 +616,10 @@ ${content}`)
       return (hash >>> 0).toString(36);
     };
     const partialStub = { ...graphEntry("Status: healing", "lore"), relationships: { "char:scout": "represents" } };
-    assert.equal(
+    assert.notEqual(
       scribeHash(partialStub),
       versionHash(6, partialStub.name, partialStub.content),
-      "a linked entry tidied as state-only (version 5) comes back once for its full character sheet",
+      "older sheet fingerprints are rechecked with the required field names included",
     );
     const completeNode = {
       ...sheetEntry("half"),
@@ -638,8 +653,12 @@ ${content}`)
     await applyProposal(runtime, cappedProposal.id);
     assert.equal(
       await countUntidied(sheetCompendium.id),
-      1,
-      "fills use settings overrides in both pre- and post-apply hashes",
+      2,
+      "other entries with newly changed required fields are rechecked",
+    );
+    assert.ok(
+      !(await untidiedEntryIds(["sheets"], sheetCompendium.id)).includes("half"),
+      "fills advance this world's pre- and post-apply hashes",
     );
     await saveSettings(documents, { sheets: { character: ["Role"] } });
     sheetEntries.push({
@@ -1244,6 +1263,36 @@ ${content}`)
     const badLinksRun = await runScribeWeaver(c1Compendium.id, { entryIds: ["c1-visitor", "c1-cafeteria"] });
     assert.equal(badLinksRun.status, "done");
     assert.ok((await untidiedEntryIds(["c1-book"])).includes("c1-visitor"));
+    // The same book can use a different template in a different Compendium's Scribe run.
+    const worldSheets = await createCompendium(documents, {
+      name: "Different sheets",
+      lorebookIds: ["sheets"],
+      overrides: {
+        world: { placement: (await getSettings(documents)).placement, sheets: { character: ["World-specific field"] } },
+      },
+    });
+    answer = (text) =>
+      JSON.stringify({ entries: [...text.matchAll(/^\[(e\d+)\] (.+)$/gm)].map((match) => ({ id: match[1] })) });
+    await runScribeWeaver(worldSheets.id, { entryIds: ["kakashi"] });
+    assert.match(tidyPrompt(), /missing sheet lines: World-specific field/);
+    const detached = await createProposal(documents, {
+      kind: "update_entry",
+      source: "scribe_weaver",
+      compendiumId: worldSheets.id,
+      lorebookId: "sheets",
+      targetEntryId: "kakashi",
+      entryName: "Kakashi",
+      patch: { fieldEdits: [] },
+    });
+    assert.deepEqual(
+      (await scribeSettingsForProposal(detached)).sheets.character,
+      ["World-specific field"],
+      "proposal ownership survives missing or expired run history",
+    );
+    assert.ok(
+      !(await getSettings(documents)).sheets.character?.includes("World-specific field"),
+      "scoped Scribe templates never change global defaults",
+    );
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

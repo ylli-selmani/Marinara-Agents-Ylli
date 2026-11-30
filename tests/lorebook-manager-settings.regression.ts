@@ -407,6 +407,12 @@ async function storeAndLivePath() {
       overrides: { world: worldSnapshot },
     });
     assert.deepEqual(pinnedWorld.overrides, { world: worldSnapshot });
+    await assert.rejects(
+      updateCompendium(documents, pinnedWorld.id, { overrides: { world: {} as never } }),
+      (error: unknown) => error instanceof CompendiumStoreError && error.statusCode === 400,
+      "partial bundles cannot silently replace a world's configuration",
+    );
+    assert.deepEqual((await getCompendium(documents, pinnedWorld.id))!.overrides.world, worldSnapshot);
     assert.equal(pinnedWorld.retrievalSettings.tokenBudget, 2200, "a world snapshot leaves Recall inheriting");
 
     await saveSettings(documents, {
@@ -1083,6 +1089,85 @@ async function settingsNavigationCases() {
       "only standalone results scroll internally",
     );
   }
+
+  // Exercise the new page's state transitions, not a second implementation of its resolver.
+  hooks.length = 0;
+  const worldDefaults = settingsHelpers.defaultSettings();
+  const targetWorld = {
+    id: "compendium:target",
+    name: "Harbor",
+    revision: 1,
+    overrides: { recall: { maxTextHits: 4 } },
+  };
+  const foreignConfig = settingsHelpers.normalizeWorldSettings({
+    placement: {
+      groups: [{ id: "fleet", label: "Fleet", masterEntryId: "foreign", tags: ["ship"] }],
+      entryGroups: { foreign: "fleet" },
+    },
+    sheets: { fleet: ["Class"], notes: [] },
+  });
+  const sourceWorld = { id: "compendium:source", name: "Stars", revision: 1, overrides: { world: foreignConfig } };
+  const writes: Array<{ overrides: unknown; revision: number }> = [];
+  const scoped = load("CompendiumSettingsPanel", {
+    "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
+    "./CategoriesFields": { CategoriesFields: "category-fields" },
+    "./PlacementFields": { PlacementFields: "placement-fields" },
+    "./RecallFields": { RecallFields: "recall-fields" },
+    "./AgentFields": { LoresmithOverrideFields: "loresmith-fields" },
+    "./LmSelect": { LmSelect: "lm-select" },
+    "./useCompactViewport": { useCompactViewport: () => false },
+    "./useFillHeight": { useFillHeight: () => undefined },
+    sonner: { toast: { success() {}, error() {} } },
+  });
+  let scopedProps = {
+    compendium: targetWorld,
+    compendiums: [targetWorld, sourceWorld],
+    defaults: worldDefaults,
+    initialTab: "categories",
+    onSave: async (overrides: unknown, revision: number) => {
+      writes.push({ overrides, revision });
+      throw new Error("Changed elsewhere");
+    },
+  };
+  tree = scoped(scopedProps);
+  const categoryFields = () => all(tree).find((element) => element.type === "category-fields")!;
+  (categoryFields().props.onChangeSheets as (value: unknown) => void)({ character: ["Name", ""] });
+  tree = scoped(scopedProps);
+  assert.deepEqual(
+    (categoryFields().props.sheets as Record<string, string[]>).character,
+    ["Name", ""],
+    "a trailing newline stays editable until Save",
+  );
+  scopedProps = { ...scopedProps, compendium: { ...targetWorld, revision: 2 } };
+  tree = scoped(scopedProps);
+  effects.forEach((effect) => effect());
+  click(all(tree).find((element) => element.type === "button" && element.children.includes("Save settings"))!);
+  assert.equal(writes[0]!.revision, 1, "a dirty draft keeps its original revision after an external refresh");
+  await Promise.resolve();
+  await Promise.resolve();
+  tree = scoped(scopedProps);
+  const copySelect = all(tree).find((element) => element.props.label === "Compendium to copy from")!;
+  (copySelect.props.onChange as (id: string) => void)(sourceWorld.id);
+  tree = scoped(scopedProps);
+  click(all(tree).find((element) => element.type === "button" && element.children.includes("Copy configuration"))!);
+  tree = scoped(scopedProps);
+  const copied = categoryFields().props.placement as typeof foreignConfig.placement;
+  assert.equal(copied.entryGroups, undefined);
+  assert.ok(copied.groups.every((group) => group.masterEntryId === null));
+  assert.equal(foreignConfig.placement.entryGroups?.foreign, "fleet", "copy leaves its source unchanged");
+  const recallFields = all(tree).find((element) => element.type === "recall-fields")!;
+  assert.equal(
+    (recallFields.props.value as { maxTextHits: number }).maxTextHits,
+    4,
+    "copy retains the target's Recall overrides",
+  );
+  click(all(tree).find((element) => element.type === "button" && element.children.includes("Use global defaults"))!);
+  tree = scoped(scopedProps);
+  assert.deepEqual(
+    categoryFields().props.sheets,
+    worldDefaults.sheets,
+    "reset returns the page to inherited templates",
+  );
 }
 
 async function clientConnectionFilterCase() {

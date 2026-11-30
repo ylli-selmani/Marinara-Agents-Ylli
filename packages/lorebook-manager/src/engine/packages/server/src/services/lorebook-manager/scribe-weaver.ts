@@ -39,6 +39,7 @@ import { comparableFact, createProposal, dismissProposal, listProposals } from "
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";
 import { getSettings } from "./settings-store.js";
+import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 
 // ── Scribe & Weaver (Tidy entries): two model calls per batch fill in what an entry is missing. ──
 // Call 1 (Scribe) suggests a summary and a tag where an entry has none, keyword fixes (a needed alias, a too-broad
@@ -145,10 +146,18 @@ function scribeMissingFields(entry: ScribeEntry, sheets?: LmSheetOverrides, plac
 
 /** What the model read of an entry: its name and content, under these rules. A change to either untidies it again. */
 export function scribeHash(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string {
-  const missing = scribeMissingFields(entry, sheets, placement).length > 0;
+  const missingFields = scribeMissingFields(entry, sheets, placement);
+  const missing = missingFields.length > 0;
   const linked = isStubRelationships(entry.relationships ?? {});
   const version = isPlaceholderEntryTitle(entry.name) ? 7 : missing ? (linked ? 6 : 5) : SCRIBE_RULES_VERSION;
-  const text = `${version}\n${entry.name}\n${entry.content}`;
+  const text = `${version}\n${entry.name}\n${entry.content}${
+    missing
+      ? `\n${missingFields
+          .map((field) => field.toLowerCase())
+          .sort()
+          .join("\n")}`
+      : ""
+  }`;
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index++) {
     hash ^= text.charCodeAt(index);
@@ -397,12 +406,13 @@ export async function countUntidied(compendiumId: string): Promise<number> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
   if (!compendium || compendium.lorebookIds.length === 0) return 0;
-  const [payload, { state }, pending, settings] = await Promise.all([
+  const [payload, { state }, pending, defaults] = await Promise.all([
     compendiumGraph(compendium, false),
     readState(documents, compendiumId),
     listProposals(documents, "pending"),
     getSettings(documents),
   ]);
+  const settings = resolveCompendiumSettings(defaults, compendium.overrides);
   return untidied(payload, compendium, state, pending, settings.sheets, settings.placement).length;
 }
 
@@ -410,9 +420,24 @@ export async function countUntidied(compendiumId: string): Promise<number> {
  * The Graph's "Not tidied" marker: entries of these books that Scribe & Weaver has not seen as they are now.
  * Locked entries and entries with a Scribe & Weaver suggestion waiting in Review aren't listed.
  */
-export async function untidiedEntryIds(lorebookIds: readonly string[]): Promise<string[]> {
+export async function untidiedEntryIds(lorebookIds: readonly string[], compendiumId?: string): Promise<string[]> {
   if (lorebookIds.length === 0) return [];
   const documents = getLorebookManagerRuntime().persistence.documents;
+  if (compendiumId) {
+    const compendium = await getCompendium(documents, compendiumId);
+    if (!compendium) return [];
+    const [payload, { state }, pending, defaults] = await Promise.all([
+      compendiumGraph(compendium, false),
+      readState(documents, compendiumId),
+      listProposals(documents, "pending"),
+      getSettings(documents),
+    ]);
+    const settings = resolveCompendiumSettings(defaults, compendium.overrides);
+    const books = new Set(lorebookIds);
+    return untidied(payload, compendium, state, pending, settings.sheets, settings.placement)
+      .filter((entry) => books.has(entry.lorebookId))
+      .map((entry) => entry.id);
+  }
   const [payload, stateDocs, pending, settings] = await Promise.all([
     buildLorebookManagerGraphPayload({ lorebookIds: new Set(lorebookIds), onlyRequested: true, skipMentions: true }),
     documents.list(LOREBOOK_MANAGER_PACKAGE_ID, SCRIBE_STATE_DOC_KIND),
@@ -673,7 +698,7 @@ export async function runScribeWeaver(
   };
   if (compendium.lorebookIds.length === 0) return finish(base("nothing_to_do", "This Compendium has no lorebooks"));
 
-  const settings = await getSettings(documents);
+  const settings = resolveCompendiumSettings(await getSettings(documents), compendium.overrides);
   const scribe = settings.scribe;
   const vectorSources: EntryVectorSource[] = [];
   const [payload, { state: stored }, everyPending] = await Promise.all([
@@ -1103,6 +1128,7 @@ export async function runScribeWeaver(
       patch,
       reason: "Scribe & Weaver: what the entry was missing",
       source: "scribe_weaver",
+      compendiumId: compendium.id,
       chatId: options.chatId ?? null,
     });
     proposalIds.push(proposal.id);
@@ -1191,19 +1217,29 @@ export async function redoLastScribe(
 
 /** The Compendium an applied Loresmith change belongs to: its chat's, else the first one holding its lorebook. */
 async function compendiumOf(proposal: LmProposal): Promise<LmCompendium | null> {
+  const documents = getLorebookManagerRuntime().persistence.documents;
+  if (proposal.compendiumId) return getCompendium(documents, proposal.compendiumId);
+  const run = (await listScribeRuns()).find((record) => record.proposalIds.includes(proposal.id));
+  if (run) return getCompendium(documents, run.compendiumId);
   const fromChat = proposal.chatId ? compendiumForChat(proposal.chatId) : null;
   if (fromChat && fromChat.lorebookIds.includes(proposal.lorebookId)) return fromChat;
   const all = await listCompendiums(getLorebookManagerRuntime().persistence.documents);
   return all.find((compendium) => compendium.lorebookIds.includes(proposal.lorebookId)) ?? null;
 }
 
+/** Use the proposing run's world, even when several Compendiums share its lorebook. */
+export async function scribeSettingsForProposal(proposal: LmProposal) {
+  const documents = getLorebookManagerRuntime().persistence.documents;
+  const compendium = await compendiumOf(proposal);
+  return resolveCompendiumSettings(await getSettings(documents), compendium?.overrides);
+}
+
 /** Keep Scribe & Weaver's own fills tidied, unless a separate edit already changed what it read. */
 export async function advanceScribeFill(proposal: LmProposal, from: string, to: string): Promise<void> {
   const documents = getLorebookManagerRuntime().persistence.documents;
-  const run = (await listScribeRuns()).find((run) => run.proposalIds.includes(proposal.id));
-  const compendium = run ? await getCompendium(documents, run.compendiumId) : await compendiumOf(proposal);
+  const compendium = await compendiumOf(proposal);
   if (!compendium || !proposal.targetEntryId) return;
-  const settings = await getSettings(documents);
+  const settings = resolveCompendiumSettings(await getSettings(documents), compendium.overrides);
   await saveScribeState(
     documents,
     compendium.id,

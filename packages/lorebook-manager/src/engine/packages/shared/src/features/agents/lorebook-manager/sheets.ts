@@ -90,7 +90,8 @@ export function normalizeSheetOverrides(raw: unknown): LmSheetOverrides {
     if (isCardState || builtinFamily) {
       const defaults = isCardState ? LM_CARD_STATE_FIELDS : LM_SHEET_TEMPLATES[builtinFamily!];
       if (JSON.stringify(fields) !== JSON.stringify(defaults)) result[normalizedKey] = fields;
-    } else if (fields.length > 0) {
+    } else if (fields.length > 0 || rawList.length === 0) {
+      // An explicitly empty custom template is meaningful: it asks for a free-text sheet.
       result[normalizedKey] = fields;
     }
   }

@@ -25,6 +25,8 @@ import {
   diffRecallSettings,
   normalizeCompendiumOverrides,
   normalizeRecallSettings,
+  normalizeWorldSettings,
+  resolveCompendiumSettings,
   resolveRetrievalSettings,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
@@ -172,6 +174,12 @@ function pureHelpers() {
     { character: ["Rank", "Role"], relationships: ["Bond"] },
   );
   assert.deepEqual(normalizeSheetOverrides({ character: [...LM_SHEET_TEMPLATES.character] }), {});
+  assert.deepEqual(
+    normalizeSheetOverrides({ notes: [] }),
+    { notes: [] },
+    "an explicit empty custom template means free text",
+  );
+  assert.deepEqual(sheetFields("notes", { notes: [] }), []);
   const bounded = normalizeSheetOverrides({
     character: Array.from({ length: 30 }, (_, i) => `${i} ${"x".repeat(60)}`),
   }).character!;
@@ -180,6 +188,63 @@ function pureHelpers() {
   // Overrides keep only the fields given; everything else follows the defaults.
   const overrides = normalizeCompendiumOverrides({ recall: { tokenBudget: "4000", bogus: 1 }, loresmith: {} });
   assert.deepEqual(overrides, { recall: { tokenBudget: 4000 } }, "only given fields, empty groups dropped");
+
+  const pinnedWorld = normalizeWorldSettings({
+    placement: { headingMode: "always", defaultSlot: "after" },
+    sheets: { character: ["Rank"], notes: [] },
+  });
+  assert.equal(pinnedWorld.placement.headingMode, "always");
+  assert.deepEqual(pinnedWorld.sheets, { character: ["Rank"], notes: [] });
+  assert.deepEqual(
+    normalizeCompendiumOverrides({ world: { sheets: {} } }).world?.sheets,
+    {},
+    "an explicit empty sheet map survives normalization",
+  );
+
+  const globalDefaults = settingsHelpers.defaultSettings();
+  globalDefaults.sheets = { item: ["Owner"] };
+  const resolvedWorld = resolveCompendiumSettings(globalDefaults, {
+    world: pinnedWorld,
+    recall: { maxTextHits: 2 },
+    loresmith: { mode: "suggest" },
+  });
+  assert.equal(resolvedWorld.placement.headingMode, "always");
+  assert.deepEqual(resolvedWorld.sheets, { character: ["Rank"], notes: [] });
+  assert.equal(resolvedWorld.recall.maxTextHits, 2);
+  assert.equal(resolvedWorld.recall.tokenBudget, globalDefaults.recall.tokenBudget, "Recall still inherits");
+  assert.equal(resolvedWorld.loresmith.mode, "suggest");
+  assert.equal(resolvedWorld.loresmith.everyNTurns, globalDefaults.loresmith.everyNTurns);
+  assert.deepEqual(
+    resolveCompendiumSettings(globalDefaults, {}).sheets,
+    { item: ["Owner"] },
+    "without a snapshot the defaults' sheets inherit",
+  );
+
+  // Editing a resolved copy leaves the defaults and the pinned snapshot alone.
+  resolvedWorld.placement.groups[0]!.label = "Edited";
+  resolvedWorld.sheets.character!.push("Extra");
+  resolvedWorld.recall.extraStopwords.push("edited");
+  assert.notEqual(resolvedWorld.placement, pinnedWorld.placement);
+  assert.notEqual(resolvedWorld.sheets.character, pinnedWorld.sheets.character);
+  assert.equal(pinnedWorld.placement.groups[0]!.label === "Edited", false);
+  assert.deepEqual(pinnedWorld.sheets, { character: ["Rank"], notes: [] });
+  assert.deepEqual(globalDefaults.sheets, { item: ["Owner"] });
+  assert.deepEqual(globalDefaults.recall.extraStopwords, []);
+  assert.equal(resolveCompendiumSettings(globalDefaults, { world: pinnedWorld }).placement.headingMode, "always");
+
+  // A global placement/template change reaches inheritors but not the pinned snapshot.
+  const movedDefaults = {
+    ...globalDefaults,
+    placement: placementHelpers.normalizePlacementSettings({ headingMode: "never", defaultSlot: "before" }),
+    sheets: { item: ["Owner"], location: ["Region"] },
+  };
+  const inheritor = resolveCompendiumSettings(movedDefaults, { recall: { maxTextHits: 4 } });
+  const pinned = resolveCompendiumSettings(movedDefaults, { world: pinnedWorld, recall: { maxTextHits: 4 } });
+  assert.equal(inheritor.placement.headingMode, "never");
+  assert.deepEqual(inheritor.sheets, { item: ["Owner"], location: ["Region"] });
+  assert.equal(pinned.placement.headingMode, "always");
+  assert.deepEqual(pinned.sheets, { character: ["Rank"], notes: [] });
+  assert.equal(pinned.recall.maxTextHits, 4, "Recall overrides remain independent of the world snapshot");
   // Include character context is on by default, and a Compendium from before it follows the default (round 5).
   assert.equal(DEFAULT_RECALL_SETTINGS.meaningIncludeReplies, true);
   assert.equal(
@@ -330,6 +395,52 @@ async function storeAndLivePath() {
     assert.equal(cleared.retrievalSettings.maxOneHop, DEFAULT_RECALL_SETTINGS.maxOneHop);
     const replaced = await updateCompendium(documents, own.id, { overrides: { recall: { maxTextHits: 9 } } });
     assert.deepEqual(replaced.overrides, { recall: { maxTextHits: 9 } }, "a given group replaces the stored one");
+
+    // World bundle: Categories, placement and templates pin together, replace wholesale, and clear back to inheriting.
+    const worldSnapshot = normalizeWorldSettings({
+      placement: { headingMode: "always", defaultSlot: "after" },
+      sheets: { character: ["Rank"], notes: [] },
+    });
+    const pinnedWorld = await createCompendium(documents, {
+      name: "Pinned world",
+      lorebookIds: ["court"],
+      overrides: { world: worldSnapshot },
+    });
+    assert.deepEqual(pinnedWorld.overrides, { world: worldSnapshot });
+    assert.equal(pinnedWorld.retrievalSettings.tokenBudget, 2200, "a world snapshot leaves Recall inheriting");
+
+    await saveSettings(documents, {
+      placement: placementHelpers.normalizePlacementSettings({ headingMode: "never", defaultSlot: "before" }),
+      sheets: { item: ["Owner"] },
+    });
+    const globalsNow = await getSettings(documents);
+    const pinnedNow = (await getCompendium(documents, pinnedWorld.id))!;
+    const plainInheritor = (await getCompendium(documents, plain.id))!;
+    assert.deepEqual(pinnedNow.overrides.world, worldSnapshot, "a default change leaves the pinned snapshot alone");
+    assert.equal(resolveCompendiumSettings(globalsNow, pinnedNow.overrides).placement.headingMode, "always");
+    assert.deepEqual(resolveCompendiumSettings(globalsNow, pinnedNow.overrides).sheets, {
+      character: ["Rank"],
+      notes: [],
+    });
+    assert.equal(resolveCompendiumSettings(globalsNow, plainInheritor.overrides).placement.headingMode, "never");
+    assert.deepEqual(resolveCompendiumSettings(globalsNow, plainInheritor.overrides).sheets, { item: ["Owner"] });
+
+    const omittedWorld = await updateCompendium(documents, pinnedWorld.id, { name: "Pinned world renamed" });
+    assert.deepEqual(omittedWorld.overrides, { world: worldSnapshot }, "omitting world preserves it");
+    const replacementWorld = normalizeWorldSettings({ placement: { headingMode: "when_missing" }, sheets: {} });
+    const replacedWorld = await updateCompendium(documents, pinnedWorld.id, {
+      overrides: { world: replacementWorld },
+    });
+    assert.deepEqual(replacedWorld.overrides, { world: replacementWorld }, "an object replaces the whole bundle");
+    const clearedWorld = await updateCompendium(documents, pinnedWorld.id, { overrides: { world: null } });
+    assert.deepEqual(clearedWorld.overrides, {}, "null clears the bundle");
+    assert.equal(
+      resolveCompendiumSettings(await getSettings(documents), clearedWorld.overrides).placement.headingMode,
+      "never",
+      "clearing returns the Compendium to the current defaults",
+    );
+    await saveSettings(documents, { placement: saved.placement, sheets: saved.sheets });
+
     // The old graph-regression shape (partial retrievalSettings) keeps the per-book budgets.
     const budgets = await updateCompendium(documents, own.id, {
       retrievalSettings: { bookTokenBudgets: { court: 900 } },
@@ -948,6 +1059,7 @@ async function settingsNavigationCases() {
   hooks.length = 0;
   const heightEnabled: boolean[] = [];
   const simulate = load("SimulatePanel", {
+    "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "@tanstack/react-query": { useQuery: () => ({ data: saved }) },
     "./api": { lmQueryKeys: { semanticScores: () => "scores" } },
     "./useCompactViewport": { useCompactViewport: () => false },

@@ -1,5 +1,6 @@
 import { normalizePlacementSettings } from "./placement.js";
 import { normalizeStopwordList } from "./retrieval.js";
+import { normalizeSheetOverrides } from "./sheets.js";
 import type {
   LmBm25Strictness,
   LmCompendiumOverrides,
@@ -12,6 +13,7 @@ import type {
   LmScribeTrigger,
   LmSettings,
   LmStage2Gate,
+  LmWorldSettings,
 } from "./schema.js";
 
 /** Factory defaults for Recall. The Settings tab's values start here, and "Reset to defaults" returns here. */
@@ -215,14 +217,27 @@ export function normalizeLoresmithOverride(raw: unknown): LmLoresmithOverride {
   );
 }
 
+/** A Compendium's categories, placement and sheet templates, normalized as one snapshot. */
+export function normalizeWorldSettings(raw: unknown): LmWorldSettings {
+  const record = asRecord(raw);
+  return {
+    placement: normalizePlacementSettings(record.placement),
+    sheets: normalizeSheetOverrides(record.sheets),
+  };
+}
+
 /** A group with nothing in it is dropped, so "no overrides" has one shape. */
 export function normalizeCompendiumOverrides(raw: unknown): LmCompendiumOverrides {
   const record = asRecord(raw);
   const recall = normalizeRecallOverrides(record.recall);
   const loresmith = normalizeLoresmithOverride(record.loresmith);
+  const hasWorld =
+    Object.prototype.hasOwnProperty.call(record, "world") && record.world !== undefined && record.world !== null;
   return {
     ...(Object.keys(recall).length > 0 ? { recall } : {}),
     ...(Object.keys(loresmith).length > 0 ? { loresmith } : {}),
+    // A supplied bundle stays even when its sheet map is empty: that is a pinned free-text choice.
+    ...(hasWorld ? { world: normalizeWorldSettings(record.world) } : {}),
   };
 }
 
@@ -260,6 +275,28 @@ export function resolveLoresmithSettings(
   overrides: LmCompendiumOverrides,
 ): LmLoresmithSettings {
   return normalizeLoresmithSettings({ ...defaults, ...overrides.loresmith }, defaults);
+}
+
+/**
+ * A Compendium's settings as its runtime sees them. Recall and Loresmith merge their field overrides; placement and
+ * sheets inherit the defaults until a world snapshot is pinned, then both come from that snapshot as one bundle.
+ * Every returned value is a fresh normalized copy, so a caller may edit it without touching the defaults or snapshot.
+ */
+export function resolveCompendiumSettings(
+  defaults: Readonly<LmSettings>,
+  overrides: LmCompendiumOverrides = {},
+): LmSettings {
+  const world = overrides.world;
+  return {
+    placement: normalizePlacementSettings(world ? world.placement : defaults.placement),
+    recall: normalizeRecallSettings({ ...defaults.recall, ...overrides.recall }, defaults.recall),
+    loresmith: normalizeLoresmithSettings({ ...defaults.loresmith, ...overrides.loresmith }, defaults.loresmith),
+    scribe: normalizeScribeSettings(defaults.scribe, defaults.scribe),
+    prompts: { ...defaults.prompts },
+    sheets: normalizeSheetOverrides(world ? world.sheets : defaults.sheets),
+    revision: defaults.revision,
+    updatedAt: defaults.updatedAt,
+  };
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   normalizeLoresmithOverride,
   normalizeRecallOverrides,
   normalizeRecallSettings,
+  normalizeWorldSettings,
   resolveRetrievalSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
@@ -16,6 +17,7 @@ import type {
   LmCompendiumRetrievalSettings,
   LmLoresmithOverride,
   LmRecallSettings,
+  LmWorldSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import type { LorebookManagerDocumentRecord, LorebookManagerDocumentStore } from "./package-runtime.js";
 import { getSettings } from "./settings-store.js";
@@ -52,6 +54,7 @@ export interface CreateCompendiumInput {
 export interface CompendiumOverridesInput {
   recall?: Partial<LmRecallSettings> | null;
   loresmith?: LmLoresmithOverride | null;
+  world?: LmWorldSettings | null;
 }
 
 export interface UpdateCompendiumInput {
@@ -167,10 +170,14 @@ function nextOverrides(
 ): LmCompendiumOverrides {
   let recall = current.recall;
   let loresmith = current.loresmith;
+  let world = current.world;
   if (input && input.recall !== undefined)
     recall = input.recall === null ? undefined : normalizeRecallOverrides(input.recall);
   if (input && input.loresmith !== undefined) {
     loresmith = input.loresmith === null ? undefined : normalizeLoresmithOverride(input.loresmith);
+  }
+  if (input && input.world !== undefined) {
+    world = input.world === null ? undefined : normalizeWorldSettings(input.world);
   }
   if (legacy) {
     const { bookTokenBudgets: _ignored, ...legacyRecall } = legacy;
@@ -178,7 +185,7 @@ function nextOverrides(
     const changed = diffRecallSettings(resolvedNow, normalizeRecallSettings({ ...resolvedNow, ...given }, resolvedNow));
     if (Object.keys(changed).length > 0) recall = { ...recall, ...changed };
   }
-  return normalizeCompendiumOverrides({ recall, loresmith });
+  return normalizeCompendiumOverrides({ recall, loresmith, world });
 }
 
 export async function createCompendium(

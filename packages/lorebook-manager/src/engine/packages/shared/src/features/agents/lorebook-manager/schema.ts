@@ -308,6 +308,12 @@ export type LmPlacementSettings = {
   entryGroups?: Record<string, string>;
 };
 
+/** A Compendium's categories, placement and sheet templates, kept together as one pinned snapshot. */
+export type LmWorldSettings = {
+  placement: LmPlacementSettings;
+  sheets: LmSheetOverrides;
+};
+
 /** Package-owned mirror of the Engine 1.840 contribution contract. */
 export interface LiveLorebookProviderContribution {
   entryId?: string;
@@ -347,6 +353,8 @@ export type LmLoresmithOverride = Partial<Pick<LmLoresmithSettings, "mode" | "ev
 export interface LmCompendiumOverrides {
   recall?: Partial<LmRecallSettings>;
   loresmith?: LmLoresmithOverride;
+  /** Custom categories, placement and sheet templates as one pinned snapshot; absent = all inherit. */
+  world?: LmWorldSettings;
 }
 
 export type LmStage2Gate = "instant" | "decision" | "librarian";

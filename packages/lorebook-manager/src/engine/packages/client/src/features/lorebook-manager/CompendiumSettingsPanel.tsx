@@ -22,6 +22,8 @@ import { PlacementFields } from "./PlacementFields";
 import { RecallFields, type RecallKey } from "./RecallFields";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
+import { fetchCompendiums } from "./api";
+import { confirmWithHostOrBrowser } from "./host-components";
 
 export type CompendiumSettingsTab = "recall" | "categories" | "placement" | "loresmith" | "simulate";
 
@@ -51,7 +53,7 @@ const TABS: ReadonlyArray<{ id: CompendiumSettingsTab; label: string }> = [
 ];
 
 const inputClass =
-  "mari-chrome-field h-8 w-full min-w-0 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs disabled:opacity-60";
+  "mari-chrome-field h-11 w-full min-w-0 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-base sm:h-8 sm:text-xs disabled:opacity-60";
 
 /** Key order is not meaningful in these documents, so compare them in a stable order. */
 function canonicalize(value: unknown): unknown {
@@ -121,6 +123,9 @@ export function CompendiumSettingsPanel({
   const [copySourceId, setCopySourceId] = useState("");
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const tabs = [...TABS, ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : [])];
+  const tabRefs = useRef<Partial<Record<CompendiumSettingsTab, HTMLButtonElement | null>>>({});
   // A save that resolves after the parent switched Compendiums must not write the old result into the new page.
   const currentCompendiumIdRef = useRef(compendium.id);
   currentCompendiumIdRef.current = compendium.id;
@@ -183,6 +188,7 @@ export function CompendiumSettingsPanel({
       setFocusCategoryId(null);
       setActiveTab(initialTab ?? "recall");
       setJustSaved(false);
+      setSaveFailed(false);
       return;
     }
     // While edited, the draft keeps its old baseline revision on purpose: the server's CAS reports the conflict.
@@ -214,8 +220,37 @@ export function CompendiumSettingsPanel({
       setLoresmithDraft(loresmithOf(saved));
       setWorldDraft(worldOf(saved));
       setJustSaved(true);
+      setSaveFailed(false);
     } catch (error) {
+      if (currentCompendiumIdRef.current !== saveCompendiumId) return;
+      setSaveFailed(true);
       toast.error(error instanceof Error ? error.message : "Could not save the Compendium settings");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reloadSaved = async () => {
+    const reloadCompendiumId = source.id;
+    const confirmed = await confirmWithHostOrBrowser({
+      title: "Reload saved settings?",
+      message: "Discard your unsaved changes and load this Compendium's latest saved settings?",
+      confirmLabel: "Reload settings",
+    });
+    if (!confirmed || currentCompendiumIdRef.current !== reloadCompendiumId) return;
+    setSaving(true);
+    try {
+      const saved = (await fetchCompendiums()).find((item) => item.id === reloadCompendiumId);
+      if (currentCompendiumIdRef.current !== reloadCompendiumId) return;
+      if (!saved) throw new Error("This Compendium is no longer available");
+      setSource(saved);
+      setRecallDraft(recallOf(saved));
+      setLoresmithDraft(loresmithOf(saved));
+      setWorldDraft(worldOf(saved));
+      setSaveFailed(false);
+      setJustSaved(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not reload the Compendium settings");
     } finally {
       setSaving(false);
     }
@@ -251,7 +286,7 @@ export function CompendiumSettingsPanel({
       aria-busy={saving}
       data-lm-surface="compendium-settings"
       data-lm-compendium-id={compendium.id}
-      className="min-w-0 max-w-full space-y-3 pr-1 text-xs"
+      className="min-w-0 max-w-full space-y-3 pr-1 text-sm sm:text-xs"
       ref={fillRef}
       style={compact ? undefined : { overflowY: "auto" }}
     >
@@ -266,6 +301,16 @@ export function CompendiumSettingsPanel({
           Settings for <span className="text-[var(--primary)]">{compendium.name}</span>
         </h2>
         <div className="flex flex-wrap items-center gap-2">
+          {saveFailed ? (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void reloadSaved()}
+              className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0"
+            >
+              Reload saved settings
+            </button>
+          ) : null}
           <span
             role="status"
             data-lm-save-state={dirty ? "dirty" : justSaved ? "saved" : "clean"}
@@ -277,7 +322,7 @@ export function CompendiumSettingsPanel({
             type="button"
             disabled={!dirty || saving}
             onClick={() => void save()}
-            className="mari-chrome-control mari-chrome-control--small font-medium aria-disabled:opacity-50"
+            className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 font-medium aria-disabled:opacity-50"
           >
             {saving ? (
               <Loader2 aria-hidden="true" size="0.75rem" className="animate-spin" />
@@ -294,17 +339,33 @@ export function CompendiumSettingsPanel({
         aria-label="Compendium settings sections"
         className="flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border)] p-0.5 sm:w-fit sm:flex-wrap"
       >
-        {[...TABS, ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : [])].map((item) => (
+        {tabs.map((item, index) => (
           <button
             key={item.id}
+            ref={(element) => {
+              tabRefs.current[item.id] = element;
+            }}
             id={`lm-compendium-settings-tab-${item.id}`}
             type="button"
             role="tab"
             aria-selected={activeTab === item.id}
             aria-pressed={activeTab === item.id}
             aria-controls={`lm-compendium-settings-panel-${item.id}`}
+            tabIndex={activeTab === item.id ? 0 : -1}
+            onKeyDown={(event) => {
+              let nextIndex: number;
+              if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+              else if (event.key === "ArrowLeft") nextIndex = (index + tabs.length - 1) % tabs.length;
+              else if (event.key === "Home") nextIndex = 0;
+              else if (event.key === "End") nextIndex = tabs.length - 1;
+              else return;
+              event.preventDefault();
+              const next = tabs[nextIndex]!;
+              setActiveTab(next.id);
+              tabRefs.current[next.id]?.focus();
+            }}
             onClick={() => setActiveTab(item.id)}
-            className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
+            className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0 whitespace-nowrap"
           >
             {item.label}
             {tabDirty[item.id] ? (
@@ -339,7 +400,7 @@ export function CompendiumSettingsPanel({
             type="button"
             disabled={saving}
             onClick={worldDraft ? useGlobalDefaults : customizeWorld}
-            className="mari-chrome-control mari-chrome-control--small shrink-0"
+            className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0"
           >
             {worldDraft ? "Use global defaults" : "Customize"}
           </button>
@@ -357,7 +418,7 @@ export function CompendiumSettingsPanel({
           <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3">
             <div className="min-w-0">
               <span className="block font-medium">Copy configuration</span>
-              <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+              <p className="text-xs text-[var(--muted-foreground)] sm:text-[0.6875rem]">
                 Copies categories, placement and sheet templates. Keeps this Compendium&apos;s books, cast and other
                 settings. Entry-specific placement and lead entries are not copied.
               </p>
@@ -378,7 +439,7 @@ export function CompendiumSettingsPanel({
                 type="button"
                 disabled={!copySource || saving}
                 onClick={copyConfiguration}
-                className="mari-chrome-control mari-chrome-control--small shrink-0 self-start sm:self-auto"
+                className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0 self-start sm:self-auto"
               >
                 <Copy aria-hidden="true" size="0.75rem" />
                 Copy configuration

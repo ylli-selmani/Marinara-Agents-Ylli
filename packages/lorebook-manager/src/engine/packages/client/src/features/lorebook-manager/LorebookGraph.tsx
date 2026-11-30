@@ -1137,10 +1137,15 @@ export function LorebookGraph({
       );
     } catch (error) {
       const refreshed = await settingsQuery.refetch();
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums });
+      let compendiumRefreshFailed = false;
+      try {
+        await queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }, { throwOnError: true });
+      } catch {
+        compendiumRefreshFailed = true;
+      }
       toast.error(
         error instanceof Error
-          ? `${error.message}. ${refreshed?.isError ? "Could not refresh settings" : "Settings refreshed"}; your selection is kept.`
+          ? `${error.message}. ${refreshed?.isError || compendiumRefreshFailed ? "Could not refresh settings; retry after refreshing the page" : "Settings refreshed"}; your selection is kept.`
           : "Could not save assignments. Try again.",
       );
     } finally {
@@ -1213,12 +1218,17 @@ export function LorebookGraph({
             );
             return normalizePlacementSettings({ ...source, groups, entryGroups });
           });
+        } catch (error) {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : "Deleted entries, but could not clean up their old group overrides.",
+          );
+        } finally {
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings }),
             queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }),
           ]);
-        } catch {
-          toast.error("Deleted entries, but could not clean up their old group overrides.");
         }
       }
     } finally {

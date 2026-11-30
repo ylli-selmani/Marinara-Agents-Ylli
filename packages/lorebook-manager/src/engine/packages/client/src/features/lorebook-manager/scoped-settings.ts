@@ -27,17 +27,23 @@ export async function saveScopedPlacement(
 export async function updatePlacementReferences(
   transform: (placement: LmPlacementSettings) => LmPlacementSettings | null,
 ) {
+  const failedScopes: string[] = [];
   const updateDefaults = async () => {
     const defaults = await fetchSettings();
     const next = transform(defaults.placement);
     if (next) await saveSettingsApi({ placement: next, expectedRevision: defaults.revision });
   };
   try {
-    await updateDefaults();
+    await updateDefaults().catch(updateDefaults);
   } catch {
-    await updateDefaults();
+    failedScopes.push("Global defaults");
   }
-  const compendiums = await fetchCompendiums();
+  let compendiums: LmCompendium[] = [];
+  try {
+    compendiums = await fetchCompendiums().catch(() => fetchCompendiums());
+  } catch {
+    failedScopes.push("Compendiums (could not load configurations)");
+  }
   for (const compendium of compendiums) {
     if (!compendium.overrides.world) continue;
     const updateWorld = async (current: LmCompendium) => {
@@ -51,10 +57,15 @@ export async function updatePlacementReferences(
         });
     };
     try {
-      await updateWorld(compendium);
+      await updateWorld(compendium).catch(async () => {
+        const current = (await fetchCompendiums()).find((item) => item.id === compendium.id);
+        if (current) await updateWorld(current);
+      });
     } catch {
-      const current = (await fetchCompendiums()).find((item) => item.id === compendium.id);
-      if (current) await updateWorld(current);
+      failedScopes.push(`${compendium.name} (${compendium.id})`);
     }
+  }
+  if (failedScopes.length > 0) {
+    throw new Error(`Placement cleanup failed for: ${failedScopes.join(", ")}.`);
   }
 }

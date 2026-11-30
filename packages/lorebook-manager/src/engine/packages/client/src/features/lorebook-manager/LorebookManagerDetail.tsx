@@ -181,6 +181,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     ...adHocRetrieval(),
   });
   const [simHighlight, setSimHighlight] = useState<SimGraphHighlight | null>(null);
+  const simEditedKeys = useRef(new Set<keyof LmRetrievalInput>());
 
   const compendiumsQuery = useQuery({
     queryKey: lmQueryKeys.compendiums,
@@ -218,6 +219,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   activeCompendiumIdRef.current = activeCompendium?.id;
 
   const applyCompendiumSettings = useCallback((compendium: LmCompendium | null) => {
+    simEditedKeys.current.clear();
     if (!compendium) {
       // Leaving a Compendium: back to the whole-library defaults, keeping the scene inputs.
       setSimConfig((prev) => ({ ...prev, ...adHocRetrieval(globalRecallRef.current) }));
@@ -241,11 +243,21 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     }));
   }, []);
 
-  // The whole-library view follows the defaults: once they load, and after every save in the Settings tab.
-  const hasActiveCompendium = activeCompendium !== null;
+  // Saved values keep following the open world's defaults; explicit simulation edits stay local until switching worlds.
   useEffect(() => {
-    if (globalRecall && !hasActiveCompendium) setSimConfig((prev) => ({ ...prev, ...adHocRetrieval(globalRecall) }));
-  }, [globalRecall, hasActiveCompendium]);
+    const baseline = {
+      ...adHocRetrieval(effectiveSettings.recall),
+      semanticThreshold: activeCompendium ? effectiveSettings.recall.semanticThreshold : undefined,
+      bookTokenBudgets: activeCompendium?.retrievalSettings.bookTokenBudgets,
+    };
+    setSimConfig((previous) => {
+      const next = { ...previous };
+      for (const key of Object.keys(baseline) as Array<keyof typeof baseline>) {
+        if (!simEditedKeys.current.has(key)) Object.assign(next, { [key]: baseline[key] });
+      }
+      return next;
+    });
+  }, [effectiveSettings.recall, activeCompendium?.retrievalSettings.bookTokenBudgets, activeCompendium?.id]);
 
   // When opened inside a chat bound to a Compendium, jump straight into that Compendium once.
   // The host keeps this component mounted across chat switches, so a Compendium that was auto-opened for the
@@ -308,7 +320,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     surface !== "workbench"
       ? "__library_meta__"
       : activeCompendium
-        ? `comp:${activeCompendium.id}:r${activeCompendium.revision}`
+        ? `comp:${activeCompendium.id}:${JSON.stringify([requestedLorebookIds, requestedCharacterIds, requestedPersonaIds])}`
         : managedLorebookIds === null
           ? "__init__"
           : [...requestedLorebookIds].sort().join(",") || "__none__";
@@ -374,12 +386,17 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         void (async () => {
           try {
             await updatePlacementReferences((placement) => remapPlacementEntryId(placement, oldId, createdId));
+          } catch (error) {
+            toast.warning(
+              error instanceof Error
+                ? error.message
+                : "Moved entry, but its placement group assignment could not be migrated.",
+            );
+          } finally {
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: lmQueryKeys.settings }),
               queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums }),
             ]);
-          } catch {
-            toast.warning("Moved entry, but its placement group assignment could not be migrated.");
           }
         })();
       }
@@ -567,7 +584,12 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
       payload={payload}
       managedLorebookIds={managedSet}
       config={simConfig}
-      onChangeConfig={setSimConfig}
+      onChangeConfig={(next) => {
+        for (const key of Object.keys(next) as Array<keyof LmRetrievalInput>) {
+          if (JSON.stringify(next[key]) !== JSON.stringify(simConfig[key])) simEditedKeys.current.add(key);
+        }
+        setSimConfig(next);
+      }}
       savingRefs={savingRefs}
       onOpenLorebook={props.onOpenLorebook}
       onUpdateEntry={updateEntry}
@@ -1168,7 +1190,6 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                           previous?.map((item) => (item.id === saved.id ? saved : item)),
                         );
                         if (activeCompendiumIdRef.current === saved.id) {
-                          applyCompendiumSettings(saved);
                           setSimHighlight(null);
                         }
                         await Promise.all([
@@ -1217,10 +1238,12 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
           onOpenSettings={() => {
             const editing = compendiumModal.editing;
             if (!editing) return;
-            setCompendiumModal({ open: false, editing: null });
-            openCompendiumWorkbench(editing);
-            setSettingsScope("compendium");
-            setView("settings");
+            void navigateSettings(() => {
+              setCompendiumModal({ open: false, editing: null });
+              openCompendiumWorkbench(editing);
+              setSettingsScope("compendium");
+              setView("settings");
+            });
           }}
           onSave={handleSaveCompendium}
           onDelete={handleDeleteCompendium}

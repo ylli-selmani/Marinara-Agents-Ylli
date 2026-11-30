@@ -270,6 +270,31 @@ export function CompendiumModal({
     await onDelete(compendium);
   };
 
+  const handleOpenSettings = async () => {
+    if (!compendium || !onOpenSettings || discoveringCast) return;
+    const sameIds = (left: readonly string[], right: readonly string[]) =>
+      JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+    const sortedBudgets = (budgets: Record<string, number>) =>
+      Object.entries(normalizeBookTokenBudgets(budgets)).sort(([left], [right]) => left.localeCompare(right));
+    const dirty =
+      name !== compendium.name ||
+      description !== compendium.description ||
+      !sameIds(lorebookIds, compendium.lorebookIds) ||
+      !sameIds(characterIds, compendium.characterIds) ||
+      !sameIds(personaIds, compendium.personaIds) ||
+      JSON.stringify(sortedBudgets(bookTokenBudgets)) !==
+        JSON.stringify(sortedBudgets(compendium.retrievalSettings.bookTokenBudgets));
+    if (dirty) {
+      const confirmed = await confirmWithHostOrBrowser({
+        title: "Discard Compendium changes?",
+        message: "Discard your unsaved name, books, cast and budget changes and open settings?",
+        confirmLabel: "Discard changes",
+      });
+      if (!confirmed) return;
+    }
+    onOpenSettings();
+  };
+
   const formContent = (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4 text-xs">
       <style>{MODAL_STYLE}</style>
@@ -307,8 +332,8 @@ export function CompendiumModal({
             </p>
             <button
               type="button"
-              disabled={saving}
-              onClick={onOpenSettings}
+              disabled={saving || discoveringCast}
+              onClick={() => void handleOpenSettings()}
               className="mari-chrome-control mari-chrome-control--small shrink-0"
             >
               <Settings aria-hidden="true" size="0.75rem" />

@@ -625,7 +625,11 @@ async function settingsNavigationCases() {
     useEffect: (effect: () => void) => effects.push(effect),
     useMemo: (compute: () => unknown) => compute(),
     useCallback: (callback: unknown) => callback,
-    useRef: (current: unknown) => ({ current }),
+    useRef: (current: unknown) => {
+      const index = hookIndex++;
+      if (!(index in hooks)) hooks[index] = { current };
+      return hooks[index];
+    },
   };
   const createElement = (type: unknown, props: Record<string, unknown>, ...children: unknown[]): Element => ({
     type,
@@ -969,6 +973,7 @@ async function settingsNavigationCases() {
   const scopes: string[] = [];
   const invalidations: unknown[] = [];
   let refreshes = 0;
+  let detailWorlds: unknown[] = [];
   const graphPayload = payloadOf([lore("entry", "Entry")]);
   const detail = load("LorebookManagerDetail", {
     "@tanstack/react-query": {
@@ -977,7 +982,7 @@ async function settingsNavigationCases() {
           queryFn();
           return { data: graphPayload, isFetching: true, refetch: () => refreshes++ };
         }
-        return { data: queryKey === "settings" ? saved : queryKey === "compendiums" ? [] : undefined };
+        return { data: queryKey === "settings" ? saved : queryKey === "compendiums" ? detailWorlds : undefined };
       },
       useQueryClient: () => ({ invalidateQueries: (query: unknown) => invalidations.push(query) }),
     },
@@ -1001,6 +1006,7 @@ async function settingsNavigationCases() {
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "./SettingsPanel": { SettingsPanel: "settings-panel" },
+    "./CompendiumSettingsPanel": { CompendiumSettingsPanel: "compendium-settings-panel" },
     "./LorebookGraph": { LorebookGraph: "graph-panel" },
     "./SimulatePanel": { SimulatePanel: "simulate-panel" },
   });
@@ -1062,6 +1068,57 @@ async function settingsNavigationCases() {
     );
   }
 
+  const inheritedWorld = {
+    id: "compendium:inherited",
+    name: "Inherited",
+    revision: 1,
+    lorebookIds: [],
+    characterIds: [],
+    personaIds: [],
+    overrides: {},
+    retrievalSettings: { ...saved.recall, bookTokenBudgets: {} },
+  };
+  detailWorlds = [inheritedWorld, { ...inheritedWorld, id: "compendium:other", name: "Other" }];
+  tree = detail(detailProps);
+  (find(tree, "aria-label", "Compendium scope").props.onChange as (event: unknown) => void)({
+    target: { value: inheritedWorld.id },
+  });
+  tree = detail(detailProps);
+  effects.forEach((effect) => effect());
+  tree = detail(detailProps);
+  click(button("Settings"));
+  tree = detail(detailProps);
+  const scopedSimulation = () =>
+    all(tree).find((element) => element.type === "compendium-settings-panel")!.props.simulatePanel as Element;
+  const simulationConfig = () => scopedSimulation().props.config as { tokenBudget: number; maxTextHits: number };
+  assert.equal(simulationConfig().maxTextHits, saved.recall.maxTextHits);
+  (scopedSimulation().props.onChangeConfig as (next: unknown) => void)({ ...simulationConfig(), tokenBudget: 123 });
+  saved = { ...saved, recall: { ...saved.recall, tokenBudget: 4321, maxTextHits: 9 } };
+  tree = detail(detailProps);
+  effects.forEach((effect) => effect());
+  tree = detail(detailProps);
+  assert.equal(simulationConfig().tokenBudget, 123, "saved Recall refresh preserves an explicit simulation-only edit");
+  assert.equal(simulationConfig().maxTextHits, 9, "unedited simulation values follow refreshed inherited defaults");
+  (find(tree, "aria-label", "Compendium scope").props.onChange as (event: unknown) => void)({
+    target: { value: "compendium:other" },
+  });
+  tree = detail(detailProps);
+  effects.forEach((effect) => effect());
+  tree = detail(detailProps);
+  assert.equal(
+    simulationConfig().tokenBudget,
+    4321,
+    "switching worlds clears simulation-only edits and resolves current defaults",
+  );
+  const graphKeyBeforeSettingsSave = scopes.at(-1);
+  detailWorlds = detailWorlds.map((world) => ({ ...(world as typeof inheritedWorld), revision: 2 }));
+  tree = detail(detailProps);
+  assert.equal(
+    scopes.at(-1),
+    graphKeyBeforeSettingsSave,
+    "a settings revision does not remount the graph or settings page",
+  );
+
   hooks.length = 0;
   const heightEnabled: boolean[] = [];
   const simulate = load("SimulatePanel", {
@@ -1108,6 +1165,9 @@ async function settingsNavigationCases() {
   });
   const sourceWorld = { id: "compendium:source", name: "Stars", revision: 1, overrides: { world: foreignConfig } };
   const writes: Array<{ overrides: unknown; revision: number }> = [];
+  let reloadConfirmed = false;
+  let reloadFails = false;
+  const reloadedWorld = { ...targetWorld, revision: 3, overrides: { recall: { maxTextHits: 8 } } };
   const scoped = load("CompendiumSettingsPanel", {
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "./CategoriesFields": { CategoriesFields: "category-fields" },
@@ -1117,6 +1177,13 @@ async function settingsNavigationCases() {
     "./LmSelect": { LmSelect: "lm-select" },
     "./useCompactViewport": { useCompactViewport: () => false },
     "./useFillHeight": { useFillHeight: () => undefined },
+    "./api": {
+      fetchCompendiums: async () => {
+        if (reloadFails) throw new Error("Unavailable");
+        return [reloadedWorld];
+      },
+    },
+    "./host-components": { confirmWithHostOrBrowser: async () => reloadConfirmed },
     sonner: { toast: { success() {}, error() {} } },
   });
   let scopedProps = {
@@ -1130,6 +1197,23 @@ async function settingsNavigationCases() {
     },
   };
   tree = scoped(scopedProps);
+  assert.equal(find(tree, "id", "lm-compendium-settings-tab-categories").props.tabIndex, 0);
+  assert.equal(find(tree, "id", "lm-compendium-settings-tab-recall").props.tabIndex, -1);
+  let focused = false;
+  (find(tree, "id", "lm-compendium-settings-tab-placement").props.ref as (node: unknown) => void)({
+    focus() {
+      focused = true;
+    },
+  });
+  (find(tree, "id", "lm-compendium-settings-tab-categories").props.onKeyDown as (event: unknown) => void)({
+    key: "ArrowRight",
+    preventDefault() {},
+  });
+  assert.equal(focused, true, "arrow navigation moves focus to the next tab");
+  tree = scoped(scopedProps);
+  assert.equal(find(tree, "id", "lm-compendium-settings-tab-placement").props["aria-selected"], true);
+  click(find(tree, "id", "lm-compendium-settings-tab-categories"));
+  tree = scoped(scopedProps);
   const categoryFields = () => all(tree).find((element) => element.type === "category-fields")!;
   (categoryFields().props.onChangeSheets as (value: unknown) => void)({ character: ["Name", ""] });
   tree = scoped(scopedProps);
@@ -1141,8 +1225,52 @@ async function settingsNavigationCases() {
   scopedProps = { ...scopedProps, compendium: { ...targetWorld, revision: 2 } };
   tree = scoped(scopedProps);
   effects.forEach((effect) => effect());
+  tree = scoped(scopedProps);
+  assert.equal(
+    find(tree, "id", "lm-compendium-settings-tab-categories").props["aria-selected"],
+    true,
+    "a refreshed revision keeps the current settings tab",
+  );
   click(all(tree).find((element) => element.type === "button" && element.children.includes("Save settings"))!);
   assert.equal(writes[0]!.revision, 1, "a dirty draft keeps its original revision after an external refresh");
+  await Promise.resolve();
+  await Promise.resolve();
+  tree = scoped(scopedProps);
+  click(buttonWithText(tree, "Reload saved settings"));
+  await Promise.resolve();
+  tree = scoped(scopedProps);
+  assert.deepEqual(
+    (categoryFields().props.sheets as Record<string, string[]>).character,
+    ["Name", ""],
+    "declining reload keeps the conflicted draft",
+  );
+  reloadConfirmed = true;
+  reloadFails = true;
+  click(buttonWithText(tree, "Reload saved settings"));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  tree = scoped(scopedProps);
+  assert.deepEqual(
+    (categoryFields().props.sheets as Record<string, string[]>).character,
+    ["Name", ""],
+    "failed reload preserves the draft",
+  );
+  reloadFails = false;
+  click(buttonWithText(tree, "Reload saved settings"));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  tree = scoped(scopedProps);
+  assert.equal(
+    (all(tree).find((element) => element.type === "recall-fields")!.props.value as { maxTextHits: number }).maxTextHits,
+    8,
+    "successful reload uses the latest saved settings",
+  );
+  (categoryFields().props.onChangeSheets as (value: unknown) => void)({ character: ["Updated"] });
+  tree = scoped(scopedProps);
+  click(buttonWithText(tree, "Save settings"));
+  assert.equal(writes.at(-1)!.revision, 3, "retry after reload uses the refreshed baseline revision");
   await Promise.resolve();
   await Promise.resolve();
   tree = scoped(scopedProps);
@@ -1158,7 +1286,7 @@ async function settingsNavigationCases() {
   const recallFields = all(tree).find((element) => element.type === "recall-fields")!;
   assert.equal(
     (recallFields.props.value as { maxTextHits: number }).maxTextHits,
-    4,
+    8,
     "copy retains the target's Recall overrides",
   );
   click(all(tree).find((element) => element.type === "button" && element.children.includes("Use global defaults"))!);
@@ -1168,6 +1296,72 @@ async function settingsNavigationCases() {
     worldDefaults.sheets,
     "reset returns the page to inherited templates",
   );
+
+  hooks.length = 0;
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {} });
+  let openedSettings = 0;
+  let modalConfirmations = 0;
+  let modalConfirmed = false;
+  const modal = load("CompendiumModal", {
+    "../../../../shared/src/features/agents/lorebook-manager/compendium-helpers.js": {
+      normalizeBookTokenBudgets: (value: unknown) => value,
+    },
+    "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
+    "./host-components": {
+      getHostComponents: () => ({ Modal: "host-modal" }),
+      confirmWithHostOrBrowser: async () => {
+        modalConfirmations++;
+        return modalConfirmed;
+      },
+    },
+  });
+  const modalProps = {
+    open: true,
+    compendium: {
+      ...targetWorld,
+      description: "",
+      lorebookIds: [],
+      characterIds: [],
+      personaIds: [],
+      retrievalSettings: { bookTokenBudgets: {} },
+    },
+    lorebooks: [],
+    loadedEntries: [],
+    characters: [],
+    personas: [],
+    saving: false,
+    onClose() {},
+    onSave: async () => {},
+    onOpenSettings() {
+      openedSettings++;
+    },
+  };
+  try {
+    modal(modalProps);
+    effects.forEach((effect) => effect());
+    tree = modal(modalProps);
+    click(buttonWithText(tree, "Open settings"));
+    assert.equal(openedSettings, 1, "clean metadata opens settings directly");
+    assert.equal(modalConfirmations, 0);
+    const nameInput = all(tree).find((element) => element.type === "input" && element.props.required)!;
+    (nameInput.props.onChange as (event: unknown) => void)({ target: { value: "Unsaved world" } });
+    tree = modal(modalProps);
+    click(buttonWithText(tree, "Open settings"));
+    await Promise.resolve();
+    assert.equal(openedSettings, 1, "declining keeps metadata edits in the modal");
+    assert.equal(
+      all(tree).find((element) => element.type === "input" && element.props.required)!.props.value,
+      "Unsaved world",
+    );
+    modalConfirmed = true;
+    click(buttonWithText(tree, "Open settings"));
+    await Promise.resolve();
+    assert.equal(openedSettings, 2, "confirmed discard opens settings");
+  } finally {
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
 }
 
 async function clientConnectionFilterCase() {

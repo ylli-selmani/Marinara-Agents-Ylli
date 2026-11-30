@@ -174,64 +174,90 @@ export function LoresmithFields({
   value,
   onChange,
   disabled,
+  section = "all",
 }: {
   value: LmLoresmithSettings;
   onChange: <K extends keyof LmLoresmithSettings>(key: K, value: LmLoresmithSettings[K]) => void;
   disabled?: boolean;
+  section?: "agent" | "world" | "all";
 }) {
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-3">
-        <ModeSelect value={value.mode} onChange={(mode) => onChange("mode", mode)} disabled={disabled} />
-        <NumberInput
-          label="Every"
-          title="Reads the chat after this many replies have settled."
-          value={value.everyNTurns}
-          min={1}
-          max={50}
-          disabled={disabled}
-          onChange={(next) => onChange("everyNTurns", next)}
-        />
-        <span className="-ml-1.5 text-[var(--muted-foreground)]">replies</span>
-        <NumberInput
-          label="Read behind"
-          title="Counts AI replies: 0 reads the newest reply, 1 waits one reply. A reply it hasn't read can still be swiped without writing lore."
-          value={value.readBehind}
-          min={0}
-          max={5}
-          disabled={disabled}
-          onChange={(next) => onChange("readBehind", next)}
-        />
-        <ConnectionSelect
-          value={value.connectionId}
-          onChange={(next) => onChange("connectionId", next)}
-          disabled={disabled}
-          emptyLabel="Agents' default, then the chat's"
-        />
+        {section !== "agent" ? (
+          <>
+            <ModeSelect value={value.mode} onChange={(mode) => onChange("mode", mode)} disabled={disabled} />
+            <NumberInput
+              label="Every"
+              title="Reads the chat after this many replies have settled."
+              value={value.everyNTurns}
+              min={1}
+              max={50}
+              disabled={disabled}
+              onChange={(next) => onChange("everyNTurns", next)}
+            />
+            <span className="-ml-1.5 text-[var(--muted-foreground)]">replies</span>
+          </>
+        ) : null}
+        {section !== "world" ? (
+          <>
+            <NumberInput
+              label="Read behind"
+              title="Counts AI replies: 0 reads the newest reply, 1 waits one reply. A reply it hasn't read can still be swiped without writing lore."
+              value={value.readBehind}
+              min={0}
+              max={5}
+              disabled={disabled}
+              onChange={(next) => onChange("readBehind", next)}
+            />
+            <ConnectionSelect
+              value={value.connectionId}
+              onChange={(next) => onChange("connectionId", next)}
+              disabled={disabled}
+              emptyLabel="Agents' default, then the chat's"
+            />
+          </>
+        ) : null}
       </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <NumberInput
-          label="Max tokens"
-          title="The longest answer the model may give. A thinking model spends part of it reasoning; raise it when runs say the answer was cut off."
-          value={value.maxTokens}
-          min={512}
-          max={65536}
-          disabled={disabled}
-          onChange={(next) => onChange("maxTokens", next)}
-        />
-        <TemperatureInput
-          value={value.temperature}
-          disabled={disabled}
-          onChange={(next) => onChange("temperature", next)}
-        />
-      </div>
+      {section !== "world" ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <NumberInput
+            label="Max tokens"
+            title="The longest answer the model may give. A thinking model spends part of it reasoning; raise it when runs say the answer was cut off."
+            value={value.maxTokens}
+            min={512}
+            max={65536}
+            disabled={disabled}
+            onChange={(next) => onChange("maxTokens", next)}
+          />
+          <TemperatureInput
+            value={value.temperature}
+            disabled={disabled}
+            onChange={(next) => onChange("temperature", next)}
+          />
+        </div>
+      ) : null}
       <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-        After every few replies, Loresmith reads what happened and suggests new facts for existing entries and new
-        entries for people, places and things that matter. Read behind keeps the newest replies unread until they
-        settle. Backfill (in Activity) reads older messages Loresmith hasn&apos;t read yet. One model call per run, in
-        the background; your replies never wait for it. Locked entries are never touched. Suggestions wait in Review.
-        Automatic applies changes without Review when the chat&apos;s Review Agent Outputs is off; you can undo them in
-        Activity.
+        {section === "agent" ? (
+          <>
+            These connection and generation settings apply to every Compendium. Choose when Loresmith runs in World
+            settings.
+          </>
+        ) : section === "world" ? (
+          <>
+            Default mode and interval for Compendiums that follow these settings. Automatic still waits in Review when
+            the chat&apos;s Review Agent Outputs is on. Connection and generation settings are in Agent settings.
+          </>
+        ) : (
+          <>
+            After every few replies, Loresmith reads what happened and suggests new facts for existing entries and new
+            entries for people, places and things that matter. Read behind keeps the newest replies unread until they
+            settle. Backfill (in Activity) reads older messages Loresmith hasn&apos;t read yet. One model call per run,
+            in the background; your replies never wait for it. Locked entries are never touched. Suggestions wait in
+            Review. Automatic applies changes without Review when the chat&apos;s Review Agent Outputs is off; you can
+            undo them in Activity.
+          </>
+        )}
       </p>
     </div>
   );

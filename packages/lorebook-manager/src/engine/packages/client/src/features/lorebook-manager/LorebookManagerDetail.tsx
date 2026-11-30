@@ -133,6 +133,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
   const [view, setView] = useState<"graph" | "activity" | "review" | "settings">("graph");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("recall");
   const [settingsScope, setSettingsScope] = useState<"compendium" | "defaults">("compendium");
+  const [settingsSection, setSettingsSection] = useState<"agent" | "world">("world");
+  const [agentSettingsTab, setAgentSettingsTab] = useState<SettingsTab>("loresmith");
   const [settingsDirty, setSettingsDirty] = useState(false);
   const navigateSettings = async (action: () => void) => {
     if (
@@ -459,7 +461,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     void navigateSettings(() => {
       const target = nextValue === ADHOC_SCOPE_VALUE ? null : (compendiums.find((c) => c.id === nextValue) ?? null);
       openCompendiumWorkbench(target);
-      setSettingsScope("compendium");
+      if (!target) setSettingsScope("defaults");
     });
   };
 
@@ -609,6 +611,57 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     />
   ) : undefined;
 
+  const settingsNavigation = (
+    <div className="space-y-3">
+      <div role="group" aria-label="Settings area" className="flex flex-wrap gap-1">
+        {(["agent", "world"] as const).map((section) => (
+          <button
+            key={section}
+            type="button"
+            aria-pressed={settingsSection === section}
+            className="mari-chrome-control min-h-11 text-sm"
+            onClick={() => {
+              if (settingsSection !== section) void navigateSettings(() => setSettingsSection(section));
+            }}
+          >
+            {section === "agent" ? "Agent settings" : "World settings"}
+          </button>
+        ))}
+      </div>
+      {settingsSection === "world" ? (
+        <div
+          role="group"
+          aria-label="World settings scope"
+          className="flex w-fit max-w-full gap-1 rounded-lg border border-[var(--border)] p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={!activeCompendium || settingsScope === "defaults"}
+            className="mari-chrome-control min-h-11 text-sm"
+            onClick={() => {
+              if (activeCompendium && settingsScope !== "defaults")
+                void navigateSettings(() => setSettingsScope("defaults"));
+            }}
+          >
+            Defaults
+          </button>
+          {activeCompendium ? (
+            <button
+              type="button"
+              aria-pressed={settingsScope === "compendium"}
+              className="mari-chrome-control min-h-11 min-w-0 text-sm"
+              onClick={() => {
+                if (settingsScope !== "compendium") void navigateSettings(() => setSettingsScope("compendium"));
+              }}
+            >
+              This Compendium
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <div data-lm-scroll-root className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-2.5 px-2.5 py-2 sm:gap-3 sm:px-4 sm:py-3">
@@ -662,6 +715,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   className="mari-chrome-control mari-chrome-control--small"
                   onClick={() => {
                     setSettingsTab((current) => (current === "simulate" ? "recall" : current));
+                    setSettingsSection("agent");
                     setSurface("settings");
                   }}
                 >
@@ -846,12 +900,15 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 Compendiums
               </button>
             </div>
+            {settingsNavigation}
             <SettingsPanel
+              key={settingsSection}
+              section={settingsSection}
               nodes={payload?.nodes}
               compendiums={compendiums}
               onDirtyChange={setSettingsDirty}
-              tab={settingsTab === "simulate" ? "recall" : settingsTab}
-              onTabChange={setSettingsTab}
+              tab={settingsSection === "agent" ? agentSettingsTab : settingsTab === "simulate" ? "recall" : settingsTab}
+              onTabChange={settingsSection === "agent" ? setAgentSettingsTab : setSettingsTab}
             />
           </div>
         ) : (
@@ -1127,6 +1184,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   refreshing={graphQuery.isFetching}
                   onCreateEntry={payload.lorebooks.length > 0 ? () => setCreateEntryOpen(true) : undefined}
                   onBackToSimulate={() => {
+                    setSettingsSection("world");
                     setSettingsTab("simulate");
                     setView("settings");
                   }}
@@ -1148,26 +1206,11 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 />
               ) : view === "settings" ? (
                 <div className="space-y-3">
-                  {activeCompendium ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm text-[var(--muted-foreground)]">Settings for</span>
-                      <LmSelect
-                        label="Settings scope"
-                        value={settingsScope}
-                        options={[
-                          { value: "compendium", label: activeCompendium.name },
-                          { value: "defaults", label: "Global defaults" },
-                        ]}
-                        onChange={(value) =>
-                          void navigateSettings(() =>
-                            setSettingsScope(value === "defaults" ? "defaults" : "compendium"),
-                          )
-                        }
-                        className="mari-chrome-field min-h-11 max-w-full rounded-lg px-3 text-base sm:text-sm"
-                      />
-                    </div>
-                  ) : null}
-                  {activeCompendium && settingsScope === "compendium" && settingsQuery.data ? (
+                  {settingsNavigation}
+                  {settingsSection === "world" &&
+                  activeCompendium &&
+                  settingsScope === "compendium" &&
+                  settingsQuery.data ? (
                     <CompendiumSettingsPanel
                       key={activeCompendium.id}
                       compendium={activeCompendium}
@@ -1175,6 +1218,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                       defaults={settingsQuery.data}
                       nodes={payload.nodes}
                       onDirtyChange={setSettingsDirty}
+                      onTabChange={setSettingsTab}
                       initialTab={
                         settingsTab === "categories" ||
                         settingsTab === "placement" ||
@@ -1202,10 +1246,12 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                     />
                   ) : (
                     <SettingsPanel
+                      key={settingsSection}
+                      section={settingsSection}
                       nodes={payload.nodes}
                       compendiums={compendiums}
-                      tab={settingsTab}
-                      onTabChange={setSettingsTab}
+                      tab={settingsSection === "agent" ? agentSettingsTab : settingsTab}
+                      onTabChange={settingsSection === "agent" ? setAgentSettingsTab : setSettingsTab}
                       onDirtyChange={setSettingsDirty}
                       simulatePanel={simulation}
                     />
@@ -1242,6 +1288,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               setCompendiumModal({ open: false, editing: null });
               openCompendiumWorkbench(editing);
               setSettingsScope("compendium");
+              setSettingsSection("world");
               setView("settings");
             });
           }}

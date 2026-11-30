@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   ScrollText,
+  SlidersHorizontal,
   Shield,
   Sparkles,
   User,
@@ -279,6 +280,55 @@ export const GRAPH_STYLE = `
 }
 [data-lm-graph-zoom] > * {
   box-shadow: var(--lm-graph-overlay-shadow);
+}
+[data-lm-graph-create] {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  z-index: 1;
+  box-shadow: var(--lm-graph-overlay-shadow);
+}
+[data-lm-graph-has-create] [data-lm-graph-banner] {
+  top: 3.9rem;
+}
+[data-lm-graph-compact] [data-lm-graph-toolbar] {
+  flex-direction: column;
+  align-items: stretch;
+}
+[data-lm-graph-compact] [data-lm-graph-toolbar] button,
+[data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"],
+[data-lm-graph-compact] [data-lm-graph-zoom] button,
+[data-lm-graph-compact] [data-lm-graph-create] {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  font-size: 0.8125rem;
+}
+[data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"] {
+  font-size: 1rem;
+}
+[data-lm-graph-compact] [data-lm-graph-options]:not([hidden]) {
+  max-height: 40dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+[data-lm-graph-compact] [data-lm-graph-legend-body] {
+  position: static;
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
+}
+[data-lm-graph-compact] [data-lm-graph-legend-controls] {
+  display: contents;
+}
+[data-lm-graph-compact] [data-lm-graph-counts] {
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+}
+[data-lm-graph-compact] [data-lm-graph-legend-body] ul {
+  font-size: inherit;
 }
 [data-lm-graph-banner] {
   position: absolute;
@@ -830,8 +880,11 @@ export function LorebookGraph({
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const compact = useCompactViewport();
+  const narrowControls = compact || (measured && size.w < 640);
+  const [showGraphOptions, setShowGraphOptions] = useState(false);
   const rootRef = useFillHeight<HTMLDivElement>({ enabled: !expanded && !compact });
   const legendRef = useRef<HTMLDivElement>(null);
+  const graphOptionsButtonRef = useRef<HTMLButtonElement>(null);
   const nodeRefs = useRef(new Map<string, SVGGElement>());
   const pointers = useRef(new Map<number, GraphPoint>());
   const press = useRef({ start: { x: 0, y: 0 }, moved: false });
@@ -876,7 +929,7 @@ export function LorebookGraph({
   }, [selectedNodeRef]);
 
   useEffect(() => {
-    if (!readerState && !showLegend && !expanded && !bulkSelectedRefs.size && !selectMode) return;
+    if (!readerState && !showLegend && !showGraphOptions && !expanded && !bulkSelectedRefs.size && !selectMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || document.querySelector("[data-lm-linked-entry-modal]")) return;
       if (readerState) {
@@ -885,6 +938,10 @@ export function LorebookGraph({
       } else if (showLegend) {
         event.preventDefault();
         setShowLegend(false);
+      } else if (showGraphOptions) {
+        event.preventDefault();
+        setShowGraphOptions(false);
+        graphOptionsButtonRef.current?.focus();
       } else if (bulkSelectedRefs.size || selectMode) {
         event.preventDefault();
         setBulkSelectedRefs(new Set());
@@ -898,7 +955,7 @@ export function LorebookGraph({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [readerState, showLegend, expanded, bulkSelectedRefs.size, selectMode]);
+  }, [readerState, showLegend, showGraphOptions, expanded, bulkSelectedRefs.size, selectMode]);
 
   useEffect(() => {
     if (!showLegend) return;
@@ -1985,6 +2042,8 @@ export function LorebookGraph({
       ref={rootRef}
       className="grid min-w-0 gap-2"
       data-lm-graph
+      data-lm-graph-compact={narrowControls || undefined}
+      data-lm-graph-has-create={Boolean(onCreateEntry) || undefined}
       data-lm-graph-expanded={expanded || undefined}
       role={expanded ? "dialog" : undefined}
       aria-modal={expanded || undefined}
@@ -2076,22 +2135,18 @@ export function LorebookGraph({
           />
           Personas
         </button>
-        {onCreateEntry ? (
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small ml-auto shrink-0 whitespace-nowrap"
-            onClick={onCreateEntry}
-          >
-            <Plus aria-hidden="true" size="0.875rem" />
-            Entry
-          </button>
-        ) : null}
       </div>
 
       {shown.nodes.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] p-6 text-sm text-[var(--muted-foreground)]">
           <span>No nodes match the current lorebook or filter selection.</span>
           <div className="flex items-center gap-1.5">
+            {onCreateEntry ? (
+              <button type="button" className="mari-chrome-control mari-chrome-control--small" onClick={onCreateEntry}>
+                <Plus aria-hidden="true" size="0.875rem" />
+                Entry
+              </button>
+            ) : null}
             {onRefresh ? (
               <button
                 type="button"
@@ -2124,6 +2179,17 @@ export function LorebookGraph({
             data-lm-graph-pointing={hoverRef ? "1" : undefined}
             data-lm-graph-has-banner={(!whole && focusNodeName) || simHighlight ? "1" : undefined}
           >
+            {onCreateEntry ? (
+              <button
+                type="button"
+                data-lm-graph-create
+                className="mari-chrome-control mari-chrome-control--small"
+                onClick={onCreateEntry}
+              >
+                <Plus aria-hidden="true" size="0.875rem" />
+                Entry
+              </button>
+            ) : null}
             {(!whole && focusNodeName) || simHighlight ? (
               <div data-lm-graph-banner>
                 {!whole && focusNodeName ? (
@@ -2697,7 +2763,10 @@ export function LorebookGraph({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)]/60 px-2.5 py-1.5">
+      <div
+        data-lm-graph-toolbar
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)]/60 px-2.5 py-1.5"
+      >
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex items-center gap-1">
             <button
@@ -2709,6 +2778,37 @@ export function LorebookGraph({
               <Focus aria-hidden="true" size="0.875rem" />
               {whole ? "Whole graph" : `Focus (${focusHops}-hop)`}
             </button>
+          </div>
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small"
+            aria-pressed={selectMode}
+            onClick={() => setSelectMode((value) => !value)}
+          >
+            Select
+          </button>
+          {narrowControls ? (
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small"
+              aria-label="Graph options"
+              ref={graphOptionsButtonRef}
+              aria-expanded={showGraphOptions}
+              aria-controls="lm-graph-options"
+              onClick={() => setShowGraphOptions((value) => !value)}
+            >
+              <SlidersHorizontal aria-hidden="true" size="0.875rem" />
+              Options
+            </button>
+          ) : null}
+        </div>
+        <div
+          id="lm-graph-options"
+          data-lm-graph-options
+          hidden={narrowControls && !showGraphOptions}
+          className="min-w-0 flex-1"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
             <LmSelect
               label="Focus hop depth"
               title="Neighbourhood hop depth when focused"
@@ -2720,160 +2820,152 @@ export function LorebookGraph({
               className="mari-chrome-field h-7 rounded px-1.5 text-xs text-[var(--foreground)]"
               options={[1, 2, 3, 4].map((hops) => ({ value: String(hops), label: `${hops}-hop` }))}
             />
-          </div>
+            <span aria-hidden="true" data-lm-graph-divider />
 
-          <span aria-hidden="true" data-lm-graph-divider />
-
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small"
-            aria-pressed={showGroupFrames}
-            onClick={() => setShowGroupFrames((value) => !value)}
-          >
-            Groups
-          </button>
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small"
-            aria-pressed={selectMode}
-            onClick={() => setSelectMode((value) => !value)}
-          >
-            Select
-          </button>
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
-            aria-pressed={showExplicit}
-            onClick={() => setShowExplicit((value) => !value)}
-          >
-            <Link2 aria-hidden="true" size="0.875rem" />
-            ID links
-          </button>
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
-            aria-pressed={showMentions}
-            onClick={() => setShowMentions((value) => !value)}
-          >
-            <Sparkles aria-hidden="true" size="0.875rem" />
-            Mentions
-          </button>
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
-            aria-pressed={hideOrphans}
-            onClick={() => setHideOrphans((value) => !value)}
-          >
-            <EyeOff aria-hidden="true" size="0.875rem" />
-            Hide unlinked
-          </button>
-          <LmSelect
-            label="Mark entries"
-            title="Ring the entries that still need Scribe & Weaver or a link"
-            value={mark}
-            onChange={(nextValue) => setMark(nextValue as GraphMark)}
-            className="mari-chrome-field h-7 rounded px-1.5 text-xs text-[var(--foreground)]"
-            options={[
-              { value: "none", label: "Mark: nothing" },
-              {
-                value: "untidied",
-                label:
-                  mark === "untidied" && untidiedQuery.data
-                    ? `Mark: not tidied (${untidiedQuery.data.length})`
-                    : "Mark: not tidied",
-              },
-              { value: "unlinked", label: `Mark: no ID links (${unlinkedRefs.size})` },
-            ]}
-          />
-          <LmSelect
-            label="Show relation"
-            title="Show ID links with this relation"
-            value={relationFilter.relation}
-            onChange={(nextValue) => setRelation(nextValue)}
-            className="mari-chrome-field h-7 rounded px-1.5 text-xs text-[var(--foreground)]"
-            options={[
-              { value: "all", label: "Relation: all" },
-              ...relationFilter.options.map(({ relation, count }) => ({
-                value: relation,
-                label: `Relation: ${relation} (${count})`,
-              })),
-            ]}
-          />
-
-          <span aria-hidden="true" data-lm-graph-divider />
-
-          <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)]">
-            <span>Spacing</span>
-            <input
-              type="range"
-              aria-label="Node spacing"
-              min={0.5}
-              max={2.4}
-              step={0.1}
-              value={layoutSpread}
-              onChange={(event) => setLayoutSpread(Number(event.target.value))}
-              className="h-1.5 w-20 accent-[var(--primary)]"
-            />
-          </label>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-          <span>
-            {shown.nodes.length} nodes · {edgeCounts.explicit} ID links · {edgeCounts.mention} mentions
-          </span>
-          <div ref={legendRef} className="relative">
             <button
               type="button"
-              className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-              aria-label="Graph legend"
-              title="Graph legend & shortcuts"
-              aria-expanded={showLegend}
-              aria-controls="lm-graph-legend"
-              onClick={() => setShowLegend((value) => !value)}
+              className="mari-chrome-control mari-chrome-control--small"
+              aria-pressed={showGroupFrames}
+              onClick={() => setShowGroupFrames((value) => !value)}
             >
-              <HelpCircle size="0.875rem" />
+              Groups
             </button>
-            {showLegend ? (
-              <div
-                id="lm-graph-legend"
-                role="region"
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
+              aria-pressed={showExplicit}
+              onClick={() => setShowExplicit((value) => !value)}
+            >
+              <Link2 aria-hidden="true" size="0.875rem" />
+              ID links
+            </button>
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
+              aria-pressed={showMentions}
+              onClick={() => setShowMentions((value) => !value)}
+            >
+              <Sparkles aria-hidden="true" size="0.875rem" />
+              Mentions
+            </button>
+            <button
+              type="button"
+              className="mari-chrome-control mari-chrome-control--small whitespace-nowrap"
+              aria-pressed={hideOrphans}
+              onClick={() => setHideOrphans((value) => !value)}
+            >
+              <EyeOff aria-hidden="true" size="0.875rem" />
+              Hide unlinked
+            </button>
+            <LmSelect
+              label="Mark entries"
+              title="Ring the entries that still need Scribe & Weaver or a link"
+              value={mark}
+              onChange={(nextValue) => setMark(nextValue as GraphMark)}
+              className="mari-chrome-field h-7 rounded px-1.5 text-xs text-[var(--foreground)]"
+              options={[
+                { value: "none", label: "Mark: nothing" },
+                {
+                  value: "untidied",
+                  label:
+                    mark === "untidied" && untidiedQuery.data
+                      ? `Mark: not tidied (${untidiedQuery.data.length})`
+                      : "Mark: not tidied",
+                },
+                { value: "unlinked", label: `Mark: no ID links (${unlinkedRefs.size})` },
+              ]}
+            />
+            <LmSelect
+              label="Show relation"
+              title="Show ID links with this relation"
+              value={relationFilter.relation}
+              onChange={(nextValue) => setRelation(nextValue)}
+              className="mari-chrome-field h-7 rounded px-1.5 text-xs text-[var(--foreground)]"
+              options={[
+                { value: "all", label: "Relation: all" },
+                ...relationFilter.options.map(({ relation, count }) => ({
+                  value: relation,
+                  label: `Relation: ${relation} (${count})`,
+                })),
+              ]}
+            />
+
+            <span aria-hidden="true" data-lm-graph-divider />
+
+            <label className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)]">
+              <span>Spacing</span>
+              <input
+                type="range"
+                aria-label="Node spacing"
+                min={0.5}
+                max={2.4}
+                step={0.1}
+                value={layoutSpread}
+                onChange={(event) => setLayoutSpread(Number(event.target.value))}
+                className="h-1.5 w-20 accent-[var(--primary)]"
+              />
+            </label>
+          </div>
+
+          <div data-lm-graph-counts className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+            <span>
+              {shown.nodes.length} nodes · {edgeCounts.explicit} ID links · {edgeCounts.mention} mentions
+            </span>
+            <div ref={legendRef} data-lm-graph-legend-controls className="relative">
+              <button
+                type="button"
+                className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
                 aria-label="Graph legend"
-                style={{
-                  zIndex: 20,
-                  bottom: "calc(100% + 0.5rem)",
-                  boxShadow: "var(--lm-graph-overlay-shadow)",
-                }}
-                className="absolute right-0 w-72 space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-xs text-[var(--foreground)]"
+                title="Graph legend & shortcuts"
+                aria-expanded={showLegend}
+                aria-controls="lm-graph-legend"
+                onClick={() => setShowLegend((value) => !value)}
               >
-                <div className="font-medium">Legend &amp; tips</div>
-                <ul className="space-y-1 text-[0.6875rem] text-[var(--muted-foreground)]">
-                  <li>
-                    <strong className="text-[var(--foreground)]">Solid line:</strong> Explicit ID link (colored by
-                    relation when active)
-                  </li>
-                  <li>
-                    <strong className="text-[var(--foreground)]">Dashed line:</strong> Detected text mention (double
-                    arrows = mutual)
-                  </li>
-                  <li>
-                    <strong className="text-[var(--foreground)]">Hatched fill:</strong> Book-category hint (untagged
-                    entry)
-                  </li>
-                  <li>
-                    <strong className="text-[#f59e0b]">Amber ring &amp; dot:</strong> Always-on constant entry
-                  </li>
-                  <li>
-                    <strong className="text-[var(--foreground)]">Lock badge:</strong> Requires secondary keys and/or
-                    active needs targets
-                  </li>
-                  <li>
-                    <strong className="text-[#f59e0b]">Amber dashed line:</strong> Needs gate; parallel to an ordinary
-                    link when combined.
-                  </li>
-                  <li>Drag nodes to pin · Double-click node to focus or expand</li>
-                </ul>
-              </div>
-            ) : null}
+                <HelpCircle size="0.875rem" />
+              </button>
+              {showLegend ? (
+                <div
+                  id="lm-graph-legend"
+                  data-lm-graph-legend-body
+                  role="region"
+                  aria-label="Graph legend"
+                  style={{
+                    zIndex: 20,
+                    bottom: "calc(100% + 0.5rem)",
+                    boxShadow: "var(--lm-graph-overlay-shadow)",
+                  }}
+                  className="absolute right-0 w-72 space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 text-xs text-[var(--foreground)]"
+                >
+                  <div className="font-medium">Legend &amp; tips</div>
+                  <ul className="space-y-1 text-[0.6875rem] text-[var(--muted-foreground)]">
+                    <li>
+                      <strong className="text-[var(--foreground)]">Solid line:</strong> Explicit ID link (colored by
+                      relation when active)
+                    </li>
+                    <li>
+                      <strong className="text-[var(--foreground)]">Dashed line:</strong> Detected text mention (double
+                      arrows = mutual)
+                    </li>
+                    <li>
+                      <strong className="text-[var(--foreground)]">Hatched fill:</strong> Book-category hint (untagged
+                      entry)
+                    </li>
+                    <li>
+                      <strong className="text-[#f59e0b]">Amber ring &amp; dot:</strong> Always-on constant entry
+                    </li>
+                    <li>
+                      <strong className="text-[var(--foreground)]">Lock badge:</strong> Requires secondary keys and/or
+                      active needs targets
+                    </li>
+                    <li>
+                      <strong className="text-[#f59e0b]">Amber dashed line:</strong> Needs gate; parallel to an ordinary
+                      link when combined.
+                    </li>
+                    <li>Drag nodes to pin · Double-click node to focus or expand</li>
+                  </ul>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

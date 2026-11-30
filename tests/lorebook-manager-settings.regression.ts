@@ -974,6 +974,8 @@ async function settingsNavigationCases() {
   const invalidations: unknown[] = [];
   let refreshes = 0;
   let detailWorlds: unknown[] = [];
+  let confirmSettingsExit = true;
+  let settingsExitPrompts = 0;
   const graphPayload = payloadOf([lore("entry", "Entry")]);
   const detail = load("LorebookManagerDetail", {
     "@tanstack/react-query": {
@@ -1001,7 +1003,13 @@ async function settingsNavigationCases() {
       },
       fetchLorebookManagerGraph: (params: unknown) => graphRequests.push(params),
     },
-    "./host-components": { getHostComponents: () => ({}) },
+    "./host-components": {
+      getHostComponents: () => ({}),
+      confirmWithHostOrBrowser: async () => {
+        settingsExitPrompts++;
+        return confirmSettingsExit;
+      },
+    },
     "./useEntryMutations": { useEntryMutations: () => ({ savingRefs: new Set() }) },
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
@@ -1118,6 +1126,43 @@ async function settingsNavigationCases() {
     graphKeyBeforeSettingsSave,
     "a settings revision does not remount the graph or settings page",
   );
+  assert.ok(
+    !all(tree).some((element) => element.props.label === "Settings scope"),
+    "only the top picker chooses a world",
+  );
+  const scopedPage = all(tree).find((element) => element.type === "compendium-settings-panel")!;
+  (scopedPage.props.onTabChange as (tab: string) => void)("placement");
+  click(button("Defaults"));
+  tree = detail(detailProps);
+  let settingsPage = all(tree).find((element) => element.type === "settings-panel")!;
+  assert.equal(settingsPage.props.section, "world");
+  assert.equal(settingsPage.props.tab, "placement", "Defaults comparison preserves the selected world tab");
+  (settingsPage.props.onDirtyChange as (dirty: boolean) => void)(true);
+  tree = detail(detailProps);
+  confirmSettingsExit = false;
+  click(button("Agent settings"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = detail(detailProps);
+  assert.equal(
+    all(tree).find((element) => element.type === "settings-panel")!.props.section,
+    "world",
+    "cancel keeps the world draft visible",
+  );
+  confirmSettingsExit = true;
+  click(button("Agent settings"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = detail(detailProps);
+  settingsPage = all(tree).find((element) => element.type === "settings-panel")!;
+  assert.equal(settingsPage.props.section, "agent", "shared controls have an always-visible destination");
+  assert.ok(
+    !all(tree).some((element) => element.children.includes("This Compendium")),
+    "agent settings have no world/default toggle",
+  );
+  (settingsPage.props.onDirtyChange as (dirty: boolean) => void)(true);
+  tree = detail(detailProps);
+  const promptsBefore = settingsExitPrompts;
+  click(button("Agent settings"));
+  assert.equal(settingsExitPrompts, promptsBefore, "clicking the selected section does not discard its draft");
 
   hooks.length = 0;
   const heightEnabled: boolean[] = [];
@@ -1289,7 +1334,7 @@ async function settingsNavigationCases() {
     8,
     "copy retains the target's Recall overrides",
   );
-  click(all(tree).find((element) => element.type === "button" && element.children.includes("Use global defaults"))!);
+  click(all(tree).find((element) => element.type === "button" && element.children.includes("Use world defaults"))!);
   tree = scoped(scopedProps);
   assert.deepEqual(
     categoryFields().props.sheets,

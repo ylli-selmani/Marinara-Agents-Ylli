@@ -27,9 +27,11 @@ Open **Settings** from the Compendiums library to edit global defaults. Inside a
 
 ## Settings for each world
 
-Inside a Compendium, **Settings** opens that world's Recall, Categories, Placement and Loresmith controls. **Settings for** switches between the selected Compendium and **Global defaults**. The Compendium editor keeps its name, books, cast and per-book token budgets; **Open settings** takes you to the full settings page.
+**Settings** has two sections. **Agent settings** contains shared Loresmith connection and generation controls, Scribe & Weaver, prompts and maintenance. **World settings** contains Recall, Categories, Placement and Loresmith behavior, with **Defaults / This Compendium** buttons to compare inherited defaults and the selected world's configuration. Use the top Compendium picker to change worlds. The Compendium editor keeps its name, books, cast and per-book token budgets; **Open settings** takes you to the world's settings page.
 
-Recall and Loresmith inherit each global field until you change it. Categories, placement and sheet templates follow global defaults together until you choose **Customize** or edit one of their fields. The Compendium then keeps its own configuration. **Use global defaults** restores inheritance for those three groups; save to apply either choice.
+Recall and Loresmith behavior inherit each default field until you change it. Categories, placement and sheet templates follow world defaults together until you choose **Customize** or edit one of their fields. The Compendium then keeps its own configuration. **Use world defaults** restores inheritance for those three groups; save to apply either choice. Resetting Agent settings preserves world defaults, and resetting World defaults preserves agent settings.
+
+On a phone or in a narrow graph, **+ Entry** is directly on the canvas alongside the existing view controls. **Whole graph / Focus**, **Select** and **Options** stay accessible below it; Options reveals link visibility, category frames, marks, relation filters and spacing. Wide graphs keep those controls visible.
 
 In **Categories → Copy configuration**, choose another Compendium to copy its categories, placement and templates. This keeps the target's Recall, Loresmith, books, cast and budgets. Entry-specific placement assignments and lead-entry selections are not copied. Graph placement assignments made inside a Compendium are saved for that world; assignments in **Browse library** belong to global defaults.
 

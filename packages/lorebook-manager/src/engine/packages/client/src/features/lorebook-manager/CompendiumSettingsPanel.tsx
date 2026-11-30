@@ -43,6 +43,7 @@ export interface CompendiumSettingsPanelProps {
   ) => Promise<LmCompendium>;
   onDirtyChange?: (dirty: boolean) => void;
   initialTab?: CompendiumSettingsTab;
+  onTabChange?: (tab: CompendiumSettingsTab) => void;
 }
 
 const TABS: ReadonlyArray<{ id: CompendiumSettingsTab; label: string }> = [
@@ -111,6 +112,7 @@ export function CompendiumSettingsPanel({
   onSave,
   onDirtyChange,
   initialTab,
+  onTabChange,
 }: CompendiumSettingsPanelProps) {
   const compact = useCompactViewport();
   const fillRef = useFillHeight<HTMLElement>({ enabled: !compact });
@@ -126,6 +128,7 @@ export function CompendiumSettingsPanel({
   const [saveFailed, setSaveFailed] = useState(false);
   const tabs = [...TABS, ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : [])];
   const tabRefs = useRef<Partial<Record<CompendiumSettingsTab, HTMLButtonElement | null>>>({});
+  useEffect(() => onTabChange?.(activeTab), [activeTab, onTabChange]);
   // A save that resolves after the parent switched Compendiums must not write the old result into the new page.
   const currentCompendiumIdRef = useRef(compendium.id);
   currentCompendiumIdRef.current = compendium.id;
@@ -386,12 +389,12 @@ export function CompendiumSettingsPanel({
           <p className="min-w-0 flex-1 text-[var(--muted-foreground)]">
             {worldDraft ? (
               <>
-                <strong className="text-[var(--foreground)]">Customized for {compendium.name}.</strong> Global category,
-                placement and template changes no longer reach this Compendium.
+                <strong className="text-[var(--foreground)]">Customized for {compendium.name}.</strong> Changes to
+                default categories, placement and templates no longer reach this Compendium.
               </>
             ) : (
               <>
-                <strong className="text-[var(--foreground)]">Follows global defaults for {compendium.name}.</strong>{" "}
+                <strong className="text-[var(--foreground)]">Follows world defaults for {compendium.name}.</strong>{" "}
                 Editing a category, template or placement field snapshots the current defaults for this Compendium.
               </>
             )}
@@ -402,7 +405,7 @@ export function CompendiumSettingsPanel({
             onClick={worldDraft ? useGlobalDefaults : customizeWorld}
             className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0"
           >
-            {worldDraft ? "Use global defaults" : "Customize"}
+            {worldDraft ? "Use world defaults" : "Customize"}
           </button>
         </div>
       ) : null}
@@ -501,7 +504,7 @@ export function CompendiumSettingsPanel({
         className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <p className="mb-2 text-[var(--muted-foreground)]">
-          Fields marked Default follow the global Recall settings. Change one to set this Compendium&apos;s own; the
+          Fields marked Default follow the world Recall defaults. Change one to set this Compendium&apos;s own; the
           defaults are never edited here.
         </p>
         <RecallFields
@@ -546,8 +549,8 @@ export function CompendiumSettingsPanel({
         className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <p className="mb-2 text-[var(--muted-foreground)]">
-          Whether Loresmith reads this Compendium&apos;s chats, and how often. The connection and model follow the
-          global settings.
+          Whether Loresmith reads this Compendium&apos;s chats, and how often. The connection and model follow the Agent
+          settings.
         </p>
         <LoresmithOverrideFields
           defaults={defaults.loresmith}

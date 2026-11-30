@@ -328,7 +328,7 @@ export function CompendiumModal({
         {compendium && onOpenSettings ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 px-3 py-2">
             <p className="min-w-0 flex-1 text-[0.6875rem] text-[var(--muted-foreground)]">
-              Recall, categories, placement and Loresmith moved to this Compendium&apos;s settings page.
+              Configure Recall, categories, placement and Loresmith in this Compendium&apos;s settings.
             </p>
             <button
               type="button"

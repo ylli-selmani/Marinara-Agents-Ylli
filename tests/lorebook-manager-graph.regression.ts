@@ -2589,6 +2589,8 @@ async function groupingGestureCases() {
   type Element = { type: unknown; props: Record<string, any>; children: Element[] };
   const hooks: any[] = [];
   let hookIndex = 0;
+  let compact = false;
+  let createdEntries = 0;
   let effects: Array<() => unknown> = [];
   const listeners = new Map<string, (event: any) => void>();
   const svg = {
@@ -2632,7 +2634,7 @@ async function groupingGestureCases() {
     refetches = 0;
   const dependencies: Record<string, unknown> = {
     react,
-    "react-dom": {},
+    "react-dom": { createPortal: (content: unknown) => content },
     "lucide-react": {},
     sonner: {
       toast: {
@@ -2666,7 +2668,7 @@ async function groupingGestureCases() {
         return { ...settings, placement: input.placement, revision: settings.revision + 1 };
       },
     },
-    "./useCompactViewport": { useCompactViewport: () => false },
+    "./useCompactViewport": { useCompactViewport: () => compact },
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "./scoped-settings": {
       saveScopedPlacement: async (
@@ -2739,6 +2741,7 @@ async function groupingGestureCases() {
       search: "",
       selectedNodeRef: null,
       onSelectNodeRef: (ref: unknown) => inspected.push(ref),
+      onCreateEntry: () => createdEntries++,
       savingRefs: new Set(),
     });
     effects.forEach((effect) => effect());
@@ -2912,6 +2915,41 @@ async function groupingGestureCases() {
   tree = render();
   assert.ok(!all(tree).some((element) => "data-lm-graph-frame" in element.props));
   assert.deepEqual(payload, original, "all grouping and drag actions leave Engine entries intact");
+
+  compact = true;
+  tree = render();
+  const options = () => find((element) => element.props.id === "lm-graph-options");
+  const optionsButton = () => find((element) => element.props["aria-label"] === "Graph options");
+  assert.equal(options().props.hidden, true, "narrow graphs initially hide secondary controls");
+  assert.ok(button("Select"), "selection stays directly available");
+  const graphCanvas = find((element) => "data-lm-graph-canvas" in element.props);
+  const create = all(graphCanvas).find((element) => "data-lm-graph-create" in element.props)!;
+  assert.ok(create, "create entry is directly on the canvas, outside the scrolling category pills");
+  create.props.onClick();
+  assert.equal(createdEntries, 1);
+  optionsButton().props.onClick();
+  tree = render();
+  assert.equal(options().props.hidden, false);
+  assert.equal(optionsButton().props["aria-expanded"], true);
+  assert.ok(all(options()).includes(button("Groups")), "group visibility lives in Graph options");
+  button("Groups").props.onClick();
+  tree = render();
+  optionsButton().props.onClick();
+  tree = render();
+  optionsButton().props.onClick();
+  tree = render();
+  assert.equal(button("Groups").props["aria-pressed"], true, "closing options preserves graph controls");
+  listeners.get("keydown")!({ key: "Escape", preventDefault() {} });
+  tree = render();
+  assert.equal(options().props.hidden, true, "Escape closes Graph options");
+  find((element) => element.props["aria-label"] === "Full screen").props.onClick();
+  tree = render();
+  assert.equal(tree.props["data-lm-graph-expanded"], true);
+  assert.equal(options().props.hidden, true, "expanded phone graphs keep the compact toolbar");
+  assert.ok(find((element) => "data-lm-graph-create" in element.props));
+  compact = false;
+  tree = render();
+  assert.equal(options().props.hidden, false, "wide graphs show their full toolbar without opening options");
 
   // hiddenGroupIds + placement filters lore entries by resolved custom category.
   const customPlacement = placementHelpers.normalizePlacementSettings({

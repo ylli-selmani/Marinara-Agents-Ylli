@@ -10,12 +10,13 @@ import {
   normalizeSheetOverrides,
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Eraser, Loader2, RotateCcw, Save, Sparkles } from "lucide-react";
 import {
   diffRecallSettings,
+  defaultSettings,
   normalizeLoresmithSettings,
   normalizeScribeSettings,
   normalizeRecallSettings,
@@ -52,6 +53,7 @@ export type SettingsTab =
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export interface SettingsPanelProps {
+  section?: "agent" | "world" | "all";
   onDirtyChange?: (dirty: boolean) => void;
   compendiums: readonly LmCompendium[];
   nodes?: readonly LmGraphNode[];
@@ -65,6 +67,7 @@ export interface SettingsPanelProps {
  * own, one Save for the whole page (Recall, Loresmith and Scribe & Weaver together), and the maintenance actions.
  */
 export function SettingsPanel({
+  section = "all",
   onDirtyChange,
   nodes,
   compendiums,
@@ -81,12 +84,11 @@ export function SettingsPanel({
   const [internalTab, setInternalTab] = useState<SettingsTab>("recall");
   const [focusCategoryId, setFocusCategoryId] = useState<string | null>(null);
   const requestedTab = controlledTab ?? internalTab;
-  const activeTab: SettingsTab = requestedTab === "simulate" && !simulatePanel ? "recall" : requestedTab;
   const setTab = (next: SettingsTab) => {
     setInternalTab(next);
     onTabChange?.(next);
   };
-  const tabs: Array<{ id: SettingsTab; label: string }> = [
+  const allTabs: Array<{ id: SettingsTab; label: string }> = [
     { id: "recall", label: "Recall" },
     { id: "categories", label: "Categories" },
     { id: "placement", label: "Placement" },
@@ -96,6 +98,25 @@ export function SettingsPanel({
     ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : []),
     { id: "troubleshooting", label: "Troubleshooting" },
   ];
+  const worldEnabled = section !== "agent";
+  const agentEnabled = section !== "world";
+  const tabs = allTabs.filter(
+    ({ id }) =>
+      id === "loresmith" || (["scribe", "prompts", "troubleshooting"].includes(id) ? agentEnabled : worldEnabled),
+  );
+  const activeTab = tabs.some(({ id }) => id === requestedTab) ? requestedTab : tabs[0]!.id;
+  const tabRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
+  const loresmithFields = (value: LmLoresmithSettings): Partial<LmLoresmithSettings> =>
+    section === "agent"
+      ? {
+          readBehind: value.readBehind,
+          connectionId: value.connectionId,
+          maxTokens: value.maxTokens,
+          temperature: value.temperature,
+        }
+      : section === "world"
+        ? { mode: value.mode, everyNTurns: value.everyNTurns }
+        : value;
   const [draft, setDraft] = useState<LmRecallSettings | null>(null);
   const [loresmithDraft, setLoresmithDraft] = useState<LmLoresmithSettings | null>(null);
   const [scribeDraft, setScribeDraft] = useState<LmScribeSettings | null>(null);
@@ -105,20 +126,26 @@ export function SettingsPanel({
   const [busy, setBusy] = useState<"save" | "reset" | "index" | "clear" | null>(null);
   const [justSaved, setJustSaved] = useState(false);
 
-  const recallDirty = Boolean(baseline && draft && Object.keys(diffRecallSettings(baseline.recall, draft)).length > 0);
-  const loresmithDirty = Boolean(baseline && loresmithDraft && !sameJson(baseline.loresmith, loresmithDraft));
-  const scribeDirty = Boolean(baseline && scribeDraft && !sameJson(baseline.scribe, scribeDraft));
+  const recallDirty =
+    worldEnabled && Boolean(baseline && draft && Object.keys(diffRecallSettings(baseline.recall, draft)).length > 0);
+  const loresmithDirty = Boolean(
+    baseline && loresmithDraft && !sameJson(loresmithFields(baseline.loresmith), loresmithFields(loresmithDraft)),
+  );
+  const scribeDirty = agentEnabled && Boolean(baseline && scribeDraft && !sameJson(baseline.scribe, scribeDraft));
   const promptsDirty = Boolean(
+    agentEnabled &&
     baseline &&
     promptsDraft &&
     !sameJson(normalizePromptOverrides(baseline.prompts), normalizePromptOverrides(promptsDraft)),
   );
   const sheetsDirty = Boolean(
+    worldEnabled &&
     baseline &&
     sheetsDraft &&
     !sameJson(normalizeSheetOverrides(baseline.sheets), normalizeSheetOverrides(sheetsDraft)),
   );
   const placementDirty = Boolean(
+    worldEnabled &&
     baseline &&
     placementDraft &&
     !sameJson(normalizePlacementSettings(baseline.placement), normalizePlacementSettings(placementDraft)),
@@ -180,7 +207,9 @@ export function SettingsPanel({
       applySaved(
         await saveSettingsApi({
           ...(recallDirty ? { recall: normalizeRecallSettings(draft) } : {}),
-          ...(loresmithDirty && loresmithDraft ? { loresmith: normalizeLoresmithSettings(loresmithDraft) } : {}),
+          ...(loresmithDirty && loresmithDraft
+            ? { loresmith: loresmithFields(normalizeLoresmithSettings(loresmithDraft)) }
+            : {}),
           ...(scribeDirty && scribeDraft ? { scribe: normalizeScribeSettings(scribeDraft) } : {}),
           // Every prompt, so one put back to its built-in text is cleared on the server too.
           ...(promptsDirty && promptsDraft
@@ -206,16 +235,40 @@ export function SettingsPanel({
   const reset = async () => {
     if (!saved || busy) return;
     const confirmed = await confirmWithHostOrBrowser({
-      title: "Reset to defaults?",
+      title:
+        section === "agent"
+          ? "Reset agent settings?"
+          : section === "world"
+            ? "Reset world defaults?"
+            : "Reset to defaults?",
       message:
-        "Every setting on this page goes back to how Lorebook Manager ships, edited prompts too. Compendiums keep what they set themselves.",
+        section === "agent"
+          ? "Resets shared Loresmith generation settings, Scribe & Weaver and edited prompts. World defaults and Compendium settings stay as they are."
+          : section === "world"
+            ? "Resets Recall, categories, placement, templates and default Loresmith behavior. Agent settings and customized Compendiums stay as they are."
+            : "Every setting on this page goes back to how Lorebook Manager ships, edited prompts too. Compendiums keep what they set themselves.",
       confirmLabel: "Reset",
       variant: "destructive",
     });
     if (!confirmed) return;
     setBusy("reset");
     try {
-      applySaved(await resetSettingsApi(baseline?.revision ?? saved.revision));
+      const defaults = defaultSettings();
+      const expectedRevision = baseline?.revision ?? saved.revision;
+      applySaved(
+        section === "all"
+          ? await resetSettingsApi(expectedRevision)
+          : await saveSettingsApi({
+              ...(section === "world"
+                ? { recall: defaults.recall, placement: defaults.placement, sheets: defaults.sheets }
+                : {
+                    scribe: defaults.scribe,
+                    prompts: Object.fromEntries(LM_PROMPT_KEYS.map((key) => [key, null])),
+                  }),
+              loresmith: loresmithFields(defaults.loresmith),
+              expectedRevision,
+            }),
+      );
       setJustSaved(false);
       toast.success("Settings are back to the defaults");
     } catch (error) {
@@ -289,7 +342,7 @@ export function SettingsPanel({
     <section
       aria-labelledby="lm-settings-title"
       data-lm-surface="settings"
-      className="space-y-3 pr-1 text-xs"
+      className="space-y-3 pr-1 text-sm sm:text-xs"
       ref={fillRef}
       style={compact ? undefined : { overflowY: "auto" }}
     >
@@ -297,7 +350,7 @@ export function SettingsPanel({
         className={`flex flex-wrap items-center justify-between gap-2 py-1 ${dirty ? "sticky top-0 z-10 bg-[var(--background)]/95 backdrop-blur-sm" : ""}`}
       >
         <h2 id="lm-settings-title" className="text-sm font-semibold">
-          Settings
+          {section === "agent" ? "Agent settings" : section === "world" ? "World defaults" : "Settings"}
         </h2>
         <div className="flex flex-wrap items-center gap-2">
           {/* One save model for the page, as in Memory Settings: the state word, Save always there, Discard once edited. */}
@@ -312,7 +365,7 @@ export function SettingsPanel({
             type="button"
             aria-disabled={!dirty || busy !== null}
             onClick={() => void save()}
-            className="mari-chrome-control mari-chrome-control--small font-medium aria-disabled:opacity-50"
+            className="mari-chrome-control mari-chrome-control--small min-h-11 font-medium aria-disabled:opacity-50 sm:min-h-0"
           >
             {busy === "save" ? (
               <Loader2 aria-hidden="true" size="0.75rem" className="animate-spin" />
@@ -347,17 +400,33 @@ export function SettingsPanel({
         aria-label="Settings sections"
         className="flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border)] p-0.5 sm:w-fit sm:flex-wrap"
       >
-        {tabs.map((item) => (
+        {tabs.map((item, index) => (
           <button
             key={item.id}
+            ref={(element) => {
+              tabRefs.current[item.id] = element;
+            }}
             id={`lm-settings-tab-${item.id}`}
             type="button"
             role="tab"
             aria-selected={activeTab === item.id}
             aria-pressed={activeTab === item.id}
             aria-controls={`lm-settings-panel-${item.id}`}
+            tabIndex={activeTab === item.id ? 0 : -1}
+            onKeyDown={(event) => {
+              let nextIndex: number;
+              if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+              else if (event.key === "ArrowLeft") nextIndex = (index + tabs.length - 1) % tabs.length;
+              else if (event.key === "Home") nextIndex = 0;
+              else if (event.key === "End") nextIndex = tabs.length - 1;
+              else return;
+              event.preventDefault();
+              const next = tabs[nextIndex]!;
+              setTab(next.id);
+              tabRefs.current[next.id]?.focus();
+            }}
             onClick={() => setTab(item.id)}
-            className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
+            className="mari-chrome-control mari-chrome-control--small min-h-11 shrink-0 whitespace-nowrap sm:min-h-0"
           >
             {item.label}
             {tabDirty[item.id] ? (
@@ -371,20 +440,30 @@ export function SettingsPanel({
       </div>
 
       <p data-lm-settings-reassurance hidden={activeTab === "simulate"} className="text-[var(--muted-foreground)]">
-        Used by every Compendium unless it sets its own
-        {customCount === 1
-          ? " (1 Compendium sets some of its own; edit it in that Compendium)"
-          : customCount > 1
-            ? ` (${customCount} Compendiums set some of their own; edit them in each Compendium)`
-            : ""}
-        .{" "}
+        {section === "agent" ? (
+          "Shared by every Compendium. World-specific behavior is in World settings."
+        ) : (
+          <>
+            Used by every Compendium unless it sets its own
+            {customCount === 1
+              ? " (1 Compendium sets some of its own; edit it in that Compendium)"
+              : customCount > 1
+                ? ` (${customCount} Compendiums set some of their own; edit them in each Compendium)`
+                : ""}
+            .
+          </>
+        )}{" "}
         <button
           type="button"
           disabled={busy !== null}
           onClick={() => void reset()}
-          className="inline-flex min-h-8 items-center underline hover:text-[var(--foreground)]"
+          className="inline-flex min-h-11 items-center underline hover:text-[var(--foreground)] sm:min-h-8"
         >
-          Reset to defaults
+          {section === "agent"
+            ? "Reset agent settings"
+            : section === "world"
+              ? "Reset world defaults"
+              : "Reset to defaults"}
         </button>
       </p>
 
@@ -459,6 +538,7 @@ export function SettingsPanel({
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
         <LoresmithFields
+          section={section}
           value={loresmithDraft}
           disabled={busy !== null}
           onChange={(key, value) => {
@@ -566,11 +646,12 @@ export function SettingsPanel({
             className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)]"
           >
             <RotateCcw aria-hidden="true" size="0.75rem" />
-            Reset to defaults
+            {section === "agent" ? "Reset agent settings" : "Reset to defaults"}
           </button>
           <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-            Puts every setting here back to how Lorebook Manager ships, edited prompts too. Compendiums keep what they
-            set themselves.
+            {section === "agent"
+              ? "Resets shared Loresmith generation settings, Scribe & Weaver and prompts. World settings stay as they are."
+              : "Puts every setting here back to how Lorebook Manager ships, edited prompts too. Compendiums keep what they set themselves."}
           </p>
         </div>
       </div>

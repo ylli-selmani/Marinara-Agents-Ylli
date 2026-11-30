@@ -60,7 +60,7 @@ export const TIER_LABEL: Record<LmRetrievalActivatedItem["tier"], string> = {
   location: "Location",
   card: "Card state",
   direct: "Direct",
-  graph_1hop: "1-hop",
+  graph_1hop: "Linked",
 };
 
 export const REASON_BADGE_STYLE: Record<string, { border: string; text: string }> = {
@@ -261,7 +261,7 @@ export function SimulatePanel({
       oneHopRefs,
       suppressedRefs,
       seedRefs,
-      summary: `${directRefs.size} direct · ${oneHopRefs.size} 1-hop · ~${result.totalTokens}/${result.tokenBudget} tok`,
+      summary: `${directRefs.size} direct · ${oneHopRefs.size} linked · ~${result.totalTokens}/${result.tokenBudget} tok`,
     };
   };
 
@@ -307,7 +307,7 @@ export function SimulatePanel({
             rows={5}
             value={config.queryText}
             onChange={(event) => onChangeConfig({ ...config, queryText: event.target.value })}
-            placeholder="Paste 1–5 recent messages or scene cues (e.g. Deku steps onto the Sports Festival stage while All Might watches from the stands...)"
+            placeholder="Paste 1–5 recent messages or scene cues (e.g. Maren meets the harbor pilot at North Wharf before the night ferry departs...)"
             className="mari-chrome-field w-full rounded-lg p-2.5 text-xs leading-relaxed"
           />
         </label>
@@ -340,7 +340,7 @@ export function SimulatePanel({
             </div>
             <p className="text-[0.65rem] text-[var(--muted-foreground)]">
               Active cards send only the configured, populated state lines of their excluded <code>represents</code>{" "}
-              stubs and inherit their 1-hop links. Other excluded entries stay suppressed.
+              linked entries and inherit their links. Other excluded entries stay suppressed.
             </p>
           </div>
         ) : null}
@@ -378,7 +378,7 @@ export function SimulatePanel({
             type="text"
             value={config.activeLocationText ?? ""}
             onChange={(event) => onChangeConfig({ ...config, activeLocationText: event.target.value })}
-            placeholder="e.g. U.A. High School"
+            placeholder="e.g. North Harbor"
             className="mari-chrome-field h-8 w-full rounded px-2.5 text-xs"
           />
         </label>
@@ -399,11 +399,11 @@ export function SimulatePanel({
 
           <label
             className="flex items-center gap-2"
-            title="Maximum ID-linked neighbor entries pulled in via 1-hop bonus per turn"
+            title="Maximum linked neighbor entries pulled in past direct hits (0 disables link pulls)"
           >
-            <span className="font-medium text-[var(--muted-foreground)]">Max 1-hop bonus</span>
+            <span className="font-medium text-[var(--muted-foreground)]">Extra linked entries</span>
             <ClampedNumberInput
-              ariaLabel="Maximum 1-hop bonus entries"
+              ariaLabel="Extra linked entries"
               min={0}
               max={25}
               step={1}
@@ -415,11 +415,11 @@ export function SimulatePanel({
 
           <label
             className="flex items-center gap-2"
-            title="Cap on fuzzy BM25 text-only matches in Instant Mode (0 = keywords, locations & graph links only)"
+            title="Cap on non-keyword entries matched by shared wording and meaning (0 disables shared-word and meaning search)"
           >
-            <span className="font-medium text-[var(--muted-foreground)]">Max text hits</span>
+            <span className="font-medium text-[var(--muted-foreground)]">Shared-word matches</span>
             <ClampedNumberInput
-              ariaLabel="Maximum fuzzy text hits"
+              ariaLabel="Shared-word matches"
               min={0}
               max={25}
               step={1}
@@ -498,7 +498,7 @@ export function SimulatePanel({
           <div className="flex flex-wrap items-center gap-1.5 rounded border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-xs">
             <Sparkles size="0.8rem" className="shrink-0 text-cyan-400" />
             <span>
-              Inherited 1-hop links from{" "}
+              Inherited links from{" "}
               {result.cardInheritedSeedRefs.map((ref) => nodesByRef.get(ref)?.name ?? ref).join(", ")} while active
               card(s) are in context.
             </span>
@@ -517,7 +517,7 @@ export function SimulatePanel({
         ) : result.activated.length === 0 ? (
           <div className="rounded border border-[var(--border)] p-4 text-xs text-[var(--muted-foreground)]">
             No entries matched yet. Enter keywords, story cues, or toggle an active Character Card or location to test
-            activation and 1-hop graph expansion.
+            activation and linked graph expansion.
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -629,7 +629,7 @@ export function SimulatePanel({
                       {item.entry.name}
                     </button>
                     <span className="shrink-0 text-[0.6875rem] text-[var(--muted-foreground)]">
-                      {item.reason === "group_excluded" ? "Mutex group: " : ""}
+                      {item.reason === "group_excluded" ? "Exclusive group: " : ""}
                       {item.detail}
                     </span>
                     <button

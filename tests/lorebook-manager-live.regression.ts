@@ -332,7 +332,7 @@ async function main() {
       targetEntryId: "unseelie",
       entryName: "Unseelie Court",
       patch: { description: "Wrong." },
-      source: "archivist",
+      source: "loresmith",
     });
     await dismissProposal(documents, toDismiss.id);
     await assert.rejects(() => applyProposal(runtime, toDismiss.id), /already handled/u);
@@ -344,7 +344,7 @@ async function main() {
       entryName: "Syliveera",
       patch: { description: "Queen of the night court." },
       reason: "Named queen in the last reply.",
-      source: "archivist",
+      source: "loresmith",
       chatId: "chat-1",
       sourceMessageRefs: [{ messageId: "6", swipeIndex: 0 }],
     });
@@ -363,7 +363,7 @@ async function main() {
       lorebookId: "court",
       entryName: "Moonlit Hall",
       patch: { content: "A hall of silver light.", keys: ["Moonlit Hall"] },
-      source: "crawler",
+      source: "scribe_weaver",
     });
     const created = await applyProposal(runtime, create.id);
     assert.equal(created.appliedEntryId, "new-1");
@@ -380,7 +380,7 @@ async function main() {
       targetEntryId: "oath",
       entryName: "Oath",
       patch: { content: "Changed." },
-      source: "archivist",
+      source: "loresmith",
     });
     await assert.rejects(() => applyProposal(runtime, locked.id), /locked/u);
     assert.equal(

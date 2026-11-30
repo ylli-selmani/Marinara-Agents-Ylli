@@ -183,7 +183,15 @@ export function RecallFields(props: RecallFieldsProps) {
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-start gap-3">
-        <NumberField field="tokenBudget" label="Token budget" min={100} max={128000} width="w-24" props={props} />
+        <NumberField
+          field="tokenBudget"
+          label="Token budget"
+          title="Soft cap on total lorebook tokens injected per turn. Lower-ranked entries stay out once this limit is filled."
+          min={100}
+          max={128000}
+          width="w-24"
+          props={props}
+        />
         <NumberField
           field="queryMessageCount"
           label="Messages to match"
@@ -192,9 +200,27 @@ export function RecallFields(props: RecallFieldsProps) {
           max={10}
           props={props}
         />
-        <NumberField field="maxTextHits" label="Max text hits" min={0} max={25} props={props} />
-        <NumberField field="maxOneHop" label="Max 1-hop bonus" min={0} max={20} props={props} />
+        <NumberField
+          field="maxTextHits"
+          label="Shared-word matches"
+          title="Cap on non-keyword entries found by shared wording and meaning (0 disables shared-word and meaning search)."
+          min={0}
+          max={25}
+          props={props}
+        />
+        <NumberField
+          field="maxOneHop"
+          label="Extra linked entries"
+          title="Maximum linked neighbor entries pulled in past direct hits (0 disables link pulls)."
+          min={0}
+          max={20}
+          props={props}
+        />
       </div>
+      <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+        Token budget caps injected lore per turn. Shared-word matches (0 disables shared-word and meaning search) and
+        Extra linked entries (0 disables link pulls) control how far recall expands beyond keyword hits.
+      </p>
 
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-2 text-[var(--muted-foreground)]">

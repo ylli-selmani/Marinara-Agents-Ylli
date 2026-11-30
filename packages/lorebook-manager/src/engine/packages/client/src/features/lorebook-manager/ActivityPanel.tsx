@@ -5,7 +5,7 @@ import type { LmLiveRunRecord } from "../../../../shared/src/features/agents/lor
 import { fetchLiveRuns, lmQueryKeys } from "./api";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
-import { ArchivistActivity } from "./ArchivistActivity";
+import { LoresmithActivity } from "./LoresmithActivity";
 import { REASON_BADGE_STYLE, TIER_LABEL } from "./SimulatePanel";
 
 export interface ActivityPanelProps {
@@ -29,9 +29,9 @@ function formatWhen(iso: string): string {
 const SEMANTIC_STATUS_LABEL: Record<NonNullable<LmLiveRunRecord["semantic"]>["status"], string> = {
   off: "",
   used: "Meaning match",
-  no_vectors: "Meaning match: no vectors yet, keywords only",
-  timeout: "Meaning match: timed out, keywords only",
-  error: "Meaning match failed, keywords only",
+  no_vectors: "Meaning match: no vectors yet, using keywords, shared words, and links",
+  timeout: "Meaning match: timed out, using keywords, shared words, and links",
+  error: "Meaning match failed, using keywords, shared words, and links",
 };
 
 const GATE_MODE_LABEL: Record<NonNullable<LmLiveRunRecord["gate"]>["mode"], string> = {
@@ -204,7 +204,7 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
   const runsQuery = useQuery({ queryKey: lmQueryKeys.runs, queryFn: fetchLiveRuns, refetchInterval: 15_000 });
   const chats = useMemo(() => runsQuery.data ?? [], [runsQuery.data]);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
-  // A chat button clicked: the Archivist strip follows it instead of the open chat.
+  // A chat button clicked: the Loresmith strip follows it instead of the open chat.
   const [pickedChat, setPickedChat] = useState(false);
 
   useEffect(() => {
@@ -225,7 +225,7 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
       ) : null}
 
       {/* The open chat even before it has retrieval runs; else the chat picked below. */}
-      <ArchivistActivity
+      <LoresmithActivity
         showBackfill
         chatId={
           !pickedChat && currentChatId && !chats.some((chat) => chat.chatId === currentChatId)

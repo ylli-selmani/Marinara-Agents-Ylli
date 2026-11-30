@@ -6,12 +6,12 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
   composePrompt,
-  CRAWLER_RELATION_DEFS,
+  WEAVER_RELATION_DEFS,
 } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
 import type {
   LmCompendium,
-  LmCrawlerRunRecord,
-  LmCrawlerRunStatus,
+  LmScribeRunRecord,
+  LmScribeRunStatus,
   LmEntityNode,
   LmEntryNode,
   LmGraphPayload,
@@ -26,7 +26,7 @@ import {
   sheetFields,
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
-import { backgroundModelSignal, runInBackgroundQueue } from "./archivist.js";
+import { backgroundModelSignal, runInBackgroundQueue } from "./loresmith.js";
 import {
   CompendiumStoreError,
   getCompendium,
@@ -40,41 +40,39 @@ import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";
 import { getSettings } from "./settings-store.js";
 
-// ── The Crawler (Tidy entries): two model calls per batch fill in what an entry is missing. ──
-// Call 1 suggests a summary and a tag where an entry has none, keyword fixes (a needed alias, a too-broad key out) and
-// "always on" off where it doesn't belong. Call 2 suggests specific links to the entries and cards its text mentions
-// or its meaning is close to, each shown with its summary (round 6: links from bare names came out empty). Facets
-// (dynamicState) come later. Everything goes to Review, one suggestion per entry.
-// An entry counts as tidied once the model has seen it with its current name and content; editing either (an
-// applied Archivist fact, a hand edit) queues it again.
+// ── Scribe & Weaver (Tidy entries): two model calls per batch fill in what an entry is missing. ──
+// Call 1 (Scribe) suggests a summary and a tag where an entry has none, keyword fixes (a needed alias, a too-broad
+// key out) and "always on" off where it doesn't belong. Call 2 (Weaver) suggests specific links to the entries and
+// cards its text mentions or its meaning is close to, each shown with its summary. Everything goes to Review, one
+// suggestion per entry. An entry counts as tidied once the model has seen it with its current name and content; editing
+// either (an applied Loresmith fact, a hand edit) queues it again.
 
 const CONTENT_CHARS = 1_500;
 const MAX_LINK_TARGETS = 12;
 // Enough ids for the largest batch (50) with every entry's full list (12 mentions + 4 by meaning).
 const MAX_TARGETS = 800;
-// Every added key is a trusted match: few, and only names the story uses (Ylli's round 5: "red-haired shinobi").
+// Every added key is a trusted match: few, and only names the story uses.
 const MAX_KEYS_ADDED = 2;
 const MAX_KEYS_TOTAL = 12;
 const MAX_LINKS_ADDED = 3;
 const DESCRIPTION_CHARS = 240;
-/** The links call reads a shorter text: the summary carries most of it. */
+/** The Weaver links call reads a shorter text: the summary carries most of it. */
 const LINKS_CONTENT_CHARS = 800;
 const TARGET_SUMMARY_CHARS = 160;
 /** Extra link targets from the meaning index, on top of what the text names. */
 const MAX_SIMILAR_TARGETS = 4;
 /** Calibrated entry-to-entry similarity a meaning target needs (0 = the model's unrelated-text floor). */
-// Naruto, 2026-11-27: true neighbours score 0.45-0.75 (Shadow Clone: Clone Techniques 0.75, Jutsu 0.50), the median
-// entry about 0.18.
+// Calibrated true neighbors score ~0.45-0.75 (median unrelated entry ~0.18).
 const SIMILAR_MIN = 0.35;
-/** The "also a key of N other entries" note starts at 2 others: one other is often a namesake (two Kagetsu Clans). */
+/** The "also a key of N other entries" note starts at 2 others: one other is often a namesake. */
 const KEY_SHARED_NOTE_FROM = 2;
 const TAG_CHARS = 40;
 const MAX_RECORDED_RUNS = 20;
 
-export const CRAWLER_RUN_DOC_KIND = "crawler_run";
-export const CRAWLER_STATE_DOC_KIND = "crawler_state";
+export const SCRIBE_RUN_DOC_KIND = "scribe_run";
+export const SCRIBE_STATE_DOC_KIND = "scribe_state";
 
-const CRAWLER_RELATIONS = CRAWLER_RELATION_DEFS.map((relation) => relation.value);
+const WEAVER_RELATIONS = WEAVER_RELATION_DEFS.map((relation) => relation.value);
 /** Relations that form a ladder: a link goes to the closest rung, never one the entry already reaches through it. */
 const LADDER_RELATIONS = new Set(["is_a", "member_of", "located_in"]);
 /** Tries for a summary before an entry is left as it is, so a model that keeps skipping one can't hold the queue. */
@@ -100,12 +98,12 @@ export function groundedSheetValue(value: string, content: string): boolean {
     tokens.filter((token) => known.has(token)).length * 3 >= tokens.length * 2
   );
 }
-const AFTER_ARCHIVIST_WAIT_MS = 20_000;
+const AFTER_LORESMITH_WAIT_MS = 20_000;
 /** A steady stream of Applies can't hold the run back longer than this after the first one. */
-const AFTER_ARCHIVIST_MAX_WAITS = 3;
+const AFTER_LORESMITH_MAX_WAITS = 3;
 
-const stateDocId = (compendiumId: string) => `crawler_state:${compendiumId}`;
-const runDocId = (compendiumId: string) => `crawler_run:${compendiumId}`;
+const stateDocId = (compendiumId: string) => `scribe_state:${compendiumId}`;
+const runDocId = (compendiumId: string) => `scribe_run:${compendiumId}`;
 
 const PLACEHOLDER_TITLE_RE = /^(?:(?:entry|untitled|item|note|lore|character|npc|location)\s*#?\d+|new entry)$/iu;
 const SPARSE_CONTENT_MIN_CHARS = 20;
@@ -117,20 +115,18 @@ export function isPlaceholderEntryTitle(name: string): boolean {
 }
 
 /**
- * Bumped when the Crawler's rules change enough to look again: every entry is untidied once (2: round 5's prompt, with
- * key removal, "always on" and no related_to; 3: round 6, summaries required, no part_of, key swaps; 4: tuning round 3,
- * links in their own call with target summaries, names never removed as keys; 5: grounded sheet fills, only for entries
- * with missing sheet lines; prose families and complete sheets stay at 4; 6: the same for stubs, now full character
- * sheets instead of state-only; 7: placeholder entry titles queued once for rename suggestions). Costs nothing until
- * Tidy entries runs.
+ * Bumped when Scribe & Weaver's rules change enough to look again: every entry is untidied once (5: grounded sheet
+ * fills, only for entries with missing sheet lines; prose families and complete sheets stay at 4; 6: the same for
+ * card-linked entries, now full character sheets instead of state-only; 7: placeholder entry titles queued once for
+ * rename suggestions). Costs nothing until Tidy entries runs.
  */
-const CRAWLER_RULES_VERSION = 4;
+const SCRIBE_RULES_VERSION = 4;
 
-type CrawlEntry = Pick<LmEntryNode, "name" | "content"> &
+type ScribeEntry = Pick<LmEntryNode, "name" | "content"> &
   Partial<Pick<LmEntryNode, "id" | "tag" | "outletName" | "position" | "family" | "inferredFamily" | "relationships">>;
 
-function crawlerSheetFields(
-  entry: CrawlEntry,
+function scribeSheetFields(
+  entry: ScribeEntry,
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
 ): readonly string[] {
@@ -141,17 +137,17 @@ function crawlerSheetFields(
   }
   return sheetFields(entry.inferredFamily ?? entry.family, sheets);
 }
-function crawlerMissingFields(entry: CrawlEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string[] {
+function scribeMissingFields(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string[] {
   if (!entry.content.trim()) return [];
   const present = new Set(parseSheetLines(entry.content).map((line) => line.field.toLowerCase()));
-  return crawlerSheetFields(entry, sheets, placement).filter((field) => !present.has(field.toLowerCase()));
+  return scribeSheetFields(entry, sheets, placement).filter((field) => !present.has(field.toLowerCase()));
 }
 
 /** What the model read of an entry: its name and content, under these rules. A change to either untidies it again. */
-export function crawlHash(entry: CrawlEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string {
-  const missing = crawlerMissingFields(entry, sheets, placement).length > 0;
-  const stub = isStubRelationships(entry.relationships ?? {});
-  const version = isPlaceholderEntryTitle(entry.name) ? 7 : missing ? (stub ? 6 : 5) : CRAWLER_RULES_VERSION;
+export function scribeHash(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string {
+  const missing = scribeMissingFields(entry, sheets, placement).length > 0;
+  const linked = isStubRelationships(entry.relationships ?? {});
+  const version = isPlaceholderEntryTitle(entry.name) ? 7 : missing ? (linked ? 6 : 5) : SCRIBE_RULES_VERSION;
   const text = `${version}\n${entry.name}\n${entry.content}`;
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index++) {
@@ -161,8 +157,8 @@ export function crawlHash(entry: CrawlEntry, sheets?: LmSheetOverrides, placemen
   return (hash >>> 0).toString(36);
 }
 
-interface CrawlerState {
-  crawled: Record<string, string>;
+interface ScribeState {
+  tidied: Record<string, string>;
   /**
    * Runs that looked at an entry without tidying it (no summary, or left out of the answer), with what they read: an
    * edit starts the count over.
@@ -172,37 +168,37 @@ interface CrawlerState {
 
 /** Tries for the entry as it is now. */
 function triesOf(
-  state: CrawlerState,
+  state: ScribeState,
   entry: LmEntryNode,
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
 ): number {
   const attempt = state.attempts[entry.id];
-  return attempt && attempt.hash === crawlHash(entry, sheets, placement) ? attempt.count : 0;
+  return attempt && attempt.hash === scribeHash(entry, sheets, placement) ? attempt.count : 0;
 }
 
 /** The state with these entries untidied and their tries cleared (Redo, before its run is recorded). */
-function withoutEntries(state: CrawlerState, ids: readonly string[]): CrawlerState {
-  const crawled = { ...state.crawled };
+function withoutEntries(state: ScribeState, ids: readonly string[]): ScribeState {
+  const tidied = { ...state.tidied };
   const attempts = { ...state.attempts };
   for (const id of ids) {
-    delete crawled[id];
+    delete tidied[id];
     delete attempts[id];
   }
-  return { crawled, attempts };
+  return { tidied, attempts };
 }
 
 async function readState(
   documents: LorebookManagerDocumentStore,
   compendiumId: string,
-): Promise<{ state: CrawlerState; revision: number | null }> {
+): Promise<{ state: ScribeState; revision: number | null }> {
   const doc = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, stateDocId(compendiumId));
-  const data = (doc?.data ?? {}) as { crawled?: unknown; attempts?: unknown };
-  const crawled: Record<string, string> = {};
-  const attempts: CrawlerState["attempts"] = {};
-  if (data.crawled && typeof data.crawled === "object" && !Array.isArray(data.crawled)) {
-    for (const [id, hash] of Object.entries(data.crawled as Record<string, unknown>)) {
-      if (typeof hash === "string") crawled[id] = hash;
+  const data = (doc?.data ?? {}) as { tidied?: unknown; attempts?: unknown };
+  const tidied: Record<string, string> = {};
+  const attempts: ScribeState["attempts"] = {};
+  if (data.tidied && typeof data.tidied === "object" && !Array.isArray(data.tidied)) {
+    for (const [id, hash] of Object.entries(data.tidied as Record<string, unknown>)) {
+      if (typeof hash === "string") tidied[id] = hash;
     }
   }
   if (data.attempts && typeof data.attempts === "object" && !Array.isArray(data.attempts)) {
@@ -213,14 +209,14 @@ async function readState(
       }
     }
   }
-  return { state: { crawled, attempts }, revision: doc ? doc.revision : null };
+  return { state: { tidied, attempts }, revision: doc ? doc.revision : null };
 }
 
 /**
  * Untidied entries start over; tidied ones are marked with what the model read; tried ones count a try. Applied to the
  * state as stored, again on a revision conflict, so a write never silently drops another one.
  */
-async function saveCrawlState(
+async function saveScribeState(
   documents: LorebookManagerDocumentStore,
   compendiumId: string,
   change: {
@@ -235,32 +231,32 @@ async function saveCrawlState(
 ): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { state: stored, revision } = await readState(documents, compendiumId);
-    const state: CrawlerState = change.reset
-      ? { crawled: {}, attempts: {} }
+    const state: ScribeState = change.reset
+      ? { tidied: {}, attempts: {} }
       : withoutEntries(stored, change.untidy ?? []);
     if (change.advance) {
       const { entryId, from, to } = change.advance;
-      if (state.crawled[entryId] !== from) return;
-      state.crawled[entryId] = to;
+      if (state.tidied[entryId] !== from) return;
+      state.tidied[entryId] = to;
     }
     for (const entry of change.tidied ?? []) {
-      state.crawled[entry.id] = crawlHash(entry, sheets, placement);
+      state.tidied[entry.id] = scribeHash(entry, sheets, placement);
       delete state.attempts[entry.id];
     }
     for (const entry of change.tried ?? []) {
       state.attempts[entry.id] = {
-        hash: crawlHash(entry, sheets, placement),
+        hash: scribeHash(entry, sheets, placement),
         count: triesOf(state, entry, sheets, placement) + 1,
       };
     }
     const now = new Date().toISOString();
-    const data = { compendiumId, crawled: state.crawled, attempts: state.attempts };
+    const data = { compendiumId, tidied: state.tidied, attempts: state.attempts };
     if (revision === null) {
       await documents.create({
         id: stateDocId(compendiumId),
         packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-        kind: CRAWLER_STATE_DOC_KIND,
-        name: `Crawler state for Compendium ${compendiumId}`,
+        kind: SCRIBE_STATE_DOC_KIND,
+        name: `Scribe state for Compendium ${compendiumId}`,
         description: "",
         data,
         createdAt: now,
@@ -272,29 +268,29 @@ async function saveCrawlState(
       id: stateDocId(compendiumId),
       packageId: LOREBOOK_MANAGER_PACKAGE_ID,
       expectedRevision: revision,
-      name: `Crawler state for Compendium ${compendiumId}`,
+      name: `Scribe state for Compendium ${compendiumId}`,
       description: "",
       data,
       updatedAt: now,
     });
     if (updated) return;
   }
-  if (change.reset) throw new CompendiumStoreError("Crawler state kept changing; try again", 409);
+  if (change.reset) throw new CompendiumStoreError("Scribe state kept changing; try again", 409);
   getLorebookManagerRuntime().logger.warn(
-    "[lorebook-manager] Crawler state for %s kept changing; not saved",
+    "[lorebook-manager] Scribe state for %s kept changing; not saved",
     compendiumId,
   );
 }
 
-export async function resetCrawlerState(compendiumId: string): Promise<{ cleared: number }> {
+export async function resetScribeState(compendiumId: string): Promise<{ cleared: number }> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const { state } = await readState(documents, compendiumId);
-  const cleared = new Set([...Object.keys(state.crawled), ...Object.keys(state.attempts)]).size;
-  if (cleared > 0) await saveCrawlState(documents, compendiumId, { reset: true });
+  const cleared = new Set([...Object.keys(state.tidied), ...Object.keys(state.attempts)]).size;
+  if (cleared > 0) await saveScribeState(documents, compendiumId, { reset: true });
   return { cleared };
 }
 
-async function recordRun(documents: LorebookManagerDocumentStore, record: LmCrawlerRunRecord): Promise<void> {
+async function recordRun(documents: LorebookManagerDocumentStore, record: LmScribeRunRecord): Promise<void> {
   // Best effort, like the retrieval runs: a failed Activity write never changes the run's outcome.
   try {
     await writeRun(documents, record);
@@ -303,11 +299,11 @@ async function recordRun(documents: LorebookManagerDocumentStore, record: LmCraw
   }
 }
 
-async function writeRun(documents: LorebookManagerDocumentStore, record: LmCrawlerRunRecord): Promise<void> {
+async function writeRun(documents: LorebookManagerDocumentStore, record: LmScribeRunRecord): Promise<void> {
   const id = runDocId(record.compendiumId);
   const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
   const previous = Array.isArray((existing?.data as { runs?: unknown } | undefined)?.runs)
-    ? ((existing!.data as { runs: LmCrawlerRunRecord[] }).runs ?? [])
+    ? ((existing!.data as { runs: LmScribeRunRecord[] }).runs ?? [])
     : [];
   const runs = [record, ...previous].slice(0, MAX_RECORDED_RUNS);
   const data = { compendiumId: record.compendiumId, runs };
@@ -315,8 +311,8 @@ async function writeRun(documents: LorebookManagerDocumentStore, record: LmCrawl
     await documents.create({
       id,
       packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-      kind: CRAWLER_RUN_DOC_KIND,
-      name: `Compendium ${record.compendiumId} Crawler runs`,
+      kind: SCRIBE_RUN_DOC_KIND,
+      name: `Compendium ${record.compendiumId} Scribe & Weaver runs`,
       description: "",
       data,
       createdAt: record.at,
@@ -335,13 +331,13 @@ async function writeRun(documents: LorebookManagerDocumentStore, record: LmCrawl
   });
 }
 
-export async function listCrawlerRuns(): Promise<LmCrawlerRunRecord[]> {
+export async function listScribeRuns(): Promise<LmScribeRunRecord[]> {
   const documents = getLorebookManagerRuntime().persistence.documents;
-  const docs = await documents.list(LOREBOOK_MANAGER_PACKAGE_ID, CRAWLER_RUN_DOC_KIND);
+  const docs = await documents.list(LOREBOOK_MANAGER_PACKAGE_ID, SCRIBE_RUN_DOC_KIND);
   return docs
     .flatMap((doc) => {
       const runs = (doc.data as { runs?: unknown } | undefined)?.runs;
-      return Array.isArray(runs) ? (runs as LmCrawlerRunRecord[]) : [];
+      return Array.isArray(runs) ? (runs as LmScribeRunRecord[]) : [];
     })
     .sort((a, b) => b.at.localeCompare(a.at));
 }
@@ -369,34 +365,34 @@ function gapScore(entry: LmEntryNode): number {
 }
 
 /**
- * Entries the Crawler may still tidy: unlocked, changed since it last looked, no Crawler suggestion waiting. Entries
- * already tried come last, so a model that keeps skipping one summary can't hold the rest back.
+ * Entries Scribe & Weaver may still tidy: unlocked, changed since it last looked, no Scribe & Weaver suggestion
+ * waiting. Entries already tried come last, so a model that keeps skipping one summary can't hold the rest back.
  */
 function untidied(
   payload: LmGraphPayload,
   compendium: LmCompendium,
-  state: CrawlerState,
+  state: ScribeState,
   pending: readonly LmProposal[],
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
 ): LmEntryNode[] {
   const books = new Set(compendium.lorebookIds);
   const waiting = new Set(
-    pending.filter((proposal) => proposal.source === "crawler").map((proposal) => proposal.targetEntryId),
+    pending.filter((proposal) => proposal.source === "scribe_weaver").map((proposal) => proposal.targetEntryId),
   );
   const tries = (entry: LmEntryNode) => triesOf(state, entry, sheets, placement);
   return payload.nodes
     .filter((node): node is LmEntryNode => node.nodeType === "lore" && books.has(node.lorebookId))
     .filter(
       (entry) =>
-        !entry.locked && !waiting.has(entry.id) && state.crawled[entry.id] !== crawlHash(entry, sheets, placement),
+        !entry.locked && !waiting.has(entry.id) && state.tidied[entry.id] !== scribeHash(entry, sheets, placement),
     )
     .map((entry, index) => ({ entry, index }))
     .sort((a, b) => tries(a.entry) - tries(b.entry) || gapScore(b.entry) - gapScore(a.entry) || a.index - b.index)
     .map((item) => item.entry);
 }
 
-/** How many entries Tidy entries would still look at in this Compendium. */
+/** How many entries Scribe & Weaver would still look at in this Compendium. */
 export async function countUntidied(compendiumId: string): Promise<number> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
@@ -411,26 +407,26 @@ export async function countUntidied(compendiumId: string): Promise<number> {
 }
 
 /**
- * The Graph's "Not tidied" marker: entries of these books that no Compendium's Crawler has seen as they are now.
- * Locked entries and entries with a Crawler suggestion waiting in Review aren't listed (nothing for Tidy to do).
+ * The Graph's "Not tidied" marker: entries of these books that Scribe & Weaver has not seen as they are now.
+ * Locked entries and entries with a Scribe & Weaver suggestion waiting in Review aren't listed.
  */
 export async function untidiedEntryIds(lorebookIds: readonly string[]): Promise<string[]> {
   if (lorebookIds.length === 0) return [];
   const documents = getLorebookManagerRuntime().persistence.documents;
   const [payload, stateDocs, pending, settings] = await Promise.all([
     buildLorebookManagerGraphPayload({ lorebookIds: new Set(lorebookIds), onlyRequested: true, skipMentions: true }),
-    documents.list(LOREBOOK_MANAGER_PACKAGE_ID, CRAWLER_STATE_DOC_KIND),
+    documents.list(LOREBOOK_MANAGER_PACKAGE_ID, SCRIBE_STATE_DOC_KIND),
     listProposals(documents, "pending"),
     getSettings(documents),
   ]);
   const waiting = new Set(
-    pending.filter((proposal) => proposal.source === "crawler").map((proposal) => proposal.targetEntryId),
+    pending.filter((proposal) => proposal.source === "scribe_weaver").map((proposal) => proposal.targetEntryId),
   );
   const tidiedAs = new Map<string, Set<string>>();
   for (const doc of stateDocs) {
-    const crawled = (doc.data as { crawled?: unknown } | undefined)?.crawled;
-    if (!crawled || typeof crawled !== "object" || Array.isArray(crawled)) continue;
-    for (const [id, hash] of Object.entries(crawled as Record<string, unknown>)) {
+    const rawMap = (doc.data as { tidied?: unknown } | undefined)?.tidied;
+    if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) continue;
+    for (const [id, hash] of Object.entries(rawMap as Record<string, unknown>)) {
       if (typeof hash !== "string") continue;
       let hashes = tidiedAs.get(id);
       if (!hashes) tidiedAs.set(id, (hashes = new Set()));
@@ -444,7 +440,7 @@ export async function untidiedEntryIds(lorebookIds: readonly string[]): Promise<
       (entry) =>
         !entry.locked &&
         !waiting.has(entry.id) &&
-        !tidiedAs.get(entry.id)?.has(crawlHash(entry, settings.sheets, settings.placement)),
+        !tidiedAs.get(entry.id)?.has(scribeHash(entry, settings.sheets, settings.placement)),
     )
     .map((entry) => entry.id);
 }
@@ -452,8 +448,8 @@ export async function untidiedEntryIds(lorebookIds: readonly string[]): Promise<
 // ── The prompts (their text is in shared prompts.ts; Settings → Prompts can edit the instructions) ──
 
 /** The built-in prompts as sent. */
-export const CRAWLER_SYSTEM = composePrompt("tidy");
-export const CRAWLER_LINKS_SYSTEM = composePrompt("links");
+export const SCRIBE_SYSTEM = composePrompt("scribe");
+export const WEAVER_SYSTEM = composePrompt("weaver");
 
 function displayName(node: LmEntryNode | LmEntityNode, renamedName?: string): string {
   if (node.nodeType === "lore") return renamedName ?? node.name;
@@ -468,7 +464,7 @@ function shownLinks(entry: LmEntryNode, nameOf: (ref: string) => string): string
     .join(", ");
 }
 
-export function crawlerUserPrompt(
+export function scribeUserPrompt(
   batch: readonly LmEntryNode[],
   nameOf: (ref: string) => string,
   /** How many entries in the Compendium have each key (compared loosely): a shared common word is a broad one. */
@@ -477,7 +473,7 @@ export function crawlerUserPrompt(
   placement?: LmPlacementSettings,
 ): string {
   const blocks = batch.map((entry, index) => {
-    const missing = crawlerMissingFields(entry, sheets, placement);
+    const missing = scribeMissingFields(entry, sheets, placement);
     const content = entry.content.length > CONTENT_CHARS ? `${entry.content.slice(0, CONTENT_CHARS)}…` : entry.content;
     const keys = entry.keys.map((key) => {
       const others = (keyUse.get(comparableFact(key)) ?? 1) - 1;
@@ -499,18 +495,19 @@ export function crawlerUserPrompt(
   return `<entries>\n${blocks.join("\n\n")}\n</entries>`;
 }
 
-export interface CrawlerLinkTarget {
+export interface WeaverLinkTarget {
   shortId: string;
   node: LmEntryNode | LmEntityNode;
 }
 
 /**
- * The links call: each entry with targets, its summary (the one just suggested where it had none) and a shorter text;
- * each target with its own summary (or a short content excerpt when unsummarized), so the model knows what it would link to.
+ * The Weaver links call: each entry with targets, its summary (the one Scribe just suggested where it had none) and a
+ * shorter text; each target with its own summary (or a short content excerpt when unsummarized), so the model knows
+ * what it would link to.
  */
-export function crawlerLinksPrompt(
+export function weaverLinksPrompt(
   batch: readonly LmEntryNode[],
-  linkTargets: ReadonlyMap<string, readonly CrawlerLinkTarget[]>,
+  linkTargets: ReadonlyMap<string, readonly WeaverLinkTarget[]>,
   nameOf: (ref: string) => string,
   summaryOf: (node: LmEntryNode | LmEntityNode) => string,
   freshNames?: ReadonlyMap<string, string>,
@@ -568,8 +565,8 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 const cleanText = (value: unknown, max: number): string =>
   typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
 
-/** A link the Crawler suggests; `key` is what `entry.relationships` stores, `name` is for Review. */
-export interface CrawlerLink {
+/** A link Weaver suggests; `key` is what `entry.relationships` stores, `name` is for Review. */
+export interface WeaverLink {
   key: string;
   relation: string;
   name: string;
@@ -577,18 +574,18 @@ export interface CrawlerLink {
 
 // ── The run ──
 
-export interface CrawlerOutcome {
-  status: LmCrawlerRunStatus;
-  run: LmCrawlerRunRecord | null;
+export interface ScribeWeaverOutcome {
+  status: LmScribeRunStatus;
+  run: LmScribeRunRecord | null;
   /** Why nothing ran, when no run was recorded. */
   detail?: string;
 }
 
-export interface CrawlerRunOptions {
-  /** Only these entries (an applied Archivist change); otherwise the next batch of untidied ones. */
+export interface ScribeWeaverRunOptions {
+  /** Only these entries (an applied Loresmith change); otherwise the next batch of untidied ones. */
   entryIds?: readonly string[];
-  trigger?: LmCrawlerRunRecord["trigger"];
-  /** The chat whose connection backs up the Crawler's own (after an Archivist change). */
+  trigger?: LmScribeRunRecord["trigger"];
+  /** The chat whose connection backs up Scribe & Weaver's own (after a Loresmith change). */
   chatId?: string | null;
   signal?: AbortSignal;
   /**
@@ -596,7 +593,7 @@ export interface CrawlerRunOptions {
    * dismissed only once the run is done, so a failed model call loses nothing.
    */
   replacing?: readonly string[];
-  /** Force re-tidy: allow entries with pending Crawler suggestions to join this batch and replace their old card on finish. */
+  /** Recheck batch: allow entries with pending Scribe & Weaver suggestions to join this batch and replace their old card on finish. */
   force?: boolean;
 }
 
@@ -645,13 +642,16 @@ export function neighbourhoodBatch(
 
 type ModelAnswer = { ok: true; parsed: Record<string, unknown> } | { ok: false; detail: string; aborted?: boolean };
 
-export async function runCrawler(compendiumId: string, options: CrawlerRunOptions = {}): Promise<CrawlerOutcome> {
+export async function runScribeWeaver(
+  compendiumId: string,
+  options: ScribeWeaverRunOptions = {},
+): Promise<ScribeWeaverOutcome> {
   const startedAt = Date.now();
   const runtime = getLorebookManagerRuntime();
   const documents = runtime.persistence.documents;
   const trigger = options.trigger ?? "manual";
   const compendium = await getCompendium(documents, compendiumId);
-  const base = (status: LmCrawlerRunStatus, detail?: string): LmCrawlerRunRecord => ({
+  const base = (status: LmScribeRunStatus, detail?: string): LmScribeRunRecord => ({
     at: new Date().toISOString(),
     compendiumId,
     compendiumName: compendium?.name ?? null,
@@ -667,14 +667,14 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     ...(detail ? { detail } : {}),
   });
   if (!compendium) return { status: "not_found", run: null };
-  const finish = async (run: LmCrawlerRunRecord): Promise<CrawlerOutcome> => {
+  const finish = async (run: LmScribeRunRecord): Promise<ScribeWeaverOutcome> => {
     await recordRun(documents, run);
     return { status: run.status, run };
   };
   if (compendium.lorebookIds.length === 0) return finish(base("nothing_to_do", "This Compendium has no lorebooks"));
 
   const settings = await getSettings(documents);
-  const crawler = settings.crawler;
+  const scribe = settings.scribe;
   const vectorSources: EntryVectorSource[] = [];
   const [payload, { state: stored }, everyPending] = await Promise.all([
     compendiumGraph(compendium, true, vectorSources),
@@ -685,7 +685,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   const forceReplaced = options.force
     ? everyPending.filter(
         (proposal) =>
-          proposal.source === "crawler" &&
+          proposal.source === "scribe_weaver" &&
           proposal.kind === "update_entry" &&
           proposal.targetEntryId &&
           compendiumBooks.has(proposal.lorebookId),
@@ -703,20 +703,22 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     candidates = candidates.filter((entry) => wanted.has(entry.id));
   }
   const batch = options.entryIds
-    ? candidates.slice(0, crawler.batchSize)
-    : neighbourhoodBatch(candidates, payload, crawler.batchSize, (entry) =>
+    ? candidates.slice(0, scribe.batchSize)
+    : neighbourhoodBatch(candidates, payload, scribe.batchSize, (entry) =>
         triesOf(state, entry, settings.sheets, settings.placement),
       );
-  let remainingAfter = trigger === "after_archivist" ? 0 : Math.max(0, everyUntidied.length - batch.length);
+  let remainingAfter = trigger === "after_loresmith" ? 0 : Math.max(0, everyUntidied.length - batch.length);
   if (batch.length === 0) {
-    // After an Archivist change there's nothing to say when the entry is already tidy: record only Tidy entries.
-    if (trigger === "after_archivist") return { status: "nothing_to_do", run: null };
+    // After a Loresmith change there's nothing to say when the entry is already tidy: record only Scribe & Weaver runs with work.
+    if (trigger === "after_loresmith") return { status: "nothing_to_do", run: null };
     const books = new Set(compendium.lorebookIds);
     const waiting = pending.filter(
-      (proposal) => proposal.source === "crawler" && books.has(proposal.lorebookId),
+      (proposal) => proposal.source === "scribe_weaver" && books.has(proposal.lorebookId),
     ).length;
     const nothing =
-      waiting > 0 ? `Nothing left to tidy; ${waiting} Crawler suggestions wait in Review` : "Every entry is tidied";
+      waiting > 0
+        ? `Nothing left to tidy; ${waiting} Scribe & Weaver suggestions wait in Review`
+        : "Every entry is tidied";
     return finish(base("nothing_to_do", nothing));
   }
   const languageModels = runtime.languageModels;
@@ -745,7 +747,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
           chatConnectionId = (await runtime.persistence.getChat(options.chatId))?.connectionId ?? null;
         }
         model = await languageModels.resolveForRequest({
-          connectionId: crawler.connectionId ?? settings.archivist.connectionId,
+          connectionId: scribe.connectionId ?? settings.loresmith.connectionId,
           chatConnectionId,
         });
         modelName = model.model;
@@ -756,8 +758,8 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
           { role: "user", content: user },
         ],
         {
-          ...(crawler.temperature === null ? {} : { temperature: crawler.temperature }),
-          maxTokens: crawler.maxTokens,
+          ...(scribe.temperature === null ? {} : { temperature: scribe.temperature }),
+          maxTokens: scribe.maxTokens,
           signal: backgroundModelSignal(options.signal),
         },
       );
@@ -765,7 +767,8 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       if (completion.finishReason === "length") {
         return {
           ok: false,
-          detail: "The model's answer was cut off: raise Max tokens or lower Entries per run in Settings → Crawler",
+          detail:
+            "The model's answer was cut off: raise Max tokens or lower Entries per run in Settings → Scribe & Weaver",
         };
       }
       const parsed = asRecord(completion.content ? safeParse(completion.content) : null);
@@ -779,10 +782,10 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   const failed = (detail: string) =>
     finish({ ...base("failed", detail), entryCount: batch.length, model: modelName, remaining: candidates.length });
 
-  // ── Call 1: summary, tag, keys, always on, placeholder renames. ──
+  // ── Call 1 (Scribe): summary, tag, keys, always on, placeholder renames. ──
   const tidyAnswer = await ask(
-    composePrompt("tidy", settings.prompts),
-    crawlerUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement),
+    composePrompt("scribe", settings.prompts),
+    scribeUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement),
   );
   if (!tidyAnswer.ok) return tidyAnswer.aborted ? { status: "failed", run: null } : failed(tidyAnswer.detail);
 
@@ -795,7 +798,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     if (!names) usedNamesByBook.set(node.lorebookId, (names = new Set()));
     names.add(fact);
   }
-  const skipped: LmCrawlerRunRecord["skipped"] = [];
+  const skipped: LmScribeRunRecord["skipped"] = [];
   const byEntryId = new Map<string, LmEntryNode>(batch.map((entry, index) => [`e${index + 1}`, entry]));
   const answered = new Set<string>();
   const tidied: LmEntryNode[] = [];
@@ -830,10 +833,10 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     if (description && !entry.description.trim()) patch.description = description;
     const tag = cleanText(item.tag, TAG_CHARS).toLowerCase();
     if (tag && !entry.tag.trim()) patch.tag = tag;
-    if (crawlerMissingFields(entry, settings.sheets, settings.placement).length > 0) {
+    if (scribeMissingFields(entry, settings.sheets, settings.placement).length > 0) {
       const fieldEdits = sheetFieldEdits(
         entry.content,
-        crawlerSheetFields(entry, settings.sheets, settings.placement),
+        scribeSheetFields(entry, settings.sheets, settings.placement),
         item.fields,
       )
         .filter((edit) => edit.from === null)
@@ -914,17 +917,17 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     // More than offered: the ones already linked or mentioned drop out below, and the cap there decides.
     { limit: MAX_SIMILAR_TARGETS + MAX_LINK_TARGETS, minSimilarity: SIMILAR_MIN },
   );
-  const stubRefByEntityRef = new Map<string, string>();
+  const linkedRefByEntityRef = new Map<string, string>();
   for (const node of payload.nodes) {
     if (node.nodeType !== "lore" || !ownBooks.has(node.lorebookId)) continue;
     for (const entityRef of representedEntityRefs(node.relationships)) {
-      if (!stubRefByEntityRef.has(entityRef.ref)) stubRefByEntityRef.set(entityRef.ref, node.ref);
+      if (!linkedRefByEntityRef.has(entityRef.ref)) linkedRefByEntityRef.set(entityRef.ref, node.ref);
     }
   }
   for (const node of payload.nodes) {
     if (node.nodeType !== "lore") continue;
     for (const entityRef of representedEntityRefs(node.relationships)) {
-      if (!stubRefByEntityRef.has(entityRef.ref)) stubRefByEntityRef.set(entityRef.ref, node.ref);
+      if (!linkedRefByEntityRef.has(entityRef.ref)) linkedRefByEntityRef.set(entityRef.ref, node.ref);
     }
   }
   const loreByName = new Map<string, LmEntryNode[]>();
@@ -938,9 +941,9 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   }
   const shortIds = new Map<string, string>();
   const byShortId = new Map<string, LmEntryNode | LmEntityNode>();
-  const linkTargets = new Map<string, CrawlerLinkTarget[]>();
+  const linkTargets = new Map<string, WeaverLinkTarget[]>();
   const linksAnswered = new Set<string>();
-  const targetFor = (node: LmEntryNode | LmEntityNode): CrawlerLinkTarget | null => {
+  const targetFor = (node: LmEntryNode | LmEntityNode): WeaverLinkTarget | null => {
     let shortId = shortIds.get(node.ref);
     if (!shortId) {
       if (shortIds.size >= MAX_TARGETS) return null;
@@ -953,12 +956,12 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   for (const entry of linkBatch) {
     const linked = new Set(Object.keys(entry.relationships).map((key) => parseEntityRef(key)?.ref ?? key));
     const seen = new Set<string>();
-    const targets: CrawlerLinkTarget[] = [];
+    const targets: WeaverLinkTarget[] = [];
     const offer = (rawRef: string) => {
       const rawNode = nodesByRef.get(rawRef);
       if (!rawNode || rawNode.nodeType === "lorebook") return;
-      // Route card/persona mentions to their representing stub entry; skip unstubbed raw cards/personas.
-      const ref = rawNode.nodeType === "lore" ? rawRef : stubRefByEntityRef.get(rawRef);
+      // Route card/persona mentions to their representing linked lore entry; skip unlinked raw cards/personas.
+      const ref = rawNode.nodeType === "lore" ? rawRef : linkedRefByEntityRef.get(rawRef);
       if (!ref || ref === entry.ref || linked.has(ref) || seen.has(ref)) return;
       const node = nodesByRef.get(ref);
       if (!node || node.nodeType !== "lore") return;
@@ -998,8 +1001,8 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
 
   if ([...linkTargets.values()].some((targets) => targets.length > 0)) {
     const linksAnswer = await ask(
-      composePrompt("links", settings.prompts),
-      crawlerLinksPrompt(batch, linkTargets, nameOf, summaryOf, freshName, draftSummaryIds),
+      composePrompt("weaver", settings.prompts),
+      weaverLinksPrompt(batch, linkTargets, nameOf, summaryOf, freshName, draftSummaryIds),
     );
     if (linksAnswer.ok) {
       collectLinks(linksAnswer.parsed.entries as unknown[]);
@@ -1009,7 +1012,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       // Redo replaces suggestions that may carry links: without new ones it keeps the old (nothing saved or dismissed).
       return failed(`Links: ${linksAnswer.detail}`);
     } else {
-      // The summaries and keys stand on their own; Redo last batch asks for the links again.
+      // Scribe's summaries and keys stand on their own; Redo last batch asks Weaver for links again.
       skipped.push({ name: "Links", why: `not checked: ${linksAnswer.detail}` });
     }
   }
@@ -1052,7 +1055,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       if (item.links !== undefined && !Array.isArray(item.links)) continue;
       linksAnswered.add(entry.id);
       const allowed = new Map((linkTargets.get(entry.ref) ?? []).map((target) => [target.shortId, target.node]));
-      const addLinks: Array<CrawlerLink & { ref: string }> = [];
+      const addLinks: Array<WeaverLink & { ref: string }> = [];
       for (const rawLink of Array.isArray(item.links) ? item.links : []) {
         const link = asRecord(rawLink);
         const to = cleanText(link.to, 12);
@@ -1062,7 +1065,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
           if (to) skipped.push({ name: `${entry.name} → ${to}`, why: "not a listed target" });
           continue;
         }
-        if (!CRAWLER_RELATIONS.includes(relation)) {
+        if (!WEAVER_RELATIONS.includes(relation)) {
           skipped.push({ name: `${entry.name} → ${node.name}`, why: `unknown relation "${relation}"` });
           continue;
         }
@@ -1098,8 +1101,8 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
       targetEntryId: entry.id,
       entryName: entry.name,
       patch,
-      reason: "Tidy entries: what the entry was missing",
-      source: "crawler",
+      reason: "Scribe & Weaver: what the entry was missing",
+      source: "scribe_weaver",
       chatId: options.chatId ?? null,
     });
     proposalIds.push(proposal.id);
@@ -1109,7 +1112,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
   // it left out stays untidied and counts a try, so it moves behind the entries not tried yet.
   const leftOut = batch.filter((entry) => !answered.has(entry.id));
   tried.push(...leftOut);
-  await saveCrawlState(
+  await saveScribeState(
     documents,
     compendiumId,
     { untidy: redoIds, tidied, tried },
@@ -1133,7 +1136,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     skipped.push({ name: `${leftOut.length} entries`, why: "not answered, left for the next run" });
   }
   remainingAfter += batch.length - tidied.length;
-  const run: LmCrawlerRunRecord = {
+  const run: LmScribeRunRecord = {
     ...base("done"),
     entryCount: batch.length,
     entryIds: batch.map((entry) => entry.id),
@@ -1145,7 +1148,7 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
     ms: Date.now() - startedAt,
   };
   runtime.logger.debug(
-    "[lorebook-manager] Crawler %s: %d entries, %d suggestions, %d skipped, %d left, %d ms",
+    "[lorebook-manager] Scribe & Weaver %s: %d entries, %d suggestions, %d skipped, %d left, %d ms",
     compendium.name,
     batch.length,
     proposalIds.length,
@@ -1161,13 +1164,13 @@ export async function runCrawler(compendiumId: string, options: CrawlerRunOption
  * suggestions are dismissed once the new run is done. An entry whose suggestion from that batch was applied stays as
  * it is.
  */
-export async function redoLastCrawl(
+export async function redoLastScribe(
   compendiumId: string,
   options: { signal?: AbortSignal } = {},
-): Promise<CrawlerOutcome> {
+): Promise<ScribeWeaverOutcome> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   if (!(await getCompendium(documents, compendiumId))) return { status: "not_found", run: null };
-  const last = (await listCrawlerRuns()).find(
+  const last = (await listScribeRuns()).find(
     (run) => run.compendiumId === compendiumId && run.status === "done" && (run.entryIds?.length ?? 0) > 0,
   );
   if (!last) return { status: "nothing_to_do", run: null, detail: "No batch to redo yet" };
@@ -1183,10 +1186,10 @@ export async function redoLastCrawl(
   if (again.length === 0) {
     return { status: "nothing_to_do", run: null, detail: "Every suggestion from the last batch was applied" };
   }
-  return runCrawler(compendiumId, { entryIds: again, trigger: "redo", replacing, signal: options.signal });
+  return runScribeWeaver(compendiumId, { entryIds: again, trigger: "redo", replacing, signal: options.signal });
 }
 
-/** The Compendium an applied Archivist change belongs to: its chat's, else the first one holding its lorebook. */
+/** The Compendium an applied Loresmith change belongs to: its chat's, else the first one holding its lorebook. */
 async function compendiumOf(proposal: LmProposal): Promise<LmCompendium | null> {
   const fromChat = proposal.chatId ? compendiumForChat(proposal.chatId) : null;
   if (fromChat && fromChat.lorebookIds.includes(proposal.lorebookId)) return fromChat;
@@ -1194,14 +1197,14 @@ async function compendiumOf(proposal: LmProposal): Promise<LmCompendium | null> 
   return all.find((compendium) => compendium.lorebookIds.includes(proposal.lorebookId)) ?? null;
 }
 
-/** Keep the Crawler's own fills tidied, unless a separate edit already changed what it read. */
-export async function advanceCrawlerFill(proposal: LmProposal, from: string, to: string): Promise<void> {
+/** Keep Scribe & Weaver's own fills tidied, unless a separate edit already changed what it read. */
+export async function advanceScribeFill(proposal: LmProposal, from: string, to: string): Promise<void> {
   const documents = getLorebookManagerRuntime().persistence.documents;
-  const run = (await listCrawlerRuns()).find((run) => run.proposalIds.includes(proposal.id));
+  const run = (await listScribeRuns()).find((run) => run.proposalIds.includes(proposal.id));
   const compendium = run ? await getCompendium(documents, run.compendiumId) : await compendiumOf(proposal);
   if (!compendium || !proposal.targetEntryId) return;
   const settings = await getSettings(documents);
-  await saveCrawlState(
+  await saveScribeState(
     documents,
     compendium.id,
     {
@@ -1212,56 +1215,56 @@ export async function advanceCrawlerFill(proposal: LmProposal, from: string, to:
   );
 }
 
-/** Applied Archivist changes waiting to be tidied together, per Compendium. */
-interface WaitingCrawl {
+/** Applied Loresmith changes waiting to be tidied together, per Compendium. */
+interface WaitingScribe {
   entryIds: Set<string>;
   /** null once the gathered entries come from more than one chat. */
   chatId: string | null;
   firstAt: number;
   timer: ReturnType<typeof setTimeout> | null;
-  done: Promise<CrawlerOutcome | null>;
-  resolve: (outcome: CrawlerOutcome | null) => void;
+  done: Promise<ScribeWeaverOutcome | null>;
+  resolve: (outcome: ScribeWeaverOutcome | null) => void;
 }
-const waitingCrawls = new Map<string, WaitingCrawl>();
+const waitingScribes = new Map<string, WaitingScribe>();
 
-/** Package deactivation: cancel pending crawls and release their callers. */
-export function stopCrawler(): void {
-  for (const waiting of waitingCrawls.values()) {
+/** Package deactivation: cancel pending runs and release their callers. */
+export function stopScribeWeaver(): void {
+  for (const waiting of waitingScribes.values()) {
     if (waiting.timer) clearTimeout(waiting.timer);
     waiting.resolve(null);
   }
-  waitingCrawls.clear();
+  waitingScribes.clear();
 }
 
-/** Add an entry to the Compendium's waiting crawl and start the wait again; all of them share one run. */
-function scheduleCrawl(compendiumId: string, entryId: string, chatId: string | null, waitMs: number) {
-  let waiting = waitingCrawls.get(compendiumId);
+/** Add an entry to the Compendium's waiting run and start the wait again; all of them share one run. */
+function scheduleScribe(compendiumId: string, entryId: string, chatId: string | null, waitMs: number) {
+  let waiting = waitingScribes.get(compendiumId);
   if (!waiting) {
-    let resolve: (outcome: CrawlerOutcome | null) => void = () => undefined;
-    const done = new Promise<CrawlerOutcome | null>((settle) => (resolve = settle));
+    let resolve: (outcome: ScribeWeaverOutcome | null) => void = () => undefined;
+    const done = new Promise<ScribeWeaverOutcome | null>((settle) => (resolve = settle));
     waiting = { entryIds: new Set(), chatId, firstAt: Date.now(), timer: null, done, resolve };
-    waitingCrawls.set(compendiumId, waiting);
+    waitingScribes.set(compendiumId, waiting);
   } else if (waiting.chatId !== chatId) {
-    // Suggestions from several chats: none of them owns the run (its connection falls back to the Crawler's own).
+    // Suggestions from several chats: none of them owns the run (its connection falls back to Scribe & Weaver's own).
     waiting.chatId = null;
   }
   const current = waiting;
   current.entryIds.add(entryId);
   if (current.timer) clearTimeout(current.timer);
-  const deadline = current.firstAt + waitMs * AFTER_ARCHIVIST_MAX_WAITS;
+  const deadline = current.firstAt + waitMs * AFTER_LORESMITH_MAX_WAITS;
   current.timer = setTimeout(
     () => {
-      waitingCrawls.delete(compendiumId);
+      waitingScribes.delete(compendiumId);
       const entryIds = [...current.entryIds];
       runInBackgroundQueue(async () => {
         // More applied entries than one run takes: one run per batch, so each gets its tidy pass.
-        const { batchSize } = (await getSettings(getLorebookManagerRuntime().persistence.documents)).crawler;
-        let outcome: CrawlerOutcome | null = null;
+        const { batchSize } = (await getSettings(getLorebookManagerRuntime().persistence.documents)).scribe;
+        let outcome: ScribeWeaverOutcome | null = null;
         for (let start = 0; start < entryIds.length; start += batchSize) {
           const chunk = entryIds.slice(start, start + batchSize);
-          outcome = await runCrawler(compendiumId, {
+          outcome = await runScribeWeaver(compendiumId, {
             entryIds: chunk,
-            trigger: "after_archivist",
+            trigger: "after_loresmith",
             chatId: current.chatId,
           });
           if (outcome.status === "failed" || outcome.status === "unavailable") break;
@@ -1270,7 +1273,7 @@ function scheduleCrawl(compendiumId: string, entryId: string, chatId: string | n
       }).then(current.resolve, (error: unknown) => {
         try {
           getLorebookManagerRuntime().logger.warn(
-            "[lorebook-manager] Crawler after Archivist changes failed: %s",
+            "[lorebook-manager] Scribe & Weaver after Loresmith changes failed: %s",
             error,
           );
         } catch {
@@ -1285,25 +1288,28 @@ function scheduleCrawl(compendiumId: string, entryId: string, chatId: string | n
 }
 
 /**
- * After an Archivist change is applied: tidy that entry in the background, when the Crawler runs after the
- * Archivist. Applies within `waitMs` of each other share one run (clicking through Review's stack is one call, not
- * one per Apply; Ylli's round 5). Never throws; the apply request doesn't wait for it.
+ * After a Loresmith change is applied: tidy that entry in the background, when Scribe & Weaver runs after Loresmith.
+ * Applies within `waitMs` of each other share one run (clicking through Review's stack is one call, not one per Apply).
+ * Never throws; the apply request doesn't wait for it.
  */
-export async function crawlAfterArchivist(
+export async function scribeAfterLoresmith(
   proposal: LmProposal,
-  { waitMs = AFTER_ARCHIVIST_WAIT_MS }: { waitMs?: number } = {},
-): Promise<CrawlerOutcome | null> {
+  { waitMs = AFTER_LORESMITH_WAIT_MS }: { waitMs?: number } = {},
+): Promise<ScribeWeaverOutcome | null> {
   try {
-    if (proposal.source !== "archivist" || proposal.status !== "applied" || !proposal.appliedEntryId) return null;
+    if (proposal.source !== "loresmith" || proposal.status !== "applied" || !proposal.appliedEntryId) return null;
     const runtime = getLorebookManagerRuntime();
     const settings = await getSettings(runtime.persistence.documents);
-    if (settings.crawler.trigger !== "after_archivist") return null;
+    if (settings.scribe.trigger !== "after_loresmith") return null;
     const compendium = await compendiumOf(proposal);
     if (!compendium) return null;
-    return await scheduleCrawl(compendium.id, proposal.appliedEntryId, proposal.chatId, waitMs);
+    return await scheduleScribe(compendium.id, proposal.appliedEntryId, proposal.chatId, waitMs);
   } catch (error) {
     try {
-      getLorebookManagerRuntime().logger.warn("[lorebook-manager] Crawler after an Archivist change failed: %s", error);
+      getLorebookManagerRuntime().logger.warn(
+        "[lorebook-manager] Scribe & Weaver after a Loresmith change failed: %s",
+        error,
+      );
     } catch {
       // Deactivation may already have unbound the runtime.
     }

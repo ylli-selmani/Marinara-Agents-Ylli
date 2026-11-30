@@ -466,7 +466,7 @@ export async function semanticScoresFor(
 }
 
 /**
- * The Crawler's meaning targets: for each asked entry, the other entries closest to it by their stored vectors (entry
+ * Weaver's meaning targets: for each asked entry, the other entries closest to it by their stored vectors (entry
  * against entry; only the calibration texts are ever embedded, once per model). Uses what is indexed already and never
  * starts indexing. Never throws: empty when nothing is indexed or the host is gone.
  */

@@ -2,25 +2,25 @@ import { LmSelect } from "./LmSelect";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type {
-  LmArchivistMode,
-  LmArchivistOverride,
-  LmArchivistSettings,
-  LmCrawlerSettings,
-  LmCrawlerTrigger,
+  LmLoresmithMode,
+  LmLoresmithOverride,
+  LmLoresmithSettings,
+  LmScribeSettings,
+  LmScribeTrigger,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { fetchTextConnections, lmQueryKeys } from "./api";
 
-// The Archivist's and the Crawler's settings. Precedent: RecallFields in this package (labels, field sizes, the
-// Librarian's connection select), so the three Settings tabs read alike.
+// Loresmith's and Scribe & Weaver's settings. Precedent: RecallFields in this package (labels, field sizes, the
+// Librarian's connection select), so the Settings tabs read alike.
 
-export const ARCHIVIST_MODE_LABELS: Record<LmArchivistMode, string> = {
+export const LORESMITH_MODE_LABELS: Record<LmLoresmithMode, string> = {
   off: "Off",
   suggest: "Suggest (to Review)",
   automatic: "Automatic",
 };
 
-const CRAWLER_TRIGGER_LABELS: Record<LmCrawlerTrigger, string> = {
-  after_archivist: "After an Archivist change is applied",
+const SCRIBE_TRIGGER_LABELS: Record<LmScribeTrigger, string> = {
+  after_loresmith: "After a Loresmith change is applied",
   on_demand: "Only when I run it",
 };
 
@@ -147,36 +147,36 @@ function ModeSelect({
   onChange,
   disabled,
 }: {
-  value: LmArchivistMode;
-  onChange: (value: LmArchivistMode) => void;
+  value: LmLoresmithMode;
+  onChange: (value: LmLoresmithMode) => void;
   disabled?: boolean;
 }) {
   return (
     <label className="flex items-center gap-1.5">
-      <span className="text-[var(--muted-foreground)]">Archivist</span>
+      <span className="text-[var(--muted-foreground)]">Loresmith</span>
       <LmSelect
-        label="Archivist"
+        label="Loresmith"
         disabled={disabled}
         value={value}
-        onChange={(nextValue) => onChange(nextValue as LmArchivistMode)}
+        onChange={(nextValue) => onChange(nextValue as LmLoresmithMode)}
         className="mari-chrome-field h-8 rounded px-2 text-xs"
-        options={(Object.keys(ARCHIVIST_MODE_LABELS) as LmArchivistMode[]).map((mode) => ({
+        options={(Object.keys(LORESMITH_MODE_LABELS) as LmLoresmithMode[]).map((mode) => ({
           value: mode,
-          label: ARCHIVIST_MODE_LABELS[mode],
+          label: LORESMITH_MODE_LABELS[mode],
         }))}
       />
     </label>
   );
 }
 
-/** The Settings tab's Archivist defaults. */
-export function ArchivistFields({
+/** The Settings tab's Loresmith defaults. */
+export function LoresmithFields({
   value,
   onChange,
   disabled,
 }: {
-  value: LmArchivistSettings;
-  onChange: <K extends keyof LmArchivistSettings>(key: K, value: LmArchivistSettings[K]) => void;
+  value: LmLoresmithSettings;
+  onChange: <K extends keyof LmLoresmithSettings>(key: K, value: LmLoresmithSettings[K]) => void;
   disabled?: boolean;
 }) {
   return (
@@ -226,10 +226,10 @@ export function ArchivistFields({
         />
       </div>
       <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-        After every few replies, the Archivist reads what happened and suggests new facts for existing entries and new
+        After every few replies, Loresmith reads what happened and suggests new facts for existing entries and new
         entries for people, places and things that matter. Read behind keeps the newest replies unread until they
-        settle. Backfill (in Activity) reads older messages the Archivist hasn&apos;t read yet. One model call per run,
-        in the background; your replies never wait for it. Locked entries are never touched. Suggestions wait in Review.
+        settle. Backfill (in Activity) reads older messages Loresmith hasn&apos;t read yet. One model call per run, in
+        the background; your replies never wait for it. Locked entries are never touched. Suggestions wait in Review.
         Automatic applies changes without Review when the chat&apos;s Review Agent Outputs is off; you can undo them in
         Activity.
       </p>
@@ -237,14 +237,14 @@ export function ArchivistFields({
   );
 }
 
-/** The Settings tab's Crawler defaults (global only). */
-export function CrawlerFields({
+/** The Settings tab's Scribe & Weaver defaults (global only). */
+export function ScribeWeaverFields({
   value,
   onChange,
   disabled,
 }: {
-  value: LmCrawlerSettings;
-  onChange: <K extends keyof LmCrawlerSettings>(key: K, value: LmCrawlerSettings[K]) => void;
+  value: LmScribeSettings;
+  onChange: <K extends keyof LmScribeSettings>(key: K, value: LmScribeSettings[K]) => void;
   disabled?: boolean;
 }) {
   return (
@@ -256,11 +256,11 @@ export function CrawlerFields({
             label="Runs"
             disabled={disabled}
             value={value.trigger}
-            onChange={(nextValue) => onChange("trigger", nextValue as LmCrawlerTrigger)}
+            onChange={(nextValue) => onChange("trigger", nextValue as LmScribeTrigger)}
             className="mari-chrome-field h-8 rounded px-2 text-xs"
-            options={(Object.keys(CRAWLER_TRIGGER_LABELS) as LmCrawlerTrigger[]).map((trigger) => ({
+            options={(Object.keys(SCRIBE_TRIGGER_LABELS) as LmScribeTrigger[]).map((trigger) => ({
               value: trigger,
-              label: CRAWLER_TRIGGER_LABELS[trigger],
+              label: SCRIBE_TRIGGER_LABELS[trigger],
             }))}
           />
         </label>
@@ -277,7 +277,7 @@ export function CrawlerFields({
           value={value.connectionId}
           onChange={(next) => onChange("connectionId", next)}
           disabled={disabled}
-          emptyLabel="Same as the Archivist"
+          emptyLabel="Same as Loresmith"
         />
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -297,30 +297,30 @@ export function CrawlerFields({
         />
       </div>
       <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-        The Crawler tidies entries: a short summary and a tag where they're missing, keyword fixes (a needed alias in, a
-        too-broad key like "Ten" out), and specific links to the entries and cards they mention. It runs on the entries
-        applied Archivist changes touched (gathered for 20 seconds, then one run), or on a whole Compendium from Review
-        (Tidy entries). Its suggestions wait in Review, where you can trim them before applying.
+        Scribe &amp; Weaver tidies entries: Scribe adds a short summary and a tag where missing and fixes keywords (a
+        needed alias in, a broad word like &ldquo;harbor&rdquo; out), and Weaver suggests links between related entries.
+        Runs after applied Loresmith edits (gathered for 20 seconds, then one run), or on a whole Compendium from Review
+        (Tidy entries). Suggestions wait in Review, where you can trim them before applying.
       </p>
     </div>
   );
 }
 
-/** In a Compendium: the Archivist's mode and interval, each following the default until set here. */
-export function ArchivistOverrideFields({
+/** In a Compendium: Loresmith's mode and interval, each following the default until set here. */
+export function LoresmithOverrideFields({
   defaults,
   overrides,
   onChange,
   disabled,
 }: {
-  defaults: LmArchivistSettings;
-  overrides: LmArchivistOverride;
-  onChange: (next: LmArchivistOverride) => void;
+  defaults: LmLoresmithSettings;
+  overrides: LmLoresmithOverride;
+  onChange: (next: LmLoresmithOverride) => void;
   disabled?: boolean;
 }) {
   const mode = overrides.mode ?? defaults.mode;
   const every = overrides.everyNTurns ?? defaults.everyNTurns;
-  const mark = (field: keyof LmArchivistOverride, defaultText: string) =>
+  const mark = (field: keyof LmLoresmithOverride, defaultText: string) =>
     overrides[field] === undefined ? (
       <span
         data-lm-inherit="default"
@@ -348,7 +348,7 @@ export function ArchivistOverrideFields({
     <div className="flex flex-wrap items-center gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <ModeSelect value={mode} onChange={(next) => onChange({ ...overrides, mode: next })} disabled={disabled} />
-        {mark("mode", ARCHIVIST_MODE_LABELS[defaults.mode])}
+        {mark("mode", LORESMITH_MODE_LABELS[defaults.mode])}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <NumberInput

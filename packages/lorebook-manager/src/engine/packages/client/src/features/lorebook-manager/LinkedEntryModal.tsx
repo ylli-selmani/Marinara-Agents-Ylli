@@ -7,32 +7,32 @@ import type {
   LmEntityNode,
   LmGraphPayload,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { createStubApi, lmQueryKeys } from "./api";
+import { createLinkedEntryApi, lmQueryKeys } from "./api";
 import { getHostComponents } from "./host-components";
 import { LmSelect } from "./LmSelect";
 
-const STUB_BOOK_KEY_PREFIX = "lm-last-stub-book:";
+const LINKED_BOOK_KEY_PREFIX = "lm-last-linked-entry-book:";
 
-function readRememberedStubBook(compendiumId: string, books: readonly { id: string }[]): string | null {
+function readRememberedLinkedBook(compendiumId: string, books: readonly { id: string }[]): string | null {
   if (typeof window === "undefined") return null;
   try {
-    const saved = window.localStorage.getItem(`${STUB_BOOK_KEY_PREFIX}${compendiumId}`);
+    const saved = window.localStorage.getItem(`${LINKED_BOOK_KEY_PREFIX}${compendiumId}`);
     return saved && books.some((book) => book.id === saved) ? saved : null;
   } catch {
     return null;
   }
 }
 
-function writeRememberedStubBook(compendiumId: string, lorebookId: string): void {
+function writeRememberedLinkedBook(compendiumId: string, lorebookId: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(`${STUB_BOOK_KEY_PREFIX}${compendiumId}`, lorebookId);
+    window.localStorage.setItem(`${LINKED_BOOK_KEY_PREFIX}${compendiumId}`, lorebookId);
   } catch {
     // Ignore storage quota / private-browsing errors.
   }
 }
 
-export function StubEntryModal({
+export function LinkedEntryModal({
   compendium,
   card,
   payload,
@@ -49,7 +49,7 @@ export function StubEntryModal({
 }) {
   const books = compendium.lorebookIds.flatMap((id) => payload.lorebooks.filter((book) => book.id === id));
   const [lorebookId, setLorebookId] = useState(() => {
-    const remembered = readRememberedStubBook(compendium.id, books);
+    const remembered = readRememberedLinkedBook(compendium.id, books);
     if (remembered) return remembered;
     const categorized = books.find((book) => ["character", "npc"].includes(book.category.trim().toLowerCase()));
     if (categorized) return categorized.id;
@@ -84,14 +84,14 @@ export function StubEntryModal({
     setSaving(true);
     let id: string;
     try {
-      id = await createStubApi(
+      id = await createLinkedEntryApi(
         card.nodeType === "persona"
           ? { compendiumId: compendium.id, personaId: card.id, lorebookId }
           : { compendiumId: compendium.id, characterId: card.id, lorebookId },
       );
-      writeRememberedStubBook(compendium.id, lorebookId);
+      writeRememberedLinkedBook(compendium.id, lorebookId);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not create stub entry");
+      toast.error(error instanceof Error ? error.message : "Could not create linked lore entry");
       inFlight.current = false;
       setSaving(false);
       return;
@@ -103,15 +103,20 @@ export function StubEntryModal({
     }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot }),
-      queryClient.invalidateQueries({ queryKey: lmQueryKeys.crawlerPending(compendium.id) }),
-      queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] }),
+      queryClient.invalidateQueries({ queryKey: lmQueryKeys.scribePending(compendium.id) }),
+      queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] }),
     ]);
     onCreated(`lore:${id}`);
     onClose();
   };
-  const title = `Create stub entry for ${card.name}`;
+  const title = `Create linked lore entry for ${card.name}`;
   const content = (
-    <div className="space-y-3" data-lm-stub-modal>
+    <div className="space-y-3" data-lm-linked-entry-modal>
+      <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">
+        Creates an ordinary lorebook entry linked to this {card.nodeType === "persona" ? "persona" : "card"} (
+        <span className="font-mono">represents</span>). It pulls in the full entry when {card.name} is only mentioned,
+        and sends only selected current-state lines while active in chat.
+      </p>
       <LmSelect
         label="Lorebook"
         value={lorebookId}

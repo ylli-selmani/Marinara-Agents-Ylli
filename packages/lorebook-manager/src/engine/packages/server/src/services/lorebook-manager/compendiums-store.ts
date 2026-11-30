@@ -2,19 +2,19 @@ import { randomUUID } from "node:crypto";
 import {
   diffRecallSettings,
   migrateLegacyRetrievalSettings,
-  normalizeArchivistOverride,
   normalizeBookTokenBudgets,
   normalizeCompendiumOverrides,
+  normalizeLoresmithOverride,
   normalizeRecallOverrides,
   normalizeRecallSettings,
   resolveRetrievalSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
-  LmArchivistOverride,
   LmChatCompendiumBinding,
   LmCompendium,
   LmCompendiumOverrides,
   LmCompendiumRetrievalSettings,
+  LmLoresmithOverride,
   LmRecallSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import type { LorebookManagerDocumentRecord, LorebookManagerDocumentStore } from "./package-runtime.js";
@@ -51,7 +51,7 @@ export interface CreateCompendiumInput {
 /** Each group given replaces the stored one wholesale; null clears it (back to the defaults); left out = unchanged. */
 export interface CompendiumOverridesInput {
   recall?: Partial<LmRecallSettings> | null;
-  archivist?: LmArchivistOverride | null;
+  loresmith?: LmLoresmithOverride | null;
 }
 
 export interface UpdateCompendiumInput {
@@ -166,11 +166,11 @@ function nextOverrides(
   resolvedNow: Readonly<LmRecallSettings>,
 ): LmCompendiumOverrides {
   let recall = current.recall;
-  let archivist = current.archivist;
+  let loresmith = current.loresmith;
   if (input && input.recall !== undefined)
     recall = input.recall === null ? undefined : normalizeRecallOverrides(input.recall);
-  if (input && input.archivist !== undefined) {
-    archivist = input.archivist === null ? undefined : normalizeArchivistOverride(input.archivist);
+  if (input && input.loresmith !== undefined) {
+    loresmith = input.loresmith === null ? undefined : normalizeLoresmithOverride(input.loresmith);
   }
   if (legacy) {
     const { bookTokenBudgets: _ignored, ...legacyRecall } = legacy;
@@ -178,7 +178,7 @@ function nextOverrides(
     const changed = diffRecallSettings(resolvedNow, normalizeRecallSettings({ ...resolvedNow, ...given }, resolvedNow));
     if (Object.keys(changed).length > 0) recall = { ...recall, ...changed };
   }
-  return normalizeCompendiumOverrides({ recall, archivist });
+  return normalizeCompendiumOverrides({ recall, loresmith });
 }
 
 export async function createCompendium(
@@ -294,12 +294,12 @@ export async function deleteCompendium(
   const removed = await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, cleanId, revision);
   if (!removed) throw new CompendiumStoreError("Could not delete Compendium due to revision conflict", 409);
 
-  // Its Crawler state goes too, or the Graph's "Not tidied" marker would still count what it tidied.
+  // Its Scribe state goes too, or the Graph's "Not checked" marker would still count what it checked.
   try {
-    const crawlState = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, `crawler_state:${cleanId}`);
-    if (crawlState) await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, crawlState.id, crawlState.revision);
+    const scribeState = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, `scribe_state:${cleanId}`);
+    if (scribeState) await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, scribeState.id, scribeState.revision);
   } catch {
-    // Best effort: a leftover state only keeps entries counted as tidied.
+    // Best effort: a leftover state only keeps entries counted as checked.
   }
 
   // Clear every chat binding that still points at the deleted Compendium. Best effort per binding:

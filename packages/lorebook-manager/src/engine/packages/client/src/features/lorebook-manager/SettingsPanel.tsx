@@ -16,8 +16,8 @@ import { toast } from "sonner";
 import { Eraser, Loader2, RotateCcw, Save, Sparkles } from "lucide-react";
 import {
   diffRecallSettings,
-  normalizeArchivistSettings,
-  normalizeCrawlerSettings,
+  normalizeLoresmithSettings,
+  normalizeScribeSettings,
   normalizeRecallSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import {
@@ -25,14 +25,14 @@ import {
   normalizePromptOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
 import type {
-  LmArchivistSettings,
+  LmLoresmithSettings,
   LmCompendium,
-  LmCrawlerSettings,
+  LmScribeSettings,
   LmPromptOverrides,
   LmRecallSettings,
   LmSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { ArchivistFields, CrawlerFields } from "./AgentFields";
+import { LoresmithFields, ScribeWeaverFields } from "./AgentFields";
 import { useFillHeight } from "./useFillHeight";
 import {
   clearLiveRunsApi,
@@ -47,7 +47,7 @@ import { PromptFields } from "./PromptFields";
 import { RecallFields } from "./RecallFields";
 
 export type SettingsTab =
-  "recall" | "categories" | "placement" | "archivist" | "crawler" | "prompts" | "simulate" | "troubleshooting";
+  "recall" | "categories" | "placement" | "loresmith" | "scribe" | "prompts" | "simulate" | "troubleshooting";
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -61,7 +61,7 @@ export interface SettingsPanelProps {
 
 /**
  * The settings hub, after Long-Term Memory's Memory Settings: the defaults every Compendium uses unless it sets its
- * own, one Save for the whole page (Recall, Archivist and Crawler together), and the maintenance actions.
+ * own, one Save for the whole page (Recall, Loresmith and Scribe & Weaver together), and the maintenance actions.
  */
 export function SettingsPanel({
   nodes,
@@ -87,15 +87,15 @@ export function SettingsPanel({
     { id: "recall", label: "Recall" },
     { id: "categories", label: "Categories" },
     { id: "placement", label: "Placement" },
-    { id: "archivist", label: "Archivist" },
-    { id: "crawler", label: "Crawler" },
+    { id: "loresmith", label: "Loresmith" },
+    { id: "scribe", label: "Scribe & Weaver" },
     { id: "prompts", label: "Prompts" },
     ...(simulatePanel ? [{ id: "simulate" as const, label: "Simulate" }] : []),
     { id: "troubleshooting", label: "Troubleshooting" },
   ];
   const [draft, setDraft] = useState<LmRecallSettings | null>(null);
-  const [archivistDraft, setArchivistDraft] = useState<LmArchivistSettings | null>(null);
-  const [crawlerDraft, setCrawlerDraft] = useState<LmCrawlerSettings | null>(null);
+  const [loresmithDraft, setLoresmithDraft] = useState<LmLoresmithSettings | null>(null);
+  const [scribeDraft, setScribeDraft] = useState<LmScribeSettings | null>(null);
   const [promptsDraft, setPromptsDraft] = useState<LmPromptOverrides | null>(null);
   const [sheetsDraft, setSheetsDraft] = useState<LmSheetOverrides | null>(null);
   const [placementDraft, setPlacementDraft] = useState<LmPlacementSettings | null>(null);
@@ -103,8 +103,8 @@ export function SettingsPanel({
   const [justSaved, setJustSaved] = useState(false);
 
   const recallDirty = Boolean(saved && draft && Object.keys(diffRecallSettings(saved.recall, draft)).length > 0);
-  const archivistDirty = Boolean(saved && archivistDraft && !sameJson(saved.archivist, archivistDraft));
-  const crawlerDirty = Boolean(saved && crawlerDraft && !sameJson(saved.crawler, crawlerDraft));
+  const loresmithDirty = Boolean(saved && loresmithDraft && !sameJson(saved.loresmith, loresmithDraft));
+  const scribeDirty = Boolean(saved && scribeDraft && !sameJson(saved.scribe, scribeDraft));
   const promptsDirty = Boolean(
     saved && promptsDraft && !sameJson(normalizePromptOverrides(saved.prompts), normalizePromptOverrides(promptsDraft)),
   );
@@ -116,13 +116,13 @@ export function SettingsPanel({
     placementDraft &&
     !sameJson(normalizePlacementSettings(saved.placement), normalizePlacementSettings(placementDraft)),
   );
-  const dirty = placementDirty || recallDirty || archivistDirty || crawlerDirty || promptsDirty || sheetsDirty;
+  const dirty = placementDirty || recallDirty || loresmithDirty || scribeDirty || promptsDirty || sheetsDirty;
   const tabDirty: Record<SettingsTab, boolean> = {
     categories: placementDirty || sheetsDirty,
     placement: placementDirty,
     recall: recallDirty,
-    archivist: archivistDirty,
-    crawler: crawlerDirty,
+    loresmith: loresmithDirty,
+    scribe: scribeDirty,
     prompts: promptsDirty,
     simulate: false,
     troubleshooting: false,
@@ -131,8 +131,8 @@ export function SettingsPanel({
   useEffect(() => {
     if (saved && !dirty) {
       setDraft(saved.recall);
-      setArchivistDraft(saved.archivist);
-      setCrawlerDraft(saved.crawler);
+      setLoresmithDraft(saved.loresmith);
+      setScribeDraft(saved.scribe);
       setPromptsDraft(saved.prompts);
       setSheetsDraft(saved.sheets);
       setPlacementDraft(normalizePlacementSettings(saved.placement));
@@ -152,8 +152,8 @@ export function SettingsPanel({
   const applySaved = (next: LmSettings) => {
     queryClient.setQueryData(lmQueryKeys.settings, next);
     setDraft(next.recall);
-    setArchivistDraft(next.archivist);
-    setCrawlerDraft(next.crawler);
+    setLoresmithDraft(next.loresmith);
+    setScribeDraft(next.scribe);
     setPromptsDraft(next.prompts);
     setSheetsDraft(next.sheets);
     setPlacementDraft(normalizePlacementSettings(next.placement));
@@ -168,8 +168,8 @@ export function SettingsPanel({
       applySaved(
         await saveSettingsApi({
           ...(recallDirty ? { recall: normalizeRecallSettings(draft) } : {}),
-          ...(archivistDirty && archivistDraft ? { archivist: normalizeArchivistSettings(archivistDraft) } : {}),
-          ...(crawlerDirty && crawlerDraft ? { crawler: normalizeCrawlerSettings(crawlerDraft) } : {}),
+          ...(loresmithDirty && loresmithDraft ? { loresmith: normalizeLoresmithSettings(loresmithDraft) } : {}),
+          ...(scribeDirty && scribeDraft ? { scribe: normalizeScribeSettings(scribeDraft) } : {}),
           // Every prompt, so one put back to its built-in text is cleared on the server too.
           ...(promptsDirty && promptsDraft
             ? {
@@ -262,7 +262,7 @@ export function SettingsPanel({
       </div>
     );
   }
-  if (!saved || !draft || !archivistDraft || !crawlerDraft || !promptsDraft || !sheetsDraft || !placementDraft) {
+  if (!saved || !draft || !loresmithDraft || !scribeDraft || !promptsDraft || !sheetsDraft || !placementDraft) {
     return (
       <div className="flex items-center gap-2 p-4 text-xs text-[var(--muted-foreground)]">
         <Loader2 aria-hidden="true" size="0.875rem" className="animate-spin" />
@@ -315,8 +315,8 @@ export function SettingsPanel({
               disabled={busy !== null}
               onClick={() => {
                 setDraft(saved.recall);
-                setArchivistDraft(saved.archivist);
-                setCrawlerDraft(saved.crawler);
+                setLoresmithDraft(saved.loresmith);
+                setScribeDraft(saved.scribe);
                 setPromptsDraft(saved.prompts);
                 setSheetsDraft(saved.sheets);
                 setPlacementDraft(normalizePlacementSettings(saved.placement));
@@ -440,34 +440,34 @@ export function SettingsPanel({
       </div>
 
       <div
-        id="lm-settings-panel-archivist"
+        id="lm-settings-panel-loresmith"
         role="tabpanel"
-        aria-labelledby="lm-settings-tab-archivist"
-        hidden={activeTab !== "archivist"}
+        aria-labelledby="lm-settings-tab-loresmith"
+        hidden={activeTab !== "loresmith"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
-        <ArchivistFields
-          value={archivistDraft}
+        <LoresmithFields
+          value={loresmithDraft}
           disabled={busy !== null}
           onChange={(key, value) => {
-            setArchivistDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
+            setLoresmithDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
             setJustSaved(false);
           }}
         />
       </div>
 
       <div
-        id="lm-settings-panel-crawler"
+        id="lm-settings-panel-scribe"
         role="tabpanel"
-        aria-labelledby="lm-settings-tab-crawler"
-        hidden={activeTab !== "crawler"}
+        aria-labelledby="lm-settings-tab-scribe"
+        hidden={activeTab !== "scribe"}
         className="rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3"
       >
-        <CrawlerFields
-          value={crawlerDraft}
+        <ScribeWeaverFields
+          value={scribeDraft}
           disabled={busy !== null}
           onChange={(key, value) => {
-            setCrawlerDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
+            setScribeDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
             setJustSaved(false);
           }}
         />
@@ -523,8 +523,9 @@ export function SettingsPanel({
             Vectorize missing
           </button>
           <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-            Embeds every entry in your Compendiums&apos; lorebooks that has no vector yet, for meaning match. Missing
-            vectors also fill in by themselves after the first turns.
+            Embeds every entry in your Compendiums&apos; lorebooks that has no vector yet in Lorebook Manager&apos;s
+            meaning-match cache (separate from each lorebook&apos;s native Vectors index; matching Engine vectors are
+            reused automatically). Missing vectors also fill in after the first turns.
           </p>
         </div>
         <div className="space-y-1 border-t border-[var(--border)] pt-3">

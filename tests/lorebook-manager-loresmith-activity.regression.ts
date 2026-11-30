@@ -5,7 +5,7 @@ import { transformSync } from "esbuild";
 
 // Exercise the component with controlled query results and pending host requests, without a server.
 const source = readFileSync(
-  "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/ArchivistActivity.tsx",
+  "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/LoresmithActivity.tsx",
   "utf8",
 );
 const { code } = transformSync(source, { loader: "tsx", format: "cjs", jsx: "automatic" });
@@ -35,7 +35,7 @@ const confirmation = deferred<boolean>();
 let request = deferred<{ job: Job | null }>();
 const run = deferred<{ status: string }>();
 let requests = 0;
-const module = { exports: {} as { ArchivistActivity: (props: { chatId: string; showBackfill: boolean }) => unknown } };
+const module = { exports: {} as { LoresmithActivity: (props: { chatId: string; showBackfill: boolean }) => unknown } };
 runInNewContext(code, {
   module,
   exports: module.exports,
@@ -91,13 +91,13 @@ runInNewContext(code, {
     if (name === "./api")
       return {
         lmQueryKeys: {
-          archivistRuns: ["runs"],
+          loresmithRuns: ["runs"],
           proposalsRoot: ["proposals"],
           graphRoot: ["graph"],
-          archivistBackfill: (id: string) => [id],
+          loresmithBackfill: (id: string) => [id],
         },
-        runArchivistApi: () => run.promise,
-        changeArchivistBackfill: () => {
+        runLoresmithApi: () => run.promise,
+        changeLoresmithBackfill: () => {
           requests++;
           return request.promise;
         },
@@ -111,7 +111,7 @@ runInNewContext(code, {
 function render(chatId = "chat1") {
   hookIndex = 0;
   queryIndex = 0;
-  return module.exports.ArchivistActivity({ chatId, showBackfill: true });
+  return module.exports.LoresmithActivity({ chatId, showBackfill: true });
 }
 function elements(node: unknown): Element[] {
   if (Array.isArray(node)) return node.flatMap(elements);
@@ -250,12 +250,12 @@ async function main() {
               proposals: (status: string) => ["proposals", status],
               compendiums: ["compendiums"],
               chatBinding: (chatId: string | null) => ["chatBinding", chatId],
-              archivistBackfill: (chatId: string) => ["backfill", chatId],
+              loresmithBackfill: (chatId: string) => ["backfill", chatId],
               graphRoot: ["graph"],
             },
           };
         }
-        if (name === "./ArchivistActivity") return { ArchivistActivity: "ArchivistActivity" };
+        if (name === "./LoresmithActivity") return { LoresmithActivity: "LoresmithActivity" };
         if (name === "./LmSelect") return { LmSelect: "LmSelect" };
         if (name === "sonner") return { toast: Object.assign(() => {}, { success() {}, error() {} }) };
         throw new Error(`Unexpected import in ${file}: ${name}`);
@@ -265,12 +265,12 @@ async function main() {
   };
   const { ChatActivityCard } = loadSlot("ChatActivityCard.tsx");
   const activityCardTree = ChatActivityCard!({ props: { chatId: "chat9" } });
-  const cardStrip = elements(activityCardTree).find((element) => element.type === "ArchivistActivity")!;
+  const cardStrip = elements(activityCardTree).find((element) => element.type === "LoresmithActivity")!;
   assert.equal((cardStrip.props as Record<string, unknown>).showBackfill, true);
 
   const { ChatSettingsPanel } = loadSlot("ChatSettingsPanel.tsx");
   const settingsTree = ChatSettingsPanel!({ props: { chatId: "chat9" } });
-  const settingsStrip = elements(settingsTree).find((element) => element.type === "ArchivistActivity")!;
+  const settingsStrip = elements(settingsTree).find((element) => element.type === "LoresmithActivity")!;
   assert.equal((settingsStrip.props as Record<string, unknown>).showBackfill, true);
   const compSelect = elements(settingsTree).find((element) => element.type === "LmSelect")!;
   assert.equal((compSelect.props as Record<string, unknown>).value, "comp-1");
@@ -278,7 +278,7 @@ async function main() {
   assert.equal(setBoundTo, null);
 }
 main()
-  .then(() => console.log("lorebook-manager-archivist-activity.regression: all assertions passed"))
+  .then(() => console.log("lorebook-manager-loresmith-activity.regression: all assertions passed"))
   .catch((error) => {
     console.error(error);
     process.exitCode = 1;

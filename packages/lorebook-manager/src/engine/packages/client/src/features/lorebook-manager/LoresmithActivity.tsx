@@ -3,25 +3,25 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import type {
-  LmArchivistRunRecord,
-  LmArchivistRunStatus,
+  LmLoresmithRunRecord,
+  LmLoresmithRunStatus,
   LmProposal,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { confirmWithHostOrBrowser } from "./host-components";
 import {
-  fetchArchivistBackfill,
-  changeArchivistBackfill,
+  fetchLoresmithBackfill,
+  changeLoresmithBackfill,
   decideProposalApi,
-  fetchArchivistRuns,
+  fetchLoresmithRuns,
   fetchProposals,
   lmQueryKeys,
-  runArchivistApi,
+  runLoresmithApi,
 } from "./api";
 
-// The Archivist's recent runs for one chat, above the retrieval runs. Precedent: the gate line and RunCard in
+// Loresmith's recent runs for one chat, above the retrieval runs. Precedent: the gate line and RunCard in
 // ActivityPanel (same card border, same muted one-liners).
 
-const STATUS_TEXT: Record<LmArchivistRunStatus, string> = {
+const STATUS_TEXT: Record<LmLoresmithRunStatus, string> = {
   done: "Read the chat",
   failed: "Failed",
   unavailable: "No model connection",
@@ -33,7 +33,7 @@ const STATUS_TEXT: Record<LmArchivistRunStatus, string> = {
   not_due: "Not due yet",
 };
 
-function runLine(run: LmArchivistRunRecord, proposals: readonly LmProposal[]): string {
+function runLine(run: LmLoresmithRunRecord, proposals: readonly LmProposal[]): string {
   if (run.status !== "done") return run.detail ? `${STATUS_TEXT[run.status]}: ${run.detail}` : STATUS_TEXT[run.status];
   const parts = [`${run.messageCount} ${run.messageCount === 1 ? "message" : "messages"}`];
   const made = run.updates + run.creates;
@@ -121,9 +121,9 @@ function setBusy(chatId: string, busy: boolean) {
   host?.stores?.agent?.getState?.().setPackageActivity?.("lorebook-manager", chatId, { busy });
 }
 
-export function ArchivistActivity({
+export function LoresmithActivity({
   chatId,
-  title = "Archivist",
+  title = "Loresmith",
   showBackfill = false,
 }: {
   chatId: string | null;
@@ -132,8 +132,8 @@ export function ArchivistActivity({
 }) {
   const queryClient = useQueryClient();
   const runsQuery = useQuery({
-    queryKey: lmQueryKeys.archivistRuns,
-    queryFn: fetchArchivistRuns,
+    queryKey: lmQueryKeys.loresmithRuns,
+    queryFn: fetchLoresmithRuns,
     refetchInterval: 15_000,
   });
   const [running, setRunning] = useState<string | null>(null);
@@ -144,8 +144,8 @@ export function ArchivistActivity({
     refetchInterval: 15_000,
   });
   const backfillQuery = useQuery({
-    queryKey: lmQueryKeys.archivistBackfill(chatId ?? ""),
-    queryFn: () => fetchArchivistBackfill(chatId!),
+    queryKey: lmQueryKeys.loresmithBackfill(chatId ?? ""),
+    queryFn: () => fetchLoresmithBackfill(chatId!),
     enabled: Boolean(chatId),
     refetchInterval: (query) =>
       query.state.status !== "error" && query.state.data?.job?.status === "running" ? 2_000 : 15_000,
@@ -194,7 +194,7 @@ export function ArchivistActivity({
       (previous.windowsDone === job.windowsDone && previous.status === job.status)
     )
       return;
-    void queryClient.invalidateQueries({ queryKey: lmQueryKeys.archivistRuns });
+    void queryClient.invalidateQueries({ queryKey: lmQueryKeys.loresmithRuns });
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
   }, [queryClient, chatId, job?.startedAt, job?.windowsDone, job?.status]);
@@ -204,7 +204,7 @@ export function ArchivistActivity({
     .filter(
       (proposal) =>
         proposal.chatId === chatId &&
-        proposal.source === "archivist" &&
+        proposal.source === "loresmith" &&
         proposal.appliedBy === "automatic" &&
         (proposal.status === "applied" || proposal.status === "undone"),
     )
@@ -215,13 +215,13 @@ export function ArchivistActivity({
   const runNow = async () => {
     setRunning(chatId);
     try {
-      const outcome = await runArchivistApi(chatId);
+      const outcome = await runLoresmithApi(chatId);
       if (outcome.run?.status === "done") {
         const made = outcome.run.updates + outcome.run.creates;
         const latest = made > 0 ? await fetchProposals() : [];
         toast.success(
           made === 0
-            ? "The Archivist found nothing new"
+            ? "Loresmith found nothing new"
             : latest.some(
                   (proposal) => outcome.run!.proposalIds.includes(proposal.id) && proposal.appliedBy === "automatic",
                 )
@@ -232,15 +232,15 @@ export function ArchivistActivity({
         toast(
           outcome.run
             ? runLine(outcome.run, proposals)
-            : (STATUS_TEXT[outcome.status as LmArchivistRunStatus] ?? "Done"),
+            : (STATUS_TEXT[outcome.status as LmLoresmithRunStatus] ?? "Done"),
         );
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "The Archivist could not run");
+      toast.error(error instanceof Error ? error.message : "Loresmith could not run");
     } finally {
       setRunning(null);
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.archivistBackfill(chatId) });
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.archivistRuns });
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.loresmithBackfill(chatId) });
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.loresmithRuns });
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
     }
@@ -258,8 +258,8 @@ export function ArchivistActivity({
         }))
       )
         return;
-      const result = await changeArchivistBackfill(chatId, stop);
-      queryClient.setQueryData(lmQueryKeys.archivistBackfill(chatId), { ...backfill, job: result.job });
+      const result = await changeLoresmithBackfill(chatId, stop);
+      queryClient.setQueryData(lmQueryKeys.loresmithBackfill(chatId), { ...backfill, job: result.job });
       void backfillQuery.refetch();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Backfill could not run");
@@ -276,7 +276,7 @@ export function ArchivistActivity({
           type="button"
           disabled={Boolean(running)}
           onClick={() => void runNow()}
-          title="Reads this chat's settled messages now, whatever the mode and interval. One model call."
+          title="Reads this chat's settled messages now, whatever the mode and interval."
           className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
         >
           {running === chatId ? <Loader2 size="0.75rem" className="animate-spin" /> : null}
@@ -313,7 +313,7 @@ export function ArchivistActivity({
       ) : null}
       {runs.length === 0 ? (
         <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-          No Archivist runs for this chat yet. It reads the chat after every few replies once its mode is on.
+          No Loresmith runs for this chat yet. It reads the chat after every few replies once its mode is on.
         </p>
       ) : (
         runs.map((run) => (

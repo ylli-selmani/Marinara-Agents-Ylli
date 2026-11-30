@@ -8,14 +8,14 @@ import {
   normalizeBookTokenBudgets,
 } from "../../../../shared/src/features/agents/lorebook-manager/compendium-helpers.js";
 import {
-  DEFAULT_ARCHIVIST_SETTINGS,
+  DEFAULT_LORESMITH_SETTINGS,
   DEFAULT_RECALL_SETTINGS,
-  normalizeArchivistOverride,
+  normalizeLoresmithOverride,
   normalizeRecallOverrides,
   normalizeRecallSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
-  LmArchivistOverride,
+  LmLoresmithOverride,
   LmCompendium,
   LmEntityNode,
   LmEntryNode,
@@ -32,7 +32,7 @@ import {
 } from "./api";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 import { RecallFields, type RecallKey } from "./RecallFields";
-import { ArchivistOverrideFields } from "./AgentFields";
+import { LoresmithOverrideFields } from "./AgentFields";
 
 const MODAL_STYLE = `
 [data-lm-compendium-body] {
@@ -93,11 +93,11 @@ export function CompendiumModal({
   latestCastRef.current = { characterIds, personaIds };
   // Only what this Compendium sets itself; every other Recall field follows the defaults in the Settings tab.
   const [recallOverrides, setRecallOverrides] = useState<Partial<LmRecallSettings>>({});
-  const [archivistOverrides, setArchivistOverrides] = useState<LmArchivistOverride>({});
+  const [loresmithOverrides, setLoresmithOverrides] = useState<LmLoresmithOverride>({});
   const [bookTokenBudgets, setBookTokenBudgets] = useState<Record<string, number>>({});
   const settingsQuery = useQuery({ queryKey: lmQueryKeys.settings, queryFn: fetchSettings, enabled: open });
   const recallDefaults = settingsQuery.data?.recall ?? DEFAULT_RECALL_SETTINGS;
-  const archivistDefaults = settingsQuery.data?.archivist ?? DEFAULT_ARCHIVIST_SETTINGS;
+  const loresmithDefaults = settingsQuery.data?.loresmith ?? DEFAULT_LORESMITH_SETTINGS;
   const recall = useMemo(
     () => normalizeRecallSettings({ ...recallDefaults, ...recallOverrides }, recallDefaults),
     [recallDefaults, recallOverrides],
@@ -118,7 +118,7 @@ export function CompendiumModal({
       setCharacterIds(compendium.characterIds);
       setPersonaIds(compendium.personaIds);
       setRecallOverrides(compendium.overrides?.recall ?? {});
-      setArchivistOverrides(compendium.overrides?.archivist ?? {});
+      setLoresmithOverrides(compendium.overrides?.loresmith ?? {});
       setBookTokenBudgets(compendium.retrievalSettings.bookTokenBudgets);
     } else {
       setName("");
@@ -127,7 +127,7 @@ export function CompendiumModal({
       setCharacterIds([]);
       setPersonaIds([]);
       setRecallOverrides({});
-      setArchivistOverrides({});
+      setLoresmithOverrides({});
       setBookTokenBudgets({});
     }
     setIndexStatus(null);
@@ -269,7 +269,7 @@ export function CompendiumModal({
         personaIds,
         overrides: {
           recall: normalizeRecallOverrides(recallOverrides),
-          archivist: normalizeArchivistOverride(archivistOverrides),
+          loresmith: normalizeLoresmithOverride(loresmithOverrides),
         },
         bookTokenBudgets: filteredBookBudgets,
         expectedRevision: compendium?.revision,
@@ -303,7 +303,7 @@ export function CompendiumModal({
               disabled={saving}
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. U.A. Sports Festival Arc"
+              placeholder="e.g. North Harbor Campaign"
               className="mari-chrome-field h-9 w-full rounded px-2.5 text-sm md:text-xs"
             />
           </label>
@@ -500,13 +500,14 @@ export function CompendiumModal({
                 ) : null}
                 {vectorsOffBooks.length > 0 ? (
                   <span className="basis-full text-[0.6875rem] text-amber-400">
-                    Vectors are off in {vectorsOffBooks.join(", ")}, so those entries only match by keyword. Turn on
-                    Vectors in the lorebook editor to include them.
+                    Vectors are off in {vectorsOffBooks.join(", ")}, so those entries match by keywords, shared words,
+                    and links instead of meaning. Turn on Vectors in the lorebook editor to include them.
                   </span>
                 ) : null}
                 {!indexStatus ? (
                   <span className="basis-full text-[0.6875rem] text-[var(--muted-foreground)]">
-                    Missing vectors also fill in by themselves after the first turns.
+                    Uses Lorebook Manager&apos;s vector cache (separate from each lorebook&apos;s Vectors index; reuses
+                    matching Engine vectors). Missing vectors also fill in after the first turns.
                   </span>
                 ) : null}
               </>
@@ -554,16 +555,16 @@ export function CompendiumModal({
 
         <div className="space-y-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]/30 p-3">
           <div>
-            <span className="block font-medium text-[var(--foreground)]">Archivist</span>
+            <span className="block font-medium text-[var(--foreground)]">Loresmith</span>
             <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-              Whether the Archivist reads this Compendium&apos;s chats, and how often. The connection and the rest
-              follow the Settings tab.
+              Whether Loresmith reads this Compendium&apos;s chats, and how often. The connection and the rest follow
+              the Settings tab.
             </span>
           </div>
-          <ArchivistOverrideFields
-            defaults={archivistDefaults}
-            overrides={archivistOverrides}
-            onChange={setArchivistOverrides}
+          <LoresmithOverrideFields
+            defaults={loresmithDefaults}
+            overrides={loresmithOverrides}
+            onChange={setLoresmithOverrides}
             disabled={saving}
           />
         </div>

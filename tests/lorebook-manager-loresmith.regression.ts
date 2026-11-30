@@ -11,26 +11,26 @@ import {
 import { composePrompt } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
 import type { LmEntryNode } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 /**
- * B1a: the Archivist. Lookup-then-Diff over settled messages past the watermark, one model call, suggestions into
+ * B1a: Loresmith. Lookup-then-Diff over settled messages past the watermark, one model call, suggestions into
  * Review. A fake model host answers in the Engine's real shapes; no model is called for real.
- * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-archivist.regression.ts
+ * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-loresmith.regression.ts
  */
 import assert from "node:assert/strict";
 import {
-  ARCHIVIST_SYSTEM,
-  archivistUserPrompt,
-  getArchivistBackfillStatus,
-  startArchivistBackfill,
-  stopArchivistBackfill,
+  LORESMITH_SYSTEM,
+  loresmithUserPrompt,
+  getLoresmithBackfillStatus,
+  startLoresmithBackfill,
+  stopLoresmithBackfill,
   runInBackgroundQueue,
-  armArchivist,
-  isArchivistArmed,
-  listArchivistRuns,
-  resumeArchivist,
-  runArchivist,
+  armLoresmith,
+  isLoresmithArmed,
+  listLoresmithRuns,
+  resumeLoresmith,
+  runLoresmith,
   sameName,
-  stopArchivist,
-} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/archivist.js";
+  stopLoresmith,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/loresmith.js";
 import {
   createCompendium,
   setChatCompendiumBinding,
@@ -55,9 +55,9 @@ import {
   undoProposal,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import {
-  crawlAfterArchivist,
-  listCrawlerRuns,
-} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/crawler.js";
+  scribeAfterLoresmith,
+  listScribeRuns,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/scribe-weaver.js";
 import { lorebookManagerRoutes } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
 import {
   configureLorebookManagerRuntime,
@@ -277,7 +277,7 @@ async function main() {
     await setChatCompendiumBinding(documents, "chat-1", compendium.id);
     await refreshLiveClaims();
     await saveSettings(documents, {
-      archivist: { mode: "suggest", everyNTurns: 2, readBehind: 1 },
+      loresmith: { mode: "suggest", everyNTurns: 2, readBehind: 1 },
       sheets: { character: ["Rank", "Role", "Affiliation", "Currently"] },
     });
 
@@ -288,12 +288,12 @@ async function main() {
       message("u3", "user", "I ask about the Thorn Gate."),
       message("a4", "assistant", "Brannoc the Smith forged the Thorn Gate's lock.", 2),
     ];
-    assert.equal((await runArchivist("chat-1")).status, "not_due");
+    assert.equal((await runLoresmith("chat-1")).status, "not_due");
     assert.equal(modelCalls.length, 0, "no model call before N replies are settled");
 
     // ── The newest message is the user's: the reply is still being written. ──
     messages = [...messages, message("u5", "user", "And then?")];
-    assert.equal((await runArchivist("chat-1")).status, "reply_pending");
+    assert.equal((await runLoresmith("chat-1")).status, "reply_pending");
 
     // ── Due: Read Behind 1 leaves the newest reply (a6) unread; u1..u5 are settled. ──
     messages = [...messages, message("a6", "assistant", "The night deepens.")];
@@ -332,15 +332,15 @@ async function main() {
           },
         ],
       });
-    const done = await runArchivist("chat-1");
+    const done = await runLoresmith("chat-1");
     assert.equal(done.status, "done", JSON.stringify(done.run));
     assert.equal(modelCalls.length, 1);
     const call = modelCalls[0]!;
-    assert.equal(call.system, ARCHIVIST_SYSTEM);
+    assert.equal(call.system, LORESMITH_SYSTEM);
     assert.deepEqual(
       call.request,
       { connectionId: null, chatConnectionId: "conn-chat" },
-      "Archivist connection, then the chat's",
+      "Loresmith connection, then the chat's",
     );
     assert.ok(call.prompt.includes("Brannoc the Smith forged"), "settled messages are read");
     assert.match(call.prompt, /d1 \| Forgotten Lighthouse/);
@@ -358,7 +358,7 @@ async function main() {
       { fieldEdits: [{ field: "Rank", from: "Genin", to: "Chūnin" }] },
       "same-value, empty and unknown fields dropped",
     );
-    assert.equal(call.system, composePrompt("archivist"));
+    assert.equal(call.system, composePrompt("loresmith"));
     assert.match(call.prompt, /<sheets>[\s\S]*character sheet: Rank, Role, Affiliation, Currently/);
     assert.match(
       call.prompt,
@@ -391,7 +391,7 @@ async function main() {
     assert.equal(run.creates, 2);
 
     // ── Nothing new since: no model call. ──
-    assert.equal((await runArchivist("chat-1")).status, "nothing_new");
+    assert.equal((await runLoresmith("chat-1")).status, "nothing_new");
     assert.equal(modelCalls.length, 1);
 
     // ── Next window: a new fact for Syliveera folds into her pending update; Brannoc isn't suggested twice. ──
@@ -417,7 +417,7 @@ async function main() {
           { name: "Brannoc the Smith", category: "character", fields: [{ field: "Role", value: "Smith" }], keys: [] },
         ],
       });
-    const second = await runArchivist("chat-1");
+    const second = await runLoresmith("chat-1");
     assert.equal(second.status, "done");
     assert.ok(modelCalls[1]!.prompt.includes("The night deepens"), "the window starts after the watermark");
     assert.ok(!modelCalls[1]!.prompt.includes("Brannoc the Smith forged"), "...and not before it");
@@ -458,7 +458,7 @@ async function main() {
           { name: "Brannoc the Smith", category: "character", fields: [{ field: "Role", value: "Smith" }], keys: [] },
         ],
       });
-    const third = await runArchivist("chat-1");
+    const third = await runLoresmith("chat-1");
     assert.deepEqual(third.run!.skipped, [{ name: "Brannoc the Smith", why: "dismissed before" }]);
 
     // ── A failing model: the watermark stays, auto runs cool down, Run now still goes. ──
@@ -470,18 +470,18 @@ async function main() {
       message("a18", "assistant", "d"),
     ];
     answer = () => new Error("Provider is down");
-    const failed = await runArchivist("chat-1");
+    const failed = await runLoresmith("chat-1");
     assert.equal(failed.status, "failed");
     assert.equal(failed.run!.detail, "Provider is down");
-    assert.equal((await runArchivist("chat-1")).status, "cooling_down");
+    assert.equal((await runLoresmith("chat-1")).status, "cooling_down");
     answer = () => "I think nothing happened.";
-    assert.equal((await runArchivist("chat-1", { force: true })).run!.detail, "The model's answer wasn't readable");
+    assert.equal((await runLoresmith("chat-1", { force: true })).run!.detail, "The model's answer wasn't readable");
     answer = () => '{"updates": [], "creates": []}';
-    const forced = await runArchivist("chat-1", { force: true });
+    const forced = await runLoresmith("chat-1", { force: true });
     assert.equal(forced.status, "done");
     assert.ok(modelCalls.at(-1)!.prompt.includes("Player: a"), "the failed window was read again");
     assert.equal(
-      (await runArchivist("chat-1", { force: true })).status,
+      (await runLoresmith("chat-1", { force: true })).status,
       "nothing_new",
       "Run now records why nothing ran",
     );
@@ -495,15 +495,15 @@ async function main() {
       message("u21", "user", "g"),
       message("a22", "assistant", "h"),
     ];
-    assert.equal((await runArchivist("chat-1")).status, "off");
+    assert.equal((await runLoresmith("chat-1")).status, "off");
     metadata = ADDED;
-    await saveSettings(documents, { archivist: { mode: "off" } });
-    assert.equal((await runArchivist("chat-1")).status, "off");
-    const runs = await listArchivistRuns();
+    await saveSettings(documents, { loresmith: { mode: "off" } });
+    assert.equal((await runLoresmith("chat-1")).status, "off");
+    const runs = await listLoresmithRuns();
     assert.ok(runs.length >= 5 && runs[0]!.trigger === "manual", "runs recorded, newest first");
 
     // ── A long chat: the first run reads the newest window; later runs read oldest first and skip nothing. ──
-    await saveSettings(documents, { archivist: { mode: "suggest", everyNTurns: 1, readBehind: 1 } });
+    await saveSettings(documents, { loresmith: { mode: "suggest", everyNTurns: 1, readBehind: 1 } });
     await setChatCompendiumBinding(documents, "chat-long", compendium.id);
     await refreshLiveClaims();
     answer = () => '{"updates": [], "creates": []}';
@@ -512,18 +512,18 @@ async function main() {
         message(`m${from + i}`, (from + i) % 2 ? "assistant" : "user", `Line ${from + i}.`),
       );
     messages = lines(0, 30);
-    const firstLong = await runArchivist("chat-long", { force: true });
+    const firstLong = await runLoresmith("chat-long", { force: true });
     assert.equal(firstLong.run!.messageCount, 24);
     assert.match(firstLong.run!.detail ?? "", /First run: read the newest 24; 5 older messages left out/);
     assert.ok(modelCalls.at(-1)!.prompt.includes("Line 27.") && !modelCalls.at(-1)!.prompt.includes("Line 3."));
     assert.equal(firstLong.more, false);
     messages = [...messages, ...lines(30, 40)];
-    const secondLong = await runArchivist("chat-long", { force: true });
+    const secondLong = await runLoresmith("chat-long", { force: true });
     assert.equal(secondLong.run!.messageCount, 24);
     assert.equal(secondLong.more, true, "the rest waits for the next run");
     assert.match(secondLong.run!.detail ?? "", /16 more messages wait/);
     assert.ok(modelCalls.at(-1)!.prompt.includes("Line 29.") && !modelCalls.at(-1)!.prompt.includes("Line 53."));
-    const thirdLong = await runArchivist("chat-long", { force: true });
+    const thirdLong = await runLoresmith("chat-long", { force: true });
     assert.equal(thirdLong.run!.messageCount, 16);
     assert.equal(thirdLong.more, false);
     assert.ok(modelCalls.at(-1)!.prompt.includes("Line 53.") && modelCalls.at(-1)!.prompt.includes("Line 68."));
@@ -532,7 +532,7 @@ async function main() {
     // C4: processed keys separate normal forward reads from older history, including swipes.
     const emptyAnswer = '{"updates": [], "creates": []}';
     const stateOf = (chatId: string) =>
-      documents.docs.get(`archivist_state:${chatId}`)!.data as {
+      documents.docs.get(`loresmith_state:${chatId}`)!.data as {
         lastMessageId: string | null;
         lastMessageAt: string | null;
         failedAt: string | null;
@@ -541,16 +541,16 @@ async function main() {
         backfillCursor: { id: string; at: string } | null;
       };
     const bindBackfillChat = async (chatId: string, count = 60, content = (i: number) => `History ${i}.`) => {
-      await saveSettings(documents, { archivist: { mode: "suggest", everyNTurns: 1, readBehind: 0 } });
+      await saveSettings(documents, { loresmith: { mode: "suggest", everyNTurns: 1, readBehind: 0 } });
       await setChatCompendiumBinding(documents, chatId, compendium.id);
       await refreshLiveClaims();
       messages = Array.from({ length: count }, (_, i) => message(`history:${i}`, "assistant", content(i)));
       answer = () => emptyAnswer;
-      await runArchivist(chatId, { force: true });
+      await runLoresmith(chatId, { force: true });
     };
     const waitBackfill = async (chatId: string) => {
       for (let attempt = 0; attempt < 200; attempt++) {
-        const status = await getArchivistBackfillStatus(chatId);
+        const status = await getLoresmithBackfillStatus(chatId);
         if (status.job?.status !== "running") return status;
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
@@ -583,25 +583,25 @@ async function main() {
     assert.equal(initialState.processed.length, 24);
     assert.equal(initialState.forwardFrom.id, "history:36");
     assert.equal(initialState.lastMessageId, "history:59");
-    assert.equal((await getArchivistBackfillStatus("chat-backfill")).olderUnread, 36);
-    assert.equal((await getArchivistBackfillStatus("chat-backfill")).windowsEstimated, 2);
+    assert.equal((await getLoresmithBackfillStatus("chat-backfill")).olderUnread, 36);
+    assert.equal((await getLoresmithBackfillStatus("chat-backfill")).windowsEstimated, 2);
     assert.equal(
-      (await runArchivist("chat-backfill", { force: true })).status,
+      (await runLoresmith("chat-backfill", { force: true })).status,
       "nothing_new",
       "normal never reads older gaps",
     );
-    const oldest = await runArchivist("chat-backfill", { mode: "backfill" });
+    const oldest = await runLoresmith("chat-backfill", { mode: "backfill" });
     assert.equal(oldest.run!.trigger, "backfill");
     assert.equal(oldest.run!.messageCount, 24);
     assert.ok(modelCalls.at(-1)!.prompt.includes("History 0.") && modelCalls.at(-1)!.prompt.includes("History 23."));
     assert.ok(!modelCalls.at(-1)!.prompt.includes("History 24."));
     assert.equal(
-      (await runArchivist("chat-backfill", { force: true })).status,
+      (await runLoresmith("chat-backfill", { force: true })).status,
       "nothing_new",
       "normal still excludes older gaps after an oldest backfill window",
     );
-    assert.equal((await getArchivistBackfillStatus("chat-backfill")).olderUnread, 12);
-    startArchivistBackfill("chat-backfill");
+    assert.equal((await getLoresmithBackfillStatus("chat-backfill")).olderUnread, 12);
+    startLoresmithBackfill("chat-backfill");
     const filled = await waitBackfill("chat-backfill");
     assert.equal(filled.job!.status, "done");
     assert.equal(filled.olderUnread, 0);
@@ -610,7 +610,7 @@ async function main() {
     assert.equal(stateOf("chat-backfill").lastMessageId, initialState.lastMessageId);
     assert.equal(stateOf("chat-backfill").lastMessageAt, initialState.lastMessageAt);
     messages[45] = { ...messages[45]!, activeSwipeIndex: 1, content: "Swiped already-read reply." };
-    assert.equal((await runArchivist("chat-backfill")).run!.messageCount, 1);
+    assert.equal((await runLoresmith("chat-backfill")).run!.messageCount, 1);
     assert.ok(modelCalls.at(-1)!.prompt.includes("Swiped already-read reply."));
     assert.ok(stateOf("chat-backfill").processed.includes("history:45:1"));
     assert.equal(stateOf("chat-backfill").lastMessageId, "history:59", "an old swipe keeps the watermark forward");
@@ -619,7 +619,7 @@ async function main() {
     const originalUpdate = documents.update.bind(documents);
     let stateWrites = 0;
     documents.update = async (input) => {
-      if (input.id === "archivist_state:chat-backfill" && ++stateWrites === 1) {
+      if (input.id === "loresmith_state:chat-backfill" && ++stateWrites === 1) {
         const current = documents.docs.get(input.id)!;
         messages.push(message("cas-concurrent", "assistant", "A concurrently added and read message."));
         documents.docs.set(input.id, {
@@ -636,7 +636,7 @@ async function main() {
     };
     messages = [...messages, message("cas-next", "assistant", "A concurrent read.")];
     try {
-      await runArchivist("chat-backfill", { force: true });
+      await runLoresmith("chat-backfill", { force: true });
     } finally {
       documents.update = originalUpdate;
     }
@@ -654,19 +654,19 @@ async function main() {
     // Pruning uses every persisted message, preserving hidden and newly unsettled reads and colon IDs.
     messages[40] = { ...messages[40]!, extra: JSON.stringify({ hiddenFromAI: true }) };
     messages = messages.filter((m) => m.id !== "history:41");
-    await saveSettings(documents, { archivist: { readBehind: 2 } });
+    await saveSettings(documents, { loresmith: { readBehind: 2 } });
     messages.push(message("prune-next", "assistant", "Prune deleted messages."));
     messages.push(message("prune-last", "assistant", "Last reply."));
     // An old swipe supplies an unread settled message to force the prune write.
     messages[46] = { ...messages[46]!, activeSwipeIndex: 2 };
-    await runArchivist("chat-backfill", { force: true });
+    await runLoresmith("chat-backfill", { force: true });
     assert.ok(stateOf("chat-backfill").processed.includes("history:40:0"), "hiding never forgets a read");
     assert.ok(stateOf("chat-backfill").processed.includes("cas-next:0"), "raising Read behind never forgets a read");
     assert.ok(!stateOf("chat-backfill").processed.includes("history:41:0"), "deleted messages are pruned");
 
     // A queued normal run gets a turn between the job's two windows.
     await bindBackfillChat("chat-interleave");
-    let interleaved: ReturnType<typeof runArchivist> | undefined;
+    let interleaved: ReturnType<typeof runLoresmith> | undefined;
     let firstBackfill = true;
     const interleaveOrder: string[] = [];
     const backfillWindows: string[] = [];
@@ -677,19 +677,19 @@ async function main() {
         firstBackfill = false;
         interleaved = runInBackgroundQueue(() => {
           interleaveOrder.push("interleaved");
-          return runArchivist("chat-interleave", { force: true });
+          return runLoresmith("chat-interleave", { force: true });
         });
       }
       return emptyAnswer;
     };
-    startArchivistBackfill("chat-interleave");
+    startLoresmithBackfill("chat-interleave");
     const interleaveDone = await waitBackfill("chat-interleave");
     assert.equal((await interleaved)!.status, "nothing_new");
     assert.equal(interleaveDone.job!.windowsDone, 2);
     assert.deepEqual(interleaveOrder, ["window1", "interleaved", "window2"]);
     assert.ok(backfillWindows[0]!.includes("History 0.") && !backfillWindows[0]!.includes("History 24."));
     assert.ok(backfillWindows[1]!.includes("History 24.") && !backfillWindows[1]!.includes("History 36."));
-    const backfillRuns = (await listArchivistRuns()).filter(
+    const backfillRuns = (await listLoresmithRuns()).filter(
       (run) => run.chatId === "chat-interleave" && run.trigger === "backfill",
     );
     assert.deepEqual(
@@ -730,30 +730,30 @@ async function main() {
     );
     await bindBackfillChat("chat-stop");
     const held = holdModel();
-    await backfillPosts.get("/archivist/backfill")!({ body: { chatId: "chat-stop" } }, backfillReply);
+    await backfillPosts.get("/loresmith/backfill")!({ body: { chatId: "chat-stop" } }, backfillReply);
     assert.equal(backfillCode, 202);
     await held.called;
     const callsBeforeStop = modelCalls.length;
-    await backfillPosts.get("/archivist/backfill")!({ body: { chatId: "chat-stop" } }, backfillReply);
+    await backfillPosts.get("/loresmith/backfill")!({ body: { chatId: "chat-stop" } }, backfillReply);
     assert.equal(backfillCode, 409);
     backfillCode = 200;
-    await backfillPosts.get("/archivist/backfill/stop")!({ body: { chatId: "chat-stop" } }, backfillReply);
-    stopArchivistBackfill("chat-stop");
+    await backfillPosts.get("/loresmith/backfill/stop")!({ body: { chatId: "chat-stop" } }, backfillReply);
+    stopLoresmithBackfill("chat-stop");
     assert.equal(backfillCode, 200);
     assert.equal(
-      (await getArchivistBackfillStatus("chat-stop")).job!.status,
+      (await getLoresmithBackfillStatus("chat-stop")).job!.status,
       "stopped",
       "Stop is immediate while the model is pending",
     );
-    await backfillPosts.get("/archivist/backfill")!({ body: { chatId: "chat-stop" } }, backfillReply);
+    await backfillPosts.get("/loresmith/backfill")!({ body: { chatId: "chat-stop" } }, backfillReply);
     assert.equal(backfillCode, 202, "a stopped job can be replaced before its model settles");
-    stopArchivistBackfill("chat-stop");
+    stopLoresmithBackfill("chat-stop");
     held.finish();
     await runInBackgroundQueue(async () => {});
     assert.equal((await waitBackfill("chat-stop")).job!.status, "stopped");
     assert.equal(modelCalls.length, callsBeforeStop, "Stop never starts another window");
     assert.equal(stateOf("chat-stop").processed.length, 24, "an aborted model call adds no reads");
-    const routedStatus = (await backfillGets.get("/archivist/backfill")!(
+    const routedStatus = (await backfillGets.get("/loresmith/backfill")!(
       { query: { chatId: "chat-stop" } },
       backfillReply,
     )) as { olderUnread: number };
@@ -761,47 +761,47 @@ async function main() {
 
     await bindBackfillChat("chat-stop-all");
     const heldStopAll = holdModel();
-    startArchivistBackfill("chat-stop-all");
+    startLoresmithBackfill("chat-stop-all");
     await heldStopAll.called;
-    const stoppingAll = stopArchivist();
+    const stoppingAll = stopLoresmith();
     assert.equal(
-      (await getArchivistBackfillStatus("chat-stop-all")).job!.status,
+      (await getLoresmithBackfillStatus("chat-stop-all")).job!.status,
       "stopped",
       "deactivation marks pending jobs stopped immediately",
     );
     heldStopAll.finish();
     await stoppingAll;
-    resumeArchivist();
+    resumeLoresmith();
 
     await bindBackfillChat("chat-backfill-failure");
     answer = () => new Error("Backfill provider failure");
-    startArchivistBackfill("chat-backfill-failure");
+    startLoresmithBackfill("chat-backfill-failure");
     const failedBackfill = await waitBackfill("chat-backfill-failure");
     assert.equal(failedBackfill.job!.status, "failed");
     assert.equal(failedBackfill.job!.detail, "Backfill provider failure");
     assert.equal(stateOf("chat-backfill-failure").failedAt, null);
-    const failedBackfillLog = (await listArchivistRuns()).find(
+    const failedBackfillLog = (await listLoresmithRuns()).find(
       (run) => run.chatId === "chat-backfill-failure" && run.status === "failed",
     )!;
     assert.equal(failedBackfillLog.trigger, "backfill");
     answer = () => emptyAnswer;
     messages.push(message("after-failure", "assistant", "Normal work still runs."));
     assert.equal(
-      (await runArchivist("chat-backfill-failure")).status,
+      (await runLoresmith("chat-backfill-failure")).status,
       "done",
       "backfill failure causes no auto cooldown",
     );
     messages.push(message("manual-after-failure", "assistant", "Run now also runs."));
-    assert.equal((await runArchivist("chat-backfill-failure", { force: true })).status, "done");
+    assert.equal((await runLoresmith("chat-backfill-failure", { force: true })).status, "done");
 
     await bindBackfillChat("chat-empty-error");
     answer = () => new Error("");
-    startArchivistBackfill("chat-empty-error");
+    startLoresmithBackfill("chat-empty-error");
     assert.equal((await waitBackfill("chat-empty-error")).job!.detail, "Backfill failed");
 
     // Aborting as the model answers prevents proposal, automatic, state, and log writes.
     await bindBackfillChat("chat-abort-answer");
-    await saveSettings(documents, { archivist: { mode: "automatic" } });
+    await saveSettings(documents, { loresmith: { mode: "automatic" } });
     const abortController = new AbortController();
     const beforeAbortDocs = structuredClone([...documents.docs]);
     const beforeAbortBooks = structuredClone(books);
@@ -814,7 +814,7 @@ async function main() {
       });
     };
     try {
-      const outcome = await runArchivist("chat-abort-answer", {
+      const outcome = await runLoresmith("chat-abort-answer", {
         mode: "backfill",
         signal: abortController.signal,
         runtime,
@@ -823,9 +823,9 @@ async function main() {
       assert.deepEqual([...documents.docs], beforeAbortDocs);
       assert.deepEqual(books, beforeAbortBooks);
       assert.equal(
-        await crawlAfterArchivist({ source: "archivist", status: "applied", appliedEntryId: "syliveera" } as never),
+        await scribeAfterLoresmith({ source: "loresmith", status: "applied", appliedEntryId: "syliveera" } as never),
         null,
-        "the Crawler catch never throws when runtime is unbound",
+        "Scribe & Weaver catch never throws when runtime is unbound",
       );
     } finally {
       configureLorebookManagerRuntime(runtime);
@@ -836,12 +836,12 @@ async function main() {
       const chatId = `chat-migrate-${count}`;
       await bindBackfillChat(chatId, 10);
       const watermark = messages[7]!;
-      const doc = documents.docs.get(`archivist_state:${chatId}`)!;
+      const doc = documents.docs.get(`loresmith_state:${chatId}`)!;
       documents.docs.set(doc.id, {
         ...doc,
         data: { lastMessageId: watermark.id, lastMessageAt: watermark.createdAt, failedAt: null },
       });
-      const log = documents.docs.get(`archivist_run:${chatId}`)!;
+      const log = documents.docs.get(`loresmith_run:${chatId}`)!;
       documents.docs.set(log.id, {
         ...log,
         data: {
@@ -854,9 +854,9 @@ async function main() {
             : [],
         },
       });
-      assert.equal((await getArchivistBackfillStatus(chatId)).olderUnread, count ? 3 : 7);
+      assert.equal((await getLoresmithBackfillStatus(chatId)).olderUnread, count ? 3 : 7);
       assert.equal(stateOf(chatId).processed, undefined, "GET migrates in memory only");
-      const migrated = await runArchivist(chatId, { force: true });
+      const migrated = await runLoresmith(chatId, { force: true });
       assert.equal(migrated.run!.messageCount, 2);
       assert.ok(!migrated.run!.detail?.includes("First run"));
       assert.equal(stateOf(chatId).processed.length, (count || 1) + 2);
@@ -868,18 +868,18 @@ async function main() {
       const chatId = `chat-migrate-visible-${hidden}`;
       await bindBackfillChat(chatId, 10);
       const watermark = messages[7]!;
-      const doc = documents.docs.get(`archivist_state:${chatId}`)!;
+      const doc = documents.docs.get(`loresmith_state:${chatId}`)!;
       documents.docs.set(doc.id, { ...doc, data: { lastMessageId: watermark.id, lastMessageAt: watermark.createdAt } });
-      const log = documents.docs.get(`archivist_run:${chatId}`)!;
+      const log = documents.docs.get(`loresmith_run:${chatId}`)!;
       documents.docs.set(log.id, {
         ...log,
         data: { runs: [{ at: watermark.createdAt, status: "done", messageCount: 3 }] },
       });
       if (hidden) messages[7] = { ...watermark, extra: { hiddenFromAI: true } };
-      await saveSettings(documents, { archivist: { readBehind: 5 } });
+      await saveSettings(documents, { loresmith: { readBehind: 5 } });
       const firstRead = hidden ? 4 : 5;
-      assert.equal((await getArchivistBackfillStatus(chatId)).olderUnread, firstRead);
-      await runArchivist(chatId, { mode: "backfill" });
+      assert.equal((await getLoresmithBackfillStatus(chatId)).olderUnread, firstRead);
+      await runLoresmith(chatId, { mode: "backfill" });
       assert.equal(stateOf(chatId).forwardFrom.id, `history:${firstRead}`);
       assert.deepEqual(
         stateOf(chatId).processed.slice(0, 3),
@@ -890,82 +890,82 @@ async function main() {
     // An id-only boundary survives a write and the following read with an empty timestamp.
     await bindBackfillChat("chat-empty-at", 4);
     messages = messages.map((item) => ({ ...item, createdAt: "" }));
-    const emptyAtDoc = documents.docs.get("archivist_state:chat-empty-at")!;
+    const emptyAtDoc = documents.docs.get("loresmith_state:chat-empty-at")!;
     documents.docs.set(emptyAtDoc.id, { ...emptyAtDoc, data: { lastMessageId: messages[1]!.id } });
-    documents.docs.delete("archivist_run:chat-empty-at");
-    assert.equal((await runArchivist("chat-empty-at", { force: true })).run!.messageCount, 2);
+    documents.docs.delete("loresmith_run:chat-empty-at");
+    assert.equal((await runLoresmith("chat-empty-at", { force: true })).run!.messageCount, 2);
     assert.deepEqual(stateOf("chat-empty-at").forwardFrom, { id: "history:1", at: "" });
-    assert.equal((await runArchivist("chat-empty-at", { force: true })).status, "nothing_new");
-    assert.equal((await getArchivistBackfillStatus("chat-empty-at")).olderUnread, 1);
+    assert.equal((await runLoresmith("chat-empty-at", { force: true })).status, "nothing_new");
+    assert.equal((await getLoresmithBackfillStatus("chat-empty-at")).olderUnread, 1);
 
     await bindBackfillChat("chat-missing-watermark", 10);
     const gone = messages[7]!;
-    const legacyDoc = documents.docs.get("archivist_state:chat-missing-watermark")!;
+    const legacyDoc = documents.docs.get("loresmith_state:chat-missing-watermark")!;
     documents.docs.set(legacyDoc.id, { ...legacyDoc, data: { lastMessageId: gone.id, lastMessageAt: gone.createdAt } });
-    const legacyLog = documents.docs.get("archivist_run:chat-missing-watermark")!;
+    const legacyLog = documents.docs.get("loresmith_run:chat-missing-watermark")!;
     documents.docs.set(legacyLog.id, {
       ...legacyLog,
       data: { runs: [{ at: gone.createdAt, status: "done", messageCount: 5 }] },
     });
     messages = messages.filter((m) => m.id !== gone.id);
-    assert.equal((await getArchivistBackfillStatus("chat-missing-watermark")).olderUnread, 2);
-    assert.equal((await runArchivist("chat-missing-watermark", { force: true })).run!.messageCount, 2);
+    assert.equal((await getLoresmithBackfillStatus("chat-missing-watermark")).olderUnread, 2);
+    assert.equal((await runLoresmith("chat-missing-watermark", { force: true })).run!.messageCount, 2);
     assert.equal(stateOf("chat-missing-watermark").forwardFrom.id, "history:2");
 
     await bindBackfillChat("chat-zero-hidden", 10);
     const hiddenWatermark = messages[7]!;
-    const zeroDoc = documents.docs.get("archivist_state:chat-zero-hidden")!;
+    const zeroDoc = documents.docs.get("loresmith_state:chat-zero-hidden")!;
     documents.docs.set(zeroDoc.id, {
       ...zeroDoc,
       data: { lastMessageId: hiddenWatermark.id, lastMessageAt: hiddenWatermark.createdAt },
     });
-    documents.docs.delete("archivist_run:chat-zero-hidden");
+    documents.docs.delete("loresmith_run:chat-zero-hidden");
     messages[7] = { ...hiddenWatermark, extra: { hiddenFromAI: true } };
-    assert.equal((await getArchivistBackfillStatus("chat-zero-hidden")).olderUnread, 7);
-    await runArchivist("chat-zero-hidden", { force: true });
+    assert.equal((await getLoresmithBackfillStatus("chat-zero-hidden")).olderUnread, 7);
+    await runLoresmith("chat-zero-hidden", { force: true });
     assert.equal(stateOf("chat-zero-hidden").forwardFrom.id, hiddenWatermark.id);
     assert.ok(stateOf("chat-zero-hidden").processed.includes(`${hiddenWatermark.id}:0`));
 
     // Backfill keeps its position even after the bounded processed-key history loses older reads.
     await bindBackfillChat("chat-cursor-capacity", 20_060);
-    const capacityDoc = documents.docs.get("archivist_state:chat-cursor-capacity")!;
+    const capacityDoc = documents.docs.get("loresmith_state:chat-cursor-capacity")!;
     const capacityState = stateOf("chat-cursor-capacity");
     capacityDoc.data = {
       ...capacityState,
       backfillCursor: { id: messages[19_999]!.id, at: messages[19_999]!.createdAt },
       processed: [...messages.slice(0, 20_000).map((m) => `${m.id}:0`), ...capacityState.processed],
     };
-    assert.equal((await getArchivistBackfillStatus("chat-cursor-capacity")).olderUnread, 36);
-    await runArchivist("chat-cursor-capacity", { mode: "backfill" });
+    assert.equal((await getLoresmithBackfillStatus("chat-cursor-capacity")).olderUnread, 36);
+    await runLoresmith("chat-cursor-capacity", { mode: "backfill" });
     assert.equal(stateOf("chat-cursor-capacity").backfillCursor!.id, "history:20023");
     assert.equal(stateOf("chat-cursor-capacity").processed.length, 20_000);
     assert.ok(!stateOf("chat-cursor-capacity").processed.includes("history:0:0"));
     // Simulate restarting the scheduler with only persisted documents and fewer retained read keys.
-    await stopArchivist();
-    resumeArchivist();
+    await stopLoresmith();
+    resumeLoresmith();
     stateOf("chat-cursor-capacity").processed = capacityState.processed;
-    assert.equal((await getArchivistBackfillStatus("chat-cursor-capacity")).olderUnread, 12);
-    startArchivistBackfill("chat-cursor-capacity");
+    assert.equal((await getLoresmithBackfillStatus("chat-cursor-capacity")).olderUnread, 12);
+    startLoresmithBackfill("chat-cursor-capacity");
     const cursorFinished = await waitBackfill("chat-cursor-capacity");
     assert.equal(cursorFinished.job!.status, "done");
     assert.equal(cursorFinished.olderUnread, 0);
     assert.equal(stateOf("chat-cursor-capacity").backfillCursor!.id, "history:20035");
-    assert.equal((await runArchivist("chat-cursor-capacity", { mode: "backfill" })).status, "nothing_new");
+    assert.equal((await runLoresmith("chat-cursor-capacity", { mode: "backfill" })).status, "nothing_new");
 
     // Switching swipes on an un-evicted message behind the backfill cursor still becomes unread without regressing cursor.
     await bindBackfillChat("chat-cursor-swipe");
-    startArchivistBackfill("chat-cursor-swipe");
+    startLoresmithBackfill("chat-cursor-swipe");
     const swipeFilled = await waitBackfill("chat-cursor-swipe");
     assert.equal(swipeFilled.olderUnread, 0);
     const cursorBeforeSwipe = structuredClone(stateOf("chat-cursor-swipe").backfillCursor);
     messages[5] = { ...messages[5]!, activeSwipeIndex: 1, content: "History 5 swipe 1" };
-    assert.equal((await getArchivistBackfillStatus("chat-cursor-swipe")).olderUnread, 1);
-    const swipeBackfill = await runArchivist("chat-cursor-swipe", { mode: "backfill" });
+    assert.equal((await getLoresmithBackfillStatus("chat-cursor-swipe")).olderUnread, 1);
+    const swipeBackfill = await runLoresmith("chat-cursor-swipe", { mode: "backfill" });
     assert.equal(swipeBackfill.status, "done");
     assert.equal(swipeBackfill.run!.messageCount, 1);
     assert.ok(stateOf("chat-cursor-swipe").processed.includes("history:5:1"));
     assert.deepEqual(stateOf("chat-cursor-swipe").backfillCursor, cursorBeforeSwipe);
-    assert.equal((await getArchivistBackfillStatus("chat-cursor-swipe")).olderUnread, 0);
+    assert.equal((await getLoresmithBackfillStatus("chat-cursor-swipe")).olderUnread, 0);
 
     // A concurrent writer advances farther while this window is in flight: neither index nor time regresses.
     for (const by of ["index", "timestamp"] as const) {
@@ -974,7 +974,7 @@ async function main() {
       const newer = { id: by === "index" ? messages[30]!.id : "deleted-message", at: messages[35]!.createdAt };
       let conflicted = false;
       documents.update = async (input) => {
-        if (input.id === `archivist_state:${chatId}` && !conflicted) {
+        if (input.id === `loresmith_state:${chatId}` && !conflicted) {
           conflicted = true;
           const doc = documents.docs.get(input.id)!;
           documents.docs.set(input.id, {
@@ -987,10 +987,10 @@ async function main() {
         return originalUpdate(input);
       };
       try {
-        await runArchivist(chatId, { mode: "backfill" });
+        await runLoresmith(chatId, { mode: "backfill" });
         assert.ok(conflicted);
         assert.deepEqual(stateOf(chatId).backfillCursor, newer);
-        const pending = (await getArchivistBackfillStatus(chatId)).olderUnread;
+        const pending = (await getLoresmithBackfillStatus(chatId)).olderUnread;
         assert.equal(pending, by === "index" ? 5 : 0);
       } finally {
         documents.update = originalUpdate;
@@ -1000,13 +1000,13 @@ async function main() {
     // Cursor advancement alone is progress, even when the store retains no new processed keys.
     await bindBackfillChat("chat-cursor-only");
     documents.update = async (input) => {
-      if (input.id === "archivist_state:chat-cursor-only") {
+      if (input.id === "loresmith_state:chat-cursor-only") {
         return originalUpdate({ ...input, data: { ...input.data, processed: stateOf("chat-cursor-only").processed } });
       }
       return originalUpdate(input);
     };
     try {
-      startArchivistBackfill("chat-cursor-only");
+      startLoresmithBackfill("chat-cursor-only");
       const cursorOnly = await waitBackfill("chat-cursor-only");
       assert.equal(cursorOnly.job!.status, "done");
       assert.equal(cursorOnly.job!.windowsDone, 2);
@@ -1019,13 +1019,13 @@ async function main() {
     // A host that reports success without saving read keys must not cause a hot backfill loop.
     await bindBackfillChat("chat-no-progress");
     documents.update = async (input) => {
-      if (input.id === "archivist_state:chat-no-progress") {
+      if (input.id === "loresmith_state:chat-no-progress") {
         return originalUpdate({ ...input, data: stateOf("chat-no-progress") });
       }
       return originalUpdate(input);
     };
     try {
-      startArchivistBackfill("chat-no-progress");
+      startLoresmithBackfill("chat-no-progress");
       const noProgress = await waitBackfill("chat-no-progress");
       assert.equal(noProgress.job!.status, "failed");
       assert.equal(noProgress.job!.windowsDone, 1);
@@ -1045,14 +1045,14 @@ async function main() {
         return messages;
       };
       documents.update = async (input) => {
-        if (phase === "after-write" && input.id === `archivist_state:${chatId}`) {
+        if (phase === "after-write" && input.id === `loresmith_state:${chatId}`) {
           messages = messages.slice(36);
           return originalUpdate({ ...input, data: stateOf(chatId) });
         }
         return originalUpdate(input);
       };
       try {
-        startArchivistBackfill(chatId);
+        startLoresmithBackfill(chatId);
         const vanished = await waitBackfill(chatId);
         assert.equal(vanished.job!.status, "done");
         assert.equal(vanished.olderUnread, 0);
@@ -1065,13 +1065,13 @@ async function main() {
 
     // Backfill ignores automatic scheduling gates while retaining any existing cooldown and watermark.
     await bindBackfillChat("chat-bypass");
-    const bypassDoc = documents.docs.get("archivist_state:chat-bypass")!;
+    const bypassDoc = documents.docs.get("loresmith_state:chat-bypass")!;
     const failedAt = new Date().toISOString();
     documents.docs.set(bypassDoc.id, { ...bypassDoc, data: { ...stateOf("chat-bypass"), failedAt } });
-    await saveSettings(documents, { archivist: { mode: "off", everyNTurns: 99 } });
+    await saveSettings(documents, { loresmith: { mode: "off", everyNTurns: 99 } });
     metadata = { enableAgents: false, activeAgentIds: [] };
     messages.push(message("pending-user", "user", "The reply is still pending."));
-    startArchivistBackfill("chat-bypass");
+    startLoresmithBackfill("chat-bypass");
     assert.equal((await waitBackfill("chat-bypass")).olderUnread, 0);
     assert.equal(stateOf("chat-bypass").failedAt, failedAt);
     assert.equal(stateOf("chat-bypass").lastMessageId, "history:59");
@@ -1081,7 +1081,7 @@ async function main() {
     await bindBackfillChat("chat-hidden-boundary", 3);
     messages[0] = { ...messages[0]!, createdAt: messages[1]!.createdAt };
     messages[1] = { ...messages[1]!, extra: { hiddenFromAI: true } };
-    const hiddenBoundaryDoc = documents.docs.get("archivist_state:chat-hidden-boundary")!;
+    const hiddenBoundaryDoc = documents.docs.get("loresmith_state:chat-hidden-boundary")!;
     documents.docs.set(hiddenBoundaryDoc.id, {
       ...hiddenBoundaryDoc,
       data: {
@@ -1090,29 +1090,29 @@ async function main() {
         processed: ["history:1:0", "history:2:0"],
       },
     });
-    assert.equal((await getArchivistBackfillStatus("chat-hidden-boundary")).olderUnread, 1);
-    assert.equal((await runArchivist("chat-hidden-boundary", { force: true })).status, "nothing_new");
+    assert.equal((await getLoresmithBackfillStatus("chat-hidden-boundary")).olderUnread, 1);
+    assert.equal((await runLoresmith("chat-hidden-boundary", { force: true })).status, "nothing_new");
 
     // Fresh/imported chats without a Run now boundary (forwardFrom === null) expose unread history for Backfill.
     await setChatCompendiumBinding(documents, "chat-no-forward", compendium.id);
     await refreshLiveClaims();
     messages = Array.from({ length: 40 }, (_, i) => message(`nofwd:${i}`, "assistant", `Older history ${i}.`));
     answer = () => emptyAnswer;
-    const noFwdBefore = await getArchivistBackfillStatus("chat-no-forward");
+    const noFwdBefore = await getLoresmithBackfillStatus("chat-no-forward");
     assert.equal(noFwdBefore.olderUnread, 40);
     assert.ok(noFwdBefore.windowsEstimated > 0);
-    startArchivistBackfill("chat-no-forward");
+    startLoresmithBackfill("chat-no-forward");
     const noFwdAfter = await waitBackfill("chat-no-forward");
     assert.equal(noFwdAfter.job?.status, "done");
     assert.equal(noFwdAfter.olderUnread, 0);
 
     // Binding and model-host preconditions are checked synchronously before starting a job.
-    await backfillPosts.get("/archivist/backfill")!({ body: { chatId: "unbound-chat" } }, backfillReply);
+    await backfillPosts.get("/loresmith/backfill")!({ body: { chatId: "unbound-chat" } }, backfillReply);
     assert.equal(backfillCode, 400);
     const languageModels = runtime.languageModels;
     runtime.languageModels = undefined;
     try {
-      await backfillPosts.get("/archivist/backfill")!({ body: { chatId: "chat-bypass" } }, backfillReply);
+      await backfillPosts.get("/loresmith/backfill")!({ body: { chatId: "chat-bypass" } }, backfillReply);
       assert.equal(backfillCode, 501);
     } finally {
       runtime.languageModels = languageModels;
@@ -1120,7 +1120,7 @@ async function main() {
 
     // The processed-key cap evicts the earliest saved keys while retaining newly read keys.
     await bindBackfillChat("chat-key-cap", 2);
-    const capDoc = documents.docs.get("archivist_state:chat-key-cap")!;
+    const capDoc = documents.docs.get("loresmith_state:chat-key-cap")!;
     documents.docs.set(capDoc.id, {
       ...capDoc,
       data: {
@@ -1130,37 +1130,37 @@ async function main() {
       },
     });
     messages.push(message("cap-new", "assistant", "New capped read."));
-    await runArchivist("chat-key-cap", { force: true });
+    await runLoresmith("chat-key-cap", { force: true });
     assert.equal(stateOf("chat-key-cap").processed.length, 20_000);
     assert.ok(!stateOf("chat-key-cap").processed.includes("history:0:0"));
     assert.ok(stateOf("chat-key-cap").processed.includes("cap-new:0"));
 
     // Long messages hit the character limit before the count limit; the job stops at 40 windows.
     await bindBackfillChat("chat-long-backfill", 65, (i) => `Long ${i}:` + "x".repeat(16_000));
-    const longStatus = await getArchivistBackfillStatus("chat-long-backfill");
+    const longStatus = await getLoresmithBackfillStatus("chat-long-backfill");
     assert.equal(longStatus.olderUnread, 64);
     assert.equal(longStatus.windowsEstimated, 64);
-    startArchivistBackfill("chat-long-backfill");
+    startLoresmithBackfill("chat-long-backfill");
     const capped = await waitBackfill("chat-long-backfill");
     assert.equal(capped.job!.windowsDone, 40);
     assert.match(capped.job!.detail!, /safety cap of 40 windows/);
     assert.equal(capped.olderUnread, 24);
     assert.equal(
-      (await listArchivistRuns()).filter((run) => run.chatId === "chat-long-backfill").length,
+      (await listLoresmithRuns()).filter((run) => run.chatId === "chat-long-backfill").length,
       41,
       "expanded log retains the normal run",
     );
 
     await bindBackfillChat("chat-exact-cap", 41, (i) => `Long ${i}:` + "x".repeat(16_000));
-    startArchivistBackfill("chat-exact-cap");
+    startLoresmithBackfill("chat-exact-cap");
     const exactCap = await waitBackfill("chat-exact-cap");
     assert.equal(exactCap.job!.windowsDone, 40);
     assert.equal(exactCap.job!.status, "done");
     assert.equal(exactCap.job!.detail, undefined);
     assert.equal(exactCap.olderUnread, 0);
 
-    // Automatic uses the same write and Crawler paths, while approval and duplicate creates stay in Review.
-    await saveSettings(documents, { archivist: { mode: "automatic", everyNTurns: 1, readBehind: 0 } });
+    // Automatic uses the same write and Scribe & Weaver paths, while approval and duplicate creates stay in Review.
+    await saveSettings(documents, { loresmith: { mode: "automatic", everyNTurns: 1, readBehind: 0 } });
     await setChatCompendiumBinding(documents, "chat-auto", compendium.id);
     await refreshLiveClaims();
     const autoEntry = () => books[0]!.entries.find((entry) => entry.id === "syliveera")!;
@@ -1177,20 +1177,20 @@ async function main() {
       });
     const realSetTimeout = globalThis.setTimeout;
     let scheduledCrawls = 0;
-    // Shorten only the Crawler's production debounce, proving Automatic schedules it without a test calling it.
+    // Shorten only Scribe & Weaver's production debounce, proving Automatic schedules it without a test calling it.
     globalThis.setTimeout = ((callback: () => void, delay?: number, ...args: unknown[]) => {
       if (delay === 20_000) scheduledCrawls += 1;
       return realSetTimeout(callback, delay === 20_000 ? 0 : delay, ...args);
     }) as typeof setTimeout;
-    let autoRun: Awaited<ReturnType<typeof runArchivist>>;
+    let autoRun: Awaited<ReturnType<typeof runLoresmith>>;
     try {
-      autoRun = await runArchivist("chat-auto");
+      autoRun = await runLoresmith("chat-auto");
       answer = () => JSON.stringify({ entries: [] });
       await new Promise<void>((resolve) => setImmediate(resolve));
     } finally {
       globalThis.setTimeout = realSetTimeout;
     }
-    assert.equal(scheduledCrawls, 1, "Automatic invoked the after-Archivist Crawler hook");
+    assert.equal(scheduledCrawls, 1, "Automatic invoked the after-Loresmith Scribe & Weaver hook");
     const automatic = (await listProposals(documents)).find((proposal) => proposal.id === autoRun.run!.proposalIds[0])!;
     assert.equal(automatic.status, "applied");
     assert.equal(automatic.appliedBy, "automatic");
@@ -1201,13 +1201,13 @@ async function main() {
     assert.ok(!(await listProposals(documents, "pending")).some((proposal) => proposal.id === automatic.id));
     assert.ok(autoRun.run!.skipped.some((item) => item.why === "locked"));
 
-    for (let attempt = 0; attempt < 20 && (await listCrawlerRuns()).length === 0; attempt++) {
+    for (let attempt = 0; attempt < 20 && (await listScribeRuns()).length === 0; attempt++) {
       await new Promise((resolve) => realSetTimeout(resolve, 10));
     }
-    const tidied = (await listCrawlerRuns())[0];
-    assert.equal(tidied?.trigger, "after_archivist");
+    const tidied = (await listScribeRuns())[0];
+    assert.equal(tidied?.trigger, "after_loresmith");
     assert.deepEqual(tidied?.entryIds, ["syliveera"]);
-    assert.equal((await listCrawlerRuns()).filter((run) => run.trigger === "after_archivist").length, 1);
+    assert.equal((await listScribeRuns()).filter((run) => run.trigger === "after_loresmith").length, 1);
     assert.equal((await undoProposal(runtime, automatic.id)).status, "undone");
     assert.equal(autoEntry().content, beforeAuto);
     await assert.rejects(
@@ -1234,7 +1234,7 @@ async function main() {
           creates: [],
         });
       };
-      const approval = await runArchivist("chat-auto");
+      const approval = await runLoresmith("chat-auto");
       const waiting = (await listProposals(documents, "pending")).find((proposal) =>
         approval.run!.proposalIds.includes(proposal.id),
       )!;
@@ -1253,7 +1253,7 @@ async function main() {
           { name: "Neris", category: "character", fields: [{ field: "Role", value: "Fae scout" }] },
         ],
       });
-    const creations = await runArchivist("chat-auto");
+    const creations = await runLoresmith("chat-auto");
     const createdProposals = (await listProposals(documents)).filter((proposal) =>
       creations.run!.proposalIds.includes(proposal.id),
     );
@@ -1264,7 +1264,7 @@ async function main() {
     assert.equal(createdAuto.before, null);
     assert.equal(createdAuto.after!.content, "Role: Fae scout");
     answer = () => JSON.stringify({ entries: [] });
-    await crawlAfterArchivist(createdAuto, { waitMs: 0 });
+    await scribeAfterLoresmith(createdAuto, { waitMs: 0 });
     const neris = books[1]!.entries.find((entry) => entry.id === createdAuto.appliedEntryId)!;
     neris.keys = ["Neris", "Scout"];
     await assert.rejects(
@@ -1285,7 +1285,7 @@ async function main() {
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { content: "Manual content.", keys: ["Syliveera", "Queen"], relationships: { unseelie: "member_of" } },
-      source: "archivist",
+      source: "loresmith",
     });
     const oldKeys = structuredClone(autoEntry().keys);
     const manuallyApplied = await applyProposal(runtime, manual.id);
@@ -1302,7 +1302,7 @@ async function main() {
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { newFacts: ["Syliveera owns a boat."] },
-      source: "archivist",
+      source: "loresmith",
     });
     const legacyFolded = await appendProposalFieldEdits(
       documents,
@@ -1361,7 +1361,7 @@ async function main() {
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { description: "A route edit" },
-      source: "archivist",
+      source: "loresmith",
     });
     for (const revision of [undefined, "1", NaN, Infinity]) {
       for (const fields of [{ patch: {} }, { extraLinks: [] }]) {
@@ -1409,7 +1409,7 @@ async function main() {
     assert.deepEqual(routeTarget, { ...targetBefore, relationships: targetBefore.relationships ?? {} });
 
     // Empty sheets use prose, including lore/concept and unknown categories; event uses quest fields.
-    await saveSettings(documents, { archivist: { mode: "suggest" }, sheets: { character: [] } });
+    await saveSettings(documents, { loresmith: { mode: "suggest" }, sheets: { character: [] } });
     await setChatCompendiumBinding(documents, "chat-prose", compendium.id);
     await refreshLiveClaims();
     messages = [
@@ -1432,7 +1432,7 @@ async function main() {
           { name: "Namebinding", category: "unknown", content: "Names can be bound." },
         ],
       });
-    const proseRun = await runArchivist("chat-prose", { force: true });
+    const proseRun = await runLoresmith("chat-prose", { force: true });
     const proseProposals = (await listProposals(documents)).filter((proposal) =>
       proseRun.run!.proposalIds.includes(proposal.id),
     );
@@ -1448,7 +1448,7 @@ async function main() {
     // A real activation without live-retrieval APIs still loads bindings and owns Backfill's lifecycle.
     await bindBackfillChat("chat-old-engine");
     resetLiveClaims();
-    await stopArchivist();
+    await stopLoresmith();
     const deactivate = await activate({
       api: {
         runtime,
@@ -1458,7 +1458,7 @@ async function main() {
       },
     });
     const deactivationHeld = holdModel();
-    startArchivistBackfill("chat-old-engine");
+    startLoresmithBackfill("chat-old-engine");
     await deactivationHeld.called;
     const deactivationCalls = modelCalls.length;
     deactivate(); // The global runtime is unbound immediately, before the fake model finishes.
@@ -1469,20 +1469,20 @@ async function main() {
     assert.equal((await waitBackfill("chat-old-engine")).job!.status, "stopped");
     assert.equal(modelCalls.length, deactivationCalls);
     assert.equal(stateOf("chat-old-engine").processed.length, 24);
-    resumeArchivist();
+    resumeLoresmith();
 
     // ── The contributor arms the job on a real turn, never on a preview; stopping clears it. ──
-    await saveSettings(documents, { archivist: { mode: "suggest" } });
+    await saveSettings(documents, { loresmith: { mode: "suggest" } });
     const request = { chatId: "chat-1", chatMeta: JSON.parse(ADDED) as Record<string, unknown>, mode: "roleplay" };
     await provideLoreText({ ...request, previewOnly: true });
-    assert.equal(isArchivistArmed("chat-1"), false, "a Peek arms nothing");
+    assert.equal(isLoresmithArmed("chat-1"), false, "a Peek arms nothing");
     await provideLoreText(request);
-    assert.equal(isArchivistArmed("chat-1"), true);
-    await stopArchivist();
-    assert.equal(isArchivistArmed("chat-1"), false);
-    armArchivist("chat-1");
-    assert.equal(isArchivistArmed("chat-1"), false, "nothing arms after deactivation");
-    resumeArchivist();
+    assert.equal(isLoresmithArmed("chat-1"), true);
+    await stopLoresmith();
+    assert.equal(isLoresmithArmed("chat-1"), false);
+    armLoresmith("chat-1");
+    assert.equal(isLoresmithArmed("chat-1"), false, "nothing arms after deactivation");
+    resumeLoresmith();
 
     // Slice C1: Persona stub uses stubSheetFields; custom category & sheets work end-to-end;
     // Review-mode backfill overlays pending fieldEdits + protects existing Currently; automatic rejects stale edits.
@@ -1511,7 +1511,7 @@ async function main() {
       excludeRecursion: false,
       preventRecursion: false,
     };
-    const personaPrompt = archivistUserPrompt([personaStubEntry], [], [message("p1", "user", "Hi")]);
+    const personaPrompt = loresmithUserPrompt([personaStubEntry], [], [message("p1", "user", "Hi")]);
     assert.match(personaPrompt, /c1 sheet: [^\n]*Aliases, Role, Affiliation/, "Persona stub uses full stubSheetFields");
 
     await saveSettings(documents, {
@@ -1529,7 +1529,7 @@ async function main() {
         ],
       },
       sheets: { chronicle: ["Era", "Recorder"] },
-      archivist: { mode: "suggest", everyNTurns: 1, readBehind: 0 },
+      loresmith: { mode: "suggest", everyNTurns: 1, readBehind: 0 },
     });
     await setChatCompendiumBinding(documents, "chat-c1", compendium.id);
     await refreshLiveClaims();
@@ -1540,10 +1540,10 @@ async function main() {
       message("c1-old-2", "assistant", "Wait, Syliveera used to scout Black Reef too."),
       message("c1-live", "assistant", "Now she sails."),
     ];
-    documents.docs.set("archivist_state:chat-c1", {
-      id: "archivist_state:chat-c1",
+    documents.docs.set("loresmith_state:chat-c1", {
+      id: "loresmith_state:chat-c1",
       packageId: "lorebook-manager",
-      kind: "archivist_state",
+      kind: "loresmith_state",
       name: "state",
       description: "",
       revision: 1,
@@ -1565,7 +1565,7 @@ async function main() {
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { fieldEdits: [{ field: "Role", from: "Knight", to: "Harbor Captain" }] },
-      source: "archivist",
+      source: "loresmith",
       chatId: "chat-c1",
     });
     let backfillSeenSystem = "";
@@ -1596,7 +1596,7 @@ async function main() {
         ],
       });
     };
-    const backfillRes = await runArchivist("chat-c1", { mode: "backfill" });
+    const backfillRes = await runLoresmith("chat-c1", { mode: "backfill" });
     assert.equal(backfillRes.status, "done");
     assert.match(backfillSeenSystem, /chronicle/, "custom category passed to prompt");
     assert.match(backfillSeenUser, /<mode>backfill:/);
@@ -1626,7 +1626,7 @@ async function main() {
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { fieldEdits: [{ field: "Aliases", from: null, to: "Syl" }] },
-      source: "archivist",
+      source: "loresmith",
       chatId: "chat-c1",
     });
     syl.content =
@@ -1636,15 +1636,15 @@ async function main() {
       /Field changed since this suggestion was made/,
     );
   } finally {
-    await stopArchivist();
-    resumeArchivist();
+    await stopLoresmith();
+    resumeLoresmith();
     resetLiveClaims();
     release();
   }
 }
 
 main()
-  .then(() => console.log("lorebook-manager-archivist.regression: all assertions passed"))
+  .then(() => console.log("lorebook-manager-loresmith.regression: all assertions passed"))
   .catch((error) => {
     console.error(error);
     process.exitCode = 1;

@@ -314,7 +314,7 @@ function findMatchingKey(entry: LmEntryNode, text: string): string | null {
 
 /**
  * When an entry is primed by an active linked parent/card, the primary key is treated as satisfied so its secondary
- * keys can act as direct trigger conditions (for example, "Kitty - Abilities" needing only "phase" while Kitty is
+ * keys can act as direct trigger conditions (for example, "Maren - Harbor Skills" needing only "signal" while Maren is
  * active), regardless of whether the raw entry's `selective` switch is toggled on.
  */
 function findPrimedSecondaryKey(entry: LmEntryNode, text: string): string | null {
@@ -563,7 +563,7 @@ export function simulateLorebookRetrieval(
             tokens: estimateEntryTokens({ name: entry.name, content: injectedContent }),
             tier: "card",
             score: 1,
-            reasons: [{ kind: "card_sheet", detail: `Current state of ${names}'s stub`, score: 1 }],
+            reasons: [{ kind: "card_sheet", detail: `Current state of ${names}'s linked entry`, score: 1 }],
             viaRefs: [],
           });
           continue;
@@ -601,7 +601,7 @@ export function simulateLorebookRetrieval(
           tokens: estimateEntryTokens({ name: entry.name, content: injectedContent }),
           tier: "card",
           score: 1,
-          reasons: [{ kind: "card_sheet", detail: `Current state of ${personaName}'s stub`, score: 1 }],
+          reasons: [{ kind: "card_sheet", detail: `Current state of ${personaName}'s linked entry`, score: 1 }],
           viaRefs: [],
         });
         continue;

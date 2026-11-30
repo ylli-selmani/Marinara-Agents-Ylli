@@ -958,7 +958,7 @@ export function CreateEntryModal({
             type="text"
             disabled={saving}
             value={name}
-            placeholder="e.g. X-Mansion"
+            placeholder="e.g. North Harbor"
             onChange={(event) => setName(event.target.value)}
             className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
           />

@@ -36,8 +36,8 @@ import {
   type LiveLorebookProviderRequest,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import { gateCandidates } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
-import { crawlerUserPrompt } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/crawler.js";
-import { runArchivist } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/archivist.js";
+import { scribeUserPrompt } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/scribe-weaver.js";
+import { runLoresmith } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/loresmith.js";
 import {
   createCompendium,
   setChatCompendiumBinding,
@@ -398,18 +398,18 @@ const remappedGraph = {
   edges: [{ sourceRef: card.ref, targetRef: neighbour.ref, relation: "ally_of", kind: "explicit" as const }],
 };
 assert.deepEqual(layoutGraph(linkedGraph).positions, layoutGraph(remappedGraph).positions);
-assert.ok(!crawlerUserPrompt([{ ...stub, content: "" }], (ref) => ref).includes("missing sheet lines"));
+assert.ok(!scribeUserPrompt([{ ...stub, content: "" }], (ref) => ref).includes("missing sheet lines"));
 assert.ok(
-  !crawlerUserPrompt([{ ...stub, relationships: {}, content: "" }], (ref) => ref).includes("missing sheet lines"),
+  !scribeUserPrompt([{ ...stub, relationships: {}, content: "" }], (ref) => ref).includes("missing sheet lines"),
 );
 assert.ok(
-  crawlerUserPrompt([{ ...stub, family: "lore", content: "Role: Resting" }], (ref) => ref).includes(
+  scribeUserPrompt([{ ...stub, family: "lore", content: "Role: Resting" }], (ref) => ref).includes(
     `missing sheet lines: ${LM_SHEET_TEMPLATES.character.filter((field) => field !== "Role").join(", ")}`,
   ),
 );
 
 assert.ok(
-  crawlerUserPrompt([{ ...stub, content: "Role: Resting" }], (ref) => ref, new Map(), {
+  scribeUserPrompt([{ ...stub, content: "Role: Resting" }], (ref) => ref, new Map(), {
     cardState: ["Mood"],
   }).includes(
     `missing sheet lines: ${[...LM_SHEET_TEMPLATES.character.filter((field) => field !== "Role"), "Mood"].join(", ")}`,
@@ -558,7 +558,7 @@ async function main() {
       } as never,
       {},
     );
-    const post = async (body: unknown, path = "/stubs") => {
+    const post = async (body: unknown, path = "/linked-entries") => {
       let status = 200;
       const reply: Reply = {
         code(value) {
@@ -587,7 +587,7 @@ async function main() {
       name: "Aster",
       keys: ["Aster", "Star", "Dawn", "Light"],
       tag: "character",
-      description: "Stub for the Aster card",
+      description: "Linked lore entry for the Aster card",
       content: "",
       matchWholeWords: false,
       relationships: { "char:aster": "represents" },
@@ -608,7 +608,7 @@ async function main() {
       };
       const refused = await post({ ...body, characterId: "beryl" });
       assert.equal(refused.status, 502);
-      assert.deepEqual(refused.data, { error: `The Engine refused to create the stub: ${message}` });
+      assert.deepEqual(refused.data, { error: `The Engine refused to create the linked lore entry: ${message}` });
     }
     runtime.resources.createLorebookEntry = writer;
     let started!: () => void;
@@ -656,33 +656,33 @@ async function main() {
       });
     await setChatCompendiumBinding(documents, "chat", compendium.id);
     await saveSettings(documents, {
-      archivist: { mode: "suggest", readBehind: 0 },
+      loresmith: { mode: "suggest", readBehind: 0 },
       sheets: { cardState: ["Status", "Mood"] },
     });
     await refreshLiveClaims();
-    const outcome = await runArchivist("chat", { force: true });
+    const outcome = await runLoresmith("chat", { force: true });
     assert.equal(outcome.status, "done");
     assert.equal(outcome.run?.candidateCount, 25);
     const entriesBlock = /<entries>([\s\S]*?)<\/entries>/.exec(prompt)![1]!;
-    assert.equal((entriesBlock.match(/stub of the /g) ?? []).length, 5);
+    assert.equal((entriesBlock.match(/linked lore entry of the /g) ?? []).length, 5);
     assert.ok(!entriesBlock.includes("] Farren "), "sixth active card sheet cannot bypass the stub cap");
     assert.equal((entriesBlock.match(/\] Aster /g) ?? []).length, 1, "Stage 1 stub deduped");
     assert.ok(!entriesBlock.includes("Disabled entry") && !entriesBlock.includes("Disabled book entry"));
     assert.ok(prompt.includes(`c1 sheet: ${[...LM_SHEET_TEMPLATES.character, "Status", "Mood"].join(", ")}`));
     assert.ok(
       entriesBlock.includes(
-        "stub of the Aster card: Aster's lore entry for when they are only mentioned; keep its sheet current, and never create a separate entry for Aster",
+        "linked lore entry of the Aster card: Aster's lore entry for when they are only mentioned; keep its sheet current, and never create a separate entry for Aster",
       ),
     );
     assert.equal(outcome.run?.updates, 1);
     assert.equal(outcome.run?.creates, 0);
     assert.deepEqual(
       outcome.run?.skipped.filter((skip) => skip.why.startsWith("card has")).map((skip) => skip.why),
-      ["card has a stub", "card has no stub yet"],
+      ["card has a linked lore entry", "card has no linked lore entry yet"],
     );
     const proposals = await listProposals(documents, "pending");
     const update = proposals.find((proposal) => proposal.targetEntryId === entry.id)!;
-    assert.ok(update, "Archivist update targets the active card stub");
+    assert.ok(update, "Loresmith update targets the active card linked entry");
     assert.deepEqual(
       update.patch.fieldEdits,
       [
@@ -743,7 +743,7 @@ async function main() {
     books[0]!.entries = books[0]!.entries.filter((entry) => !entry.constant);
     await setChatCompendiumBinding(documents, "stub-cap", compendium.id);
     await refreshLiveClaims();
-    const capped = await runArchivist("stub-cap", { force: true });
+    const capped = await runLoresmith("stub-cap", { force: true });
     assert.equal(capped.run?.candidateCount, 5, "Stage 1 card sheets cannot bypass the five-stub cap");
     const cappedEntries = /<entries>([\s\S]*?)<\/entries>/.exec(prompt)![1]!;
     assert.ok(!cappedEntries.includes("] Farren "));
@@ -767,7 +767,7 @@ async function main() {
       const chatId = `create-${index}`;
       await setChatCompendiumBinding(documents, chatId, compendium.id);
       await refreshLiveClaims();
-      const created = await runArchivist(chatId, { force: true });
+      const created = await runLoresmith(chatId, { force: true });
       assert.equal(created.run?.creates, 1, `${name} must survive the active-card guard`);
       assert.ok((await listProposals(documents, "pending")).some((proposal) => proposal.entryName === name));
     }
@@ -778,17 +778,17 @@ async function main() {
     }));
     await setChatCompendiumBinding(documents, "exact-card-names", compendium.id);
     await refreshLiveClaims();
-    const exact = await runArchivist("exact-card-names", { force: true });
+    const exact = await runLoresmith("exact-card-names", { force: true });
     assert.equal(exact.run?.creates, 0);
-    assert.equal(exact.run?.skipped.filter((skip) => skip.why === "card has a stub").length, 2);
+    assert.equal(exact.run?.skipped.filter((skip) => skip.why === "card has a linked lore entry").length, 2);
 
-    // D3 Persona stubs: POST /stubs supports personaId, seats onto Persona node, injects card sheet & inherits links.
+    // D3 Persona linked entries: POST /linked-entries supports personaId, seats onto Persona node, injects card sheet & inherits links.
     const personaStubRes = await post({ compendiumId: compendium.id, personaId: "fel", lorebookId: "cast" });
     assert.equal(personaStubRes.status, 200);
     const felEntry = books[0]!.entries.find((e) =>
       representedPersonaIds((e.relationships ?? {}) as Record<string, string>).includes("fel"),
     );
-    assert.ok(felEntry, "POST /stubs creates a stub entry representing persona:fel");
+    assert.ok(felEntry, "POST /linked-entries creates a linked entry representing persona:fel");
     assert.deepEqual(representedCardIds((felEntry!.relationships ?? {}) as Record<string, string>), []);
     assert.deepEqual(representedPersonaIds((felEntry!.relationships ?? {}) as Record<string, string>), ["fel"]);
     const felPayload = await buildLorebookManagerGraphPayload({

@@ -1,15 +1,15 @@
 import { normalizePlacementSettings } from "./placement.js";
 import { normalizeStopwordList } from "./retrieval.js";
 import type {
-  LmArchivistMode,
-  LmArchivistOverride,
-  LmArchivistSettings,
   LmBm25Strictness,
   LmCompendiumOverrides,
   LmCompendiumRetrievalSettings,
-  LmCrawlerSettings,
-  LmCrawlerTrigger,
+  LmLoresmithMode,
+  LmLoresmithOverride,
+  LmLoresmithSettings,
   LmRecallSettings,
+  LmScribeSettings,
+  LmScribeTrigger,
   LmSettings,
   LmStage2Gate,
 } from "./schema.js";
@@ -49,7 +49,7 @@ const LEGACY_COMPENDIUM_DEFAULTS: Readonly<
   librarianConnectionId: null,
 });
 
-export const DEFAULT_ARCHIVIST_SETTINGS: Readonly<LmArchivistSettings> = Object.freeze({
+export const DEFAULT_LORESMITH_SETTINGS: Readonly<LmLoresmithSettings> = Object.freeze({
   mode: "off",
   everyNTurns: 5,
   readBehind: 1,
@@ -57,16 +57,16 @@ export const DEFAULT_ARCHIVIST_SETTINGS: Readonly<LmArchivistSettings> = Object.
   maxTokens: 4096,
   // The Engine agents' default (DEFAULT_AGENT_TEMPERATURE); blank in Settings still means the model's own.
   temperature: 0.7,
-} satisfies LmArchivistSettings);
+} satisfies LmLoresmithSettings);
 
-export const DEFAULT_CRAWLER_SETTINGS: Readonly<LmCrawlerSettings> = Object.freeze({
-  trigger: "after_archivist",
+export const DEFAULT_SCRIBE_SETTINGS: Readonly<LmScribeSettings> = Object.freeze({
+  trigger: "after_loresmith",
   connectionId: null,
   batchSize: 20,
-  // Twice the Archivist's: 20 entries' answers plus a thinking model's reasoning cut off at 3,500 (Ylli's round 5).
+  // Twice Loresmith's: 20 entries' answers plus a thinking model's reasoning cut off at 3,500 (Ylli's round 5).
   maxTokens: 8192,
   temperature: 0.7,
-} satisfies LmCrawlerSettings);
+} satisfies LmScribeSettings);
 
 /** The defaults a fresh install resolves to, before anything is saved. Kept for the Compendium dialog's first draw. */
 export const DEFAULT_COMPENDIUM_RETRIEVAL_SETTINGS: Readonly<LmCompendiumRetrievalSettings> = Object.freeze({
@@ -75,14 +75,14 @@ export const DEFAULT_COMPENDIUM_RETRIEVAL_SETTINGS: Readonly<LmCompendiumRetriev
 });
 
 export const RECALL_SETTING_KEYS = Object.keys(DEFAULT_RECALL_SETTINGS) as Array<keyof LmRecallSettings>;
-export const ARCHIVIST_OVERRIDE_KEYS = ["mode", "everyNTurns"] as const satisfies ReadonlyArray<
-  keyof LmArchivistSettings
+export const LORESMITH_OVERRIDE_KEYS = ["mode", "everyNTurns"] as const satisfies ReadonlyArray<
+  keyof LmLoresmithSettings
 >;
 
 const STAGE2_GATES: readonly LmStage2Gate[] = ["instant", "decision", "librarian"];
 const BM25_STRICTNESS: readonly LmBm25Strictness[] = ["loose", "normal", "strict"];
-const ARCHIVIST_MODES: readonly LmArchivistMode[] = ["off", "suggest", "automatic"];
-const CRAWLER_TRIGGERS: readonly LmCrawlerTrigger[] = ["after_archivist", "on_demand"];
+const LORESMITH_MODES: readonly LmLoresmithMode[] = ["off", "suggest", "automatic"];
+const SCRIBE_TRIGGERS: readonly LmScribeTrigger[] = ["after_loresmith", "on_demand"];
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -149,13 +149,13 @@ export function normalizeRecallSettings(
   };
 }
 
-export function normalizeArchivistSettings(
+export function normalizeLoresmithSettings(
   raw: unknown,
-  fallback: Readonly<LmArchivistSettings> = DEFAULT_ARCHIVIST_SETTINGS,
-): LmArchivistSettings {
+  fallback: Readonly<LmLoresmithSettings> = DEFAULT_LORESMITH_SETTINGS,
+): LmLoresmithSettings {
   const record = asRecord(raw);
   return {
-    mode: oneOf(record.mode, ARCHIVIST_MODES, fallback.mode),
+    mode: oneOf(record.mode, LORESMITH_MODES, fallback.mode),
     everyNTurns: clampInt(record.everyNTurns, fallback.everyNTurns, 1, 50),
     readBehind: clampInt(record.readBehind, fallback.readBehind, 0, 5),
     connectionId: connectionIdOr(record.connectionId, fallback.connectionId),
@@ -164,13 +164,13 @@ export function normalizeArchivistSettings(
   };
 }
 
-export function normalizeCrawlerSettings(
+export function normalizeScribeSettings(
   raw: unknown,
-  fallback: Readonly<LmCrawlerSettings> = DEFAULT_CRAWLER_SETTINGS,
-): LmCrawlerSettings {
+  fallback: Readonly<LmScribeSettings> = DEFAULT_SCRIBE_SETTINGS,
+): LmScribeSettings {
   const record = asRecord(raw);
   return {
-    trigger: oneOf(record.trigger, CRAWLER_TRIGGERS, fallback.trigger),
+    trigger: oneOf(record.trigger, SCRIBE_TRIGGERS, fallback.trigger),
     connectionId: connectionIdOr(record.connectionId, fallback.connectionId),
     batchSize: clampInt(record.batchSize, fallback.batchSize, 5, 50),
     maxTokens: clampInt(record.maxTokens, fallback.maxTokens, 512, 65536),
@@ -181,8 +181,8 @@ export function normalizeCrawlerSettings(
 export function defaultSettings(): LmSettings {
   return {
     recall: normalizeRecallSettings({}),
-    archivist: normalizeArchivistSettings({}),
-    crawler: normalizeCrawlerSettings({}),
+    loresmith: normalizeLoresmithSettings({}),
+    scribe: normalizeScribeSettings({}),
     prompts: {},
     sheets: {},
     placement: normalizePlacementSettings(undefined),
@@ -207,11 +207,11 @@ export function normalizeRecallOverrides(raw: unknown): Partial<LmRecallSettings
   return pickPresent(raw, RECALL_SETTING_KEYS, normalizeRecallSettings(raw));
 }
 
-export function normalizeArchivistOverride(raw: unknown): LmArchivistOverride {
-  return pickPresent<Pick<LmArchivistSettings, "mode" | "everyNTurns">>(
+export function normalizeLoresmithOverride(raw: unknown): LmLoresmithOverride {
+  return pickPresent<Pick<LmLoresmithSettings, "mode" | "everyNTurns">>(
     raw,
-    ARCHIVIST_OVERRIDE_KEYS,
-    normalizeArchivistSettings(raw),
+    LORESMITH_OVERRIDE_KEYS,
+    normalizeLoresmithSettings(raw),
   );
 }
 
@@ -219,10 +219,10 @@ export function normalizeArchivistOverride(raw: unknown): LmArchivistOverride {
 export function normalizeCompendiumOverrides(raw: unknown): LmCompendiumOverrides {
   const record = asRecord(raw);
   const recall = normalizeRecallOverrides(record.recall);
-  const archivist = normalizeArchivistOverride(record.archivist);
+  const loresmith = normalizeLoresmithOverride(record.loresmith);
   return {
     ...(Object.keys(recall).length > 0 ? { recall } : {}),
-    ...(Object.keys(archivist).length > 0 ? { archivist } : {}),
+    ...(Object.keys(loresmith).length > 0 ? { loresmith } : {}),
   };
 }
 
@@ -255,11 +255,11 @@ export function resolveRetrievalSettings(
   };
 }
 
-export function resolveArchivistSettings(
-  defaults: Readonly<LmArchivistSettings>,
+export function resolveLoresmithSettings(
+  defaults: Readonly<LmLoresmithSettings>,
   overrides: LmCompendiumOverrides,
-): LmArchivistSettings {
-  return normalizeArchivistSettings({ ...defaults, ...overrides.archivist }, defaults);
+): LmLoresmithSettings {
+  return normalizeLoresmithSettings({ ...defaults, ...overrides.loresmith }, defaults);
 }
 
 /**

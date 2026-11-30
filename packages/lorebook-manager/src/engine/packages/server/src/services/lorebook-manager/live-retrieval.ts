@@ -18,7 +18,7 @@ import type {
   LmRetrievalResult,
   LmSemanticRunInfo,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { armArchivist } from "./archivist.js";
+import { armLoresmith } from "./loresmith.js";
 import { LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import { agentAddedToChat, compendiumForChat } from "./live-claims.js";
 import {
@@ -433,8 +433,8 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
   const excluded = new Set(request.excludedLorebookIds ?? []);
   const lorebookIds = new Set(compendium.lorebookIds.filter((id) => !excluded.has(id)));
   if (lorebookIds.size === 0) return { entries: [] };
-  // A real turn (the send after a Peek too, which reuses its lore below) arms the Archivist; a preview never does.
-  if (request.previewOnly !== true) armArchivist(chatId);
+  // A real turn (the send after a Peek too, which reuses its lore below) arms Loresmith; a preview never does.
+  if (request.previewOnly !== true) armLoresmith(chatId);
   const runtime = getLorebookManagerRuntime();
   const { persistence } = runtime;
   if (typeof persistence.listMessages !== "function") throw new Error("persistence.listMessages is unavailable");

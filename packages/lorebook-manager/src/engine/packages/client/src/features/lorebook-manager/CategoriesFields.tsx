@@ -516,7 +516,7 @@ export function CategoriesFields({
                         className="mari-chrome-field w-full rounded px-2.5 py-1.5 text-sm md:text-xs"
                       />
                       <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                        One field per line. Used for template fills and Archivist sheet updates.
+                        One field per line. Used for template fills and Loresmith sheet updates.
                       </p>
 
                       {sheetKey === "character" ? (
@@ -562,8 +562,8 @@ export function CategoriesFields({
                             className="mari-chrome-field w-full rounded px-2.5 py-1.5 text-sm md:text-xs"
                           />
                           <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                            A card&apos;s stub entry is sent whole when the character is only mentioned. While the card
-                            is active, only these lines ride along with it; the card holds the rest.
+                            A card&apos;s linked lore entry is sent whole when the character is only mentioned. While
+                            the card is active, only these lines ride along with it; the card holds the rest.
                           </p>
                         </div>
                       ) : null}

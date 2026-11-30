@@ -20,13 +20,13 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import type { LorebookManagerDocumentStore, LorebookManagerRuntimeHost } from "./package-runtime.js";
-import { advanceCrawlerFill, crawlHash } from "./crawler.js";
+import { advanceScribeFill, scribeHash } from "./scribe-weaver.js";
 import { getSettings } from "./settings-store.js";
 
 /**
- * Suggested lorebook changes waiting in the Review tab. The Archivist (3d) and Auto-tag & Link (3e) write them when
- * the chat's Review Agent Outputs switch is on; applying one goes through the Engine's own entry write path, which
- * refuses locked entries.
+ * Suggested lorebook changes waiting in the Review tab. Loresmith and Scribe & Weaver write them when the chat's
+ * Review Agent Outputs switch is on; applying one goes through the Engine's own entry write path, which refuses
+ * locked entries.
  */
 export const PROPOSAL_DOC_KIND = "proposal";
 const PROPOSAL_STATUSES: readonly LmProposalStatus[] = ["pending", "applied", "dismissed", "undone"];
@@ -52,7 +52,7 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
     entryName: typeof data.entryName === "string" ? data.entryName : "",
     patch: asRecord(data.patch),
     reason: typeof data.reason === "string" ? data.reason : "",
-    source: data.source === "crawler" ? "crawler" : "archivist",
+    source: data.source === "scribe_weaver" ? "scribe_weaver" : "loresmith",
     chatId: typeof data.chatId === "string" ? data.chatId : null,
     sourceMessageRefs: Array.isArray(data.sourceMessageRefs)
       ? (data.sourceMessageRefs as LmProposal["sourceMessageRefs"])
@@ -111,19 +111,19 @@ export function mergeNewFacts(content: string, facts: readonly string[]): string
 }
 
 /**
- * The Crawler's additions (keywords, links) resolved against the entry as it is now: new keywords join the current
- * ones, new links join the current links and never replace one the entry already has.
+ * Scribe & Weaver's additions (keywords, links) resolved against the entry as it is now: new keywords join the
+ * current ones, new links join the current links and never replace one the entry already has.
  */
-function resolveCrawlerAdditions(
+function resolveScribeAdditions(
   patch: Record<string, unknown>,
   current: Record<string, unknown>,
   source: LmProposal["source"],
 ): Record<string, unknown> {
   const { addKeys, removeKeys, addLinks, ...fields } = patch;
   const resolved: Record<string, unknown> = { ...fields };
-  if (source === "crawler" && resolved.constant === false && current.constant !== true) delete resolved.constant;
-  if (source === "crawler") {
-    // The Crawler only fills a blank summary or tag: one written while its suggestion waited stays.
+  if (source === "scribe_weaver" && resolved.constant === false && current.constant !== true) delete resolved.constant;
+  if (source === "scribe_weaver") {
+    // Scribe only fills a blank summary or tag: one written while its suggestion waited stays.
     for (const field of ["description", "tag"] as const) {
       if (field in resolved && typeof current[field] === "string" && (current[field] as string).trim()) {
         delete resolved[field];
@@ -348,7 +348,7 @@ function factsOf(patch: Record<string, unknown>): string[] {
 }
 
 /**
- * Fold new facts into a pending Archivist update for the same entry, so two runs never leave two suggestions that
+ * Fold new facts into a pending Loresmith update for the same entry, so two runs never leave two suggestions that
  * overwrite each other. Answers null when the suggestion changed meanwhile (the caller then makes a new one).
  */
 export async function appendProposalFacts(
@@ -614,8 +614,8 @@ export async function applyProposal(
       newFacts: _newFacts,
       fieldEdits: _fieldEdits,
       ...fields
-    } = resolveCrawlerAdditions(proposal.patch, current, proposal.source);
-    if (typeof fields.name === "string" && proposal.source === "crawler") {
+    } = resolveScribeAdditions(proposal.patch, current, proposal.source);
+    if (typeof fields.name === "string" && proposal.source === "scribe_weaver") {
       const currentName = typeof current.name === "string" ? current.name.trim() : "";
       const expectedName = proposal.entryName.trim();
       const nextName = fields.name.replace(/\s+/gu, " ").trim().slice(0, 80);
@@ -640,9 +640,9 @@ export async function applyProposal(
     const present = new Set(parsedLines.map((line) => line.field.toLowerCase()));
     const currentLineValues = new Map(parsedLines.map((line) => [line.field.toLowerCase(), line.value]));
     const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
-      (edit) => proposal.source !== "crawler" || !present.has(edit.field.toLowerCase()),
+      (edit) => proposal.source !== "scribe_weaver" || !present.has(edit.field.toLowerCase()),
     );
-    if (appliedBy === "automatic" && proposal.source === "archivist") {
+    if (appliedBy === "automatic" && proposal.source === "loresmith") {
       const stale = fieldEdits.some((edit) => {
         const currentVal = currentLineValues.get(edit.field.toLowerCase());
         return edit.from === null
@@ -681,10 +681,10 @@ export async function applyProposal(
     if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
       throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
-    const crawlerFill = proposal.source === "crawler" && fieldEdits.length > 0;
-    const crawlerSettings = crawlerFill ? await getSettings(documents) : undefined;
+    const scribeFill = proposal.source === "scribe_weaver" && fieldEdits.length > 0;
+    const scribeSettings = scribeFill ? await getSettings(documents) : undefined;
     const hashOf = (data: Record<string, unknown>) =>
-      crawlHash(
+      scribeHash(
         {
           id: proposal.targetEntryId ?? "",
           name: typeof data.name === "string" ? data.name : "",
@@ -698,10 +698,10 @@ export async function applyProposal(
             typeof book?.data.category === "string" ? book.data.category : "",
           ),
         },
-        crawlerSettings?.sheets,
-        crawlerSettings?.placement,
+        scribeSettings?.sheets,
+        scribeSettings?.placement,
       );
-    const preApplyHash = crawlerFill ? hashOf(current) : "";
+    const preApplyHash = scribeFill ? hashOf(current) : "";
     let postApplyHash = "";
     let after: Record<string, unknown> = {};
     const reverseApplied: Array<{ entryId: string; key: string; relation: string; prevRels: Record<string, string> }> =
@@ -714,7 +714,7 @@ export async function applyProposal(
         if (!updated) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
         sourceApplied = true;
         after = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, updated.data[key] ?? null])));
-        if (crawlerFill) postApplyHash = hashOf(updated.data);
+        if (scribeFill) postApplyHash = hashOf(updated.data);
       }
       if (reverseLinks.length > 0) {
         const allBooks = await listLorebooks();
@@ -748,7 +748,7 @@ export async function applyProposal(
       const recordedReverse = reverseApplied.map(({ entryId, key, relation }) => ({ entryId, key, relation }));
       applied = await appliedDecision({
         ...proposal,
-        ...(proposal.source === "crawler" && "fieldEdits" in proposal.patch
+        ...(proposal.source === "scribe_weaver" && "fieldEdits" in proposal.patch
           ? { patch: { ...proposal.patch, fieldEdits } }
           : {}),
         status: "applied",
@@ -771,7 +771,7 @@ export async function applyProposal(
       throw new CompendiumStoreError(message || "The Engine refused this change", 409);
     }
 
-    if (crawlerFill && content !== after.content) await advanceCrawlerFill(applied, preApplyHash, postApplyHash);
+    if (scribeFill && content !== after.content) await advanceScribeFill(applied, preApplyHash, postApplyHash);
     return applied;
   } finally {
     deciding.delete(id);

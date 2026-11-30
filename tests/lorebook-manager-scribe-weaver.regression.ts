@@ -1,8 +1,8 @@
 /**
- * B2a: the Crawler (Tidy entries). One model call per batch fills in a missing summary and tag, adds keywords and
- * links to mentioned entries; suggestions go to Review and merge into the entry as it is at Apply. A fake model host
- * answers; no model is called for real.
- * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-crawler.regression.ts
+ * Scribe & Weaver: one model call fills in a missing summary and tag, adds keywords, and Weaver links mentioned
+ * entries; suggestions go to Review and merge into the entry as it is at Apply. A fake model host answers; no model
+ * is called for real.
+ * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-scribe-weaver.regression.ts
  */
 import assert from "node:assert/strict";
 import { mock } from "node:test";
@@ -11,21 +11,21 @@ import {
   createCompendium,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
 import {
-  CRAWLER_LINKS_SYSTEM,
-  CRAWLER_SYSTEM,
+  WEAVER_SYSTEM,
+  SCRIBE_SYSTEM,
   countUntidied,
-  crawlAfterArchivist,
-  crawlHash,
-  crawlerUserPrompt,
+  scribeAfterLoresmith,
+  scribeHash,
+  scribeUserPrompt,
   groundedSheetValue,
   isPlaceholderEntryTitle,
-  listCrawlerRuns,
-  redoLastCrawl,
-  resetCrawlerState,
-  runCrawler,
-  stopCrawler,
+  listScribeRuns,
+  redoLastScribe,
+  resetScribeState,
+  runScribeWeaver,
+  stopScribeWeaver,
   untidiedEntryIds,
-} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/crawler.js";
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/scribe-weaver.js";
 import { resetLiveClaims } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
 import {
   applyProposal,
@@ -104,14 +104,14 @@ const entry = (id: string) => books[0]!.entries.find((item) => item.id === id)!;
 type Answer = (prompt: string) => string | Error;
 
 async function main() {
-  assert.equal(crawlHash({ name: "A", content: "x" }), crawlHash({ name: "A", content: "x" }));
-  assert.notEqual(crawlHash({ name: "A", content: "x" }), crawlHash({ name: "A", content: "y" }));
-  for (const system of [CRAWLER_SYSTEM, CRAWLER_LINKS_SYSTEM]) {
-    assert.ok(!system.includes("represents"), "the Crawler never writes represents links");
-    assert.ok(!system.includes("related_to"), "the Crawler never writes related_to links (round 5)");
+  assert.equal(scribeHash({ name: "A", content: "x" }), scribeHash({ name: "A", content: "x" }));
+  assert.notEqual(scribeHash({ name: "A", content: "x" }), scribeHash({ name: "A", content: "y" }));
+  for (const system of [SCRIBE_SYSTEM, WEAVER_SYSTEM]) {
+    assert.ok(!system.includes("represents"), "Scribe & Weaver never writes represents links");
+    assert.ok(!system.includes("related_to"), "Scribe & Weaver never writes related_to links");
   }
-  assert.match(CRAWLER_LINKS_SYSTEM, /member_of: Belongs to a group/, "each relation comes with the UI's hint");
-  assert.ok(!/member_of|links/.test(CRAWLER_SYSTEM), "links have their own call (round 3)");
+  assert.match(WEAVER_SYSTEM, /member_of: Belongs to a group/, "each relation comes with the UI's hint");
+  assert.ok(!/member_of|links/.test(SCRIBE_SYSTEM), "links have their own call");
 
   const documents = makeMemoryDocStore();
   const prompts: string[] = [];
@@ -203,7 +203,7 @@ async function main() {
         ],
       });
     };
-    const first = await runCrawler(compendium.id);
+    const first = await runScribeWeaver(compendium.id);
     assert.equal(first.status, "done");
     const prompt = tidyPrompt();
     const links = linksPrompt();
@@ -228,7 +228,7 @@ async function main() {
       ["not a listed target", "unknown entry", 'unknown relation "represents"', 'unknown relation "related_to"'].sort(),
     );
 
-    const pending = (await listProposals(documents, "pending")).filter((p) => p.source === "crawler");
+    const pending = (await listProposals(documents, "pending")).filter((p) => p.source === "scribe_weaver");
     const sylProposal = pending.find((p) => p.targetEntryId === "syliveera")!;
     assert.ok(prompt.includes("always on: yes"), "a constant entry says so");
     assert.deepEqual(
@@ -243,14 +243,14 @@ async function main() {
       },
       "at most 2 keys; the own name and unknown keys are never removed; related_to is refused",
     );
-    // The Unseelie Court has a tag but no summary: the Crawler fills only the summary. Nothing touches its content.
+    // Unseelie Court has a tag but no summary: Scribe fills only the summary. Nothing touches its content.
     const courtProposal = pending.find((p) => p.targetEntryId === "unseelie")!;
     assert.deepEqual(courtProposal.patch, { description: "The night court of the fae." }, "its tag is set already");
 
     // ── Tidied (seen, or waiting in Review): nothing left; Tidy entries says so and doesn't call the model. ──
     assert.equal(await countUntidied(compendium.id), 0);
     const calls = prompts.length;
-    const empty = await runCrawler(compendium.id);
+    const empty = await runScribeWeaver(compendium.id);
     assert.equal(empty.status, "nothing_to_do");
     assert.equal(prompts.length, calls);
 
@@ -305,7 +305,7 @@ async function main() {
       "an edit made on an older version is refused, not cut",
     );
 
-    // ── A content change makes an entry untidied again, once nothing of the Crawler's waits for it. ──
+    // ── A content change makes an entry untidied again, once nothing from Scribe & Weaver waits for it. ──
     await dismissProposal(documents, courtProposal.id);
     assert.equal(await countUntidied(compendium.id), 0, "content unchanged: still tidied");
     entry("unseelie").content = "The Unseelie Court rules the night. Its queen is Mab.";
@@ -313,50 +313,46 @@ async function main() {
 
     // ── A failed run marks nothing tidied. ──
     answer = () => new Error("rate limited");
-    const failed = await runCrawler(compendium.id);
+    const failed = await runScribeWeaver(compendium.id);
     assert.equal(failed.status, "failed");
     assert.equal(failed.run!.detail, "rate limited");
     assert.equal(await countUntidied(compendium.id), 1);
     answer = () => "not json at all";
-    assert.equal((await runCrawler(compendium.id)).status, "failed");
+    assert.equal((await runScribeWeaver(compendium.id)).status, "failed");
     assert.equal(await countUntidied(compendium.id), 1);
 
-    // ── After an applied Archivist change: only that entry, in the background, with the chat's connection. ──
-    await saveSettings(documents, { crawler: { trigger: "on_demand" } });
+    // ── After an applied Loresmith change: only that entry, in the background, with the chat's connection. ──
+    await saveSettings(documents, { scribe: { trigger: "on_demand" } });
     const archived = await createProposal(documents, {
       kind: "update_entry",
       lorebookId: "court",
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { newFacts: ["Syliveera now serves the Seelie Queen."] },
-      source: "archivist",
+      source: "loresmith",
       chatId: "chat-1",
     });
     const archivedApplied = await applyProposal(runtime, archived.id);
-    assert.equal(
-      await crawlAfterArchivist(archivedApplied, { waitMs: 0 }),
-      null,
-      "on demand: no run after the Archivist",
-    );
-    assert.equal(await countUntidied(compendium.id), 2, "the Archivist's fact made Syliveera untidied");
+    assert.equal(await scribeAfterLoresmith(archivedApplied, { waitMs: 0 }), null, "on demand: no run after Loresmith");
+    assert.equal(await countUntidied(compendium.id), 2, "Loresmith's fact made Syliveera untidied");
 
-    await saveSettings(documents, { crawler: { trigger: "after_archivist" } });
+    await saveSettings(documents, { scribe: { trigger: "after_loresmith" } });
     answer = (text) => JSON.stringify({ entries: [{ id: shortId(text, "Syliveera"), keys: ["Seelie Envoy"] }] });
-    const after = await crawlAfterArchivist(archivedApplied, { waitMs: 0 });
+    const after = await scribeAfterLoresmith(archivedApplied, { waitMs: 0 });
     assert.equal(after?.status, "done");
-    assert.equal(after!.run!.trigger, "after_archivist");
+    assert.equal(after!.run!.trigger, "after_loresmith");
     assert.equal(after!.run!.entryCount, 1, "only the changed entry");
     assert.ok(!prompts.at(-1)!.includes("Its queen is Mab"), "the other untidied entry waits for Tidy entries");
     assert.equal(await countUntidied(compendium.id), 1);
     assert.equal(
-      await crawlAfterArchivist({ ...archivedApplied, source: "crawler" }, { waitMs: 0 }),
+      await scribeAfterLoresmith({ ...archivedApplied, source: "scribe_weaver" }, { waitMs: 0 }),
       null,
-      "only Archivist changes",
+      "only Loresmith changes",
     );
 
     // ── An entry the model leaves out stays untidied for the next run. ──
     answer = () => '{"entries": []}';
-    const leftOut = await runCrawler(compendium.id);
+    const leftOut = await runScribeWeaver(compendium.id);
     assert.equal(leftOut.status, "done");
     assert.ok(leftOut.run!.skipped.some((item) => item.why.startsWith("not answered")));
     assert.equal(leftOut.run!.remaining, 1);
@@ -367,9 +363,9 @@ async function main() {
       JSON.stringify({
         entries: [{ id: shortId(text, "Unseelie Court"), description: "Fae night court.", tag: "faction" }],
       });
-    await runCrawler(compendium.id);
+    await runScribeWeaver(compendium.id);
     const courtAgain = (await listProposals(documents, "pending")).find(
-      (p) => p.source === "crawler" && p.targetEntryId === "unseelie",
+      (p) => p.source === "scribe_weaver" && p.targetEntryId === "unseelie",
     )!;
     entry("unseelie").description = "Written by hand.";
     await applyProposal(runtime, courtAgain.id);
@@ -377,7 +373,7 @@ async function main() {
     assert.equal(entry("unseelie").tag, "faction");
 
     // ── Applies close together share one run: clicking through Review's stack is one call. ──
-    for (const waiting of (await listProposals(documents, "pending")).filter((p) => p.source === "crawler")) {
+    for (const waiting of (await listProposals(documents, "pending")).filter((p) => p.source === "scribe_weaver")) {
       await dismissProposal(documents, waiting.id);
     }
     entry("syliveera").content = "Syliveera serves the Seelie Queen now.";
@@ -385,8 +381,8 @@ async function main() {
     const callsBefore = prompts.length;
     answer = () => '{"entries": []}';
     const [firstApply, secondApply] = await Promise.all([
-      crawlAfterArchivist(archivedApplied, { waitMs: 30 }),
-      crawlAfterArchivist(
+      scribeAfterLoresmith(archivedApplied, { waitMs: 30 }),
+      scribeAfterLoresmith(
         { ...archivedApplied, appliedEntryId: "unseelie", targetEntryId: "unseelie" },
         { waitMs: 30 },
       ),
@@ -402,13 +398,13 @@ async function main() {
       targetEntryId: "syliveera",
       entryName: "Syliveera",
       patch: { removeKeys: [...(entry("syliveera").keys as string[])] },
-      source: "crawler",
+      source: "scribe_weaver",
     });
     await applyProposal(runtime, strip.id);
     assert.deepEqual(entry("syliveera").keys, ["Syliveera"], "the entry's own name stays a key");
 
     // ── A failed links call keeps the first call's suggestions and says so. ──
-    for (const waiting of (await listProposals(documents, "pending")).filter((p) => p.source === "crawler")) {
+    for (const waiting of (await listProposals(documents, "pending")).filter((p) => p.source === "scribe_weaver")) {
       await dismissProposal(documents, waiting.id);
     }
     entry("unseelie").content = "The Unseelie Court rules the night beyond the Thorn Gate.";
@@ -416,12 +412,12 @@ async function main() {
       isLinks(text)
         ? "not json"
         : JSON.stringify({ entries: [{ id: shortId(text, "Unseelie Court"), addKeys: ["Night Court"] }] });
-    // An edited Tidy prompt is what the first call sends (Settings → Prompts); Links keeps its built-in text.
-    await saveSettings(documents, { prompts: { tidy: "Tidy the Fae books gently." } });
-    const linksFailed = await runCrawler(compendium.id);
+    // An edited Scribe prompt is what the first call sends (Settings → Prompts); Weaver keeps its built-in text.
+    await saveSettings(documents, { prompts: { scribe: "Tidy the Fae books gently." } });
+    const linksFailed = await runScribeWeaver(compendium.id);
     assert.ok(systems.at(-2)!.startsWith("Tidy the Fae books gently.\n\nAnswer with JSON only"), systems.at(-2));
-    assert.equal(systems.at(-1), CRAWLER_LINKS_SYSTEM);
-    await saveSettings(documents, { prompts: { tidy: null } });
+    assert.equal(systems.at(-1), WEAVER_SYSTEM);
+    await saveSettings(documents, { prompts: { scribe: null } });
     assert.equal(linksFailed.status, "done");
     assert.ok(
       linksFailed.run!.skipped.some(
@@ -430,21 +426,21 @@ async function main() {
       "the failed links call is named",
     );
     const keysKept = (await listProposals(documents, "pending")).find(
-      (p) => p.source === "crawler" && p.targetEntryId === "unseelie",
+      (p) => p.source === "scribe_weaver" && p.targetEntryId === "unseelie",
     )!;
     assert.deepEqual(keysKept.patch, { addKeys: ["Night Court"] }, "the keys stand without the links");
     // Its links were never asked, so it isn't tidied: once the suggestion is decided, the next run asks again.
     await dismissProposal(documents, keysKept.id);
     answer = () => JSON.stringify({ entries: [] });
-    await runCrawler(compendium.id);
+    await runScribeWeaver(compendium.id);
     assert.match(tidyPrompt(), /\[e\d+\] Unseelie Court\n/, "asked again after a failed links call");
 
-    const runs = await listCrawlerRuns();
-    assert.ok(runs.length >= 6 && runs.some((run) => run.trigger === "after_archivist"), "runs recorded");
+    const runs = await listScribeRuns();
+    assert.ok(runs.length >= 6 && runs.some((run) => run.trigger === "after_loresmith"), "runs recorded");
     assert.ok(runs[0]!.at >= runs.at(-1)!.at, "newest first");
     assert.ok(
       runs.every((run) => run.trigger === "manual" || run.status === "done"),
-      "an after-Archivist run with nothing to do isn't recorded",
+      "an after-Loresmith run with nothing to do isn't recorded",
     );
 
     // Sheet fills use only the entry's text and remain tidied after Apply.
@@ -504,7 +500,7 @@ async function main() {
           ...(isLinks(text) ? {} : { fields: fills[match[2]!] ?? [] }),
         })),
       });
-    const filled = await runCrawler(sheetCompendium.id);
+    const filled = await runScribeWeaver(sheetCompendium.id);
     assert.equal(filled.status, "done");
     const blocks = tidyPrompt().split(/\n\n/u);
     assert.match(
@@ -539,7 +535,7 @@ async function main() {
       },
       "a proposal containing only field edits is kept",
     );
-    const redone = await redoLastCrawl(sheetCompendium.id);
+    const redone = await redoLastScribe(sheetCompendium.id);
     assert.equal(redone.status, "done");
     assert.equal((await listProposals(documents)).find((p) => p.id === kakashiProposal.id)!.status, "dismissed");
     const replacement = (await sheetPending()).find((p) => p.targetEntryId === "kakashi")!;
@@ -547,7 +543,7 @@ async function main() {
     assert.deepEqual(replacement.patch, kakashiProposal.patch, "Redo replaces a pending fieldEdits proposal");
     await applyProposal(runtime, replacement.id);
     assert.equal(sheetEntry("kakashi").content, `${prose}\nRole: leader of Team 7\nRank: jonin`);
-    assert.equal(await countUntidied(sheetCompendium.id), 0, "Crawler fills stay tidied after Apply");
+    assert.equal(await countUntidied(sheetCompendium.id), 0, "Scribe fills stay tidied after Apply");
     assert.deepEqual(await untidiedEntryIds(["sheets"]), []);
 
     // A hand-filled line stays; another missing line can still be applied, but the edit needs another tidy pass.
@@ -570,19 +566,19 @@ async function main() {
       for (const char of `4\n${name}\n${content}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
       return (hash >>> 0).toString(36);
     };
-    assert.equal(crawlHash(graphEntry(prose, "lore"), sheets), legacyHash("Hash", prose), "lore stays on version 4");
+    assert.equal(scribeHash(graphEntry(prose, "lore"), sheets), legacyHash("Hash", prose), "lore stays on version 4");
     assert.equal(
-      crawlHash(graphEntry("Role: leader", "character"), { character: ["Role"] }),
+      scribeHash(graphEntry("Role: leader", "character"), { character: ["Role"] }),
       legacyHash("Hash", "Role: leader"),
     );
     assert.notEqual(
-      crawlHash(graphEntry(prose, "character"), sheets),
+      scribeHash(graphEntry(prose, "character"), sheets),
       legacyHash("Hash", prose),
       "tagging a prose entry exposes sheet gaps",
     );
     assert.equal(
-      crawlHash({ ...graphEntry(prose, "lore"), inferredFamily: "character" }, sheets),
-      crawlHash(graphEntry(prose, "character"), sheets),
+      scribeHash({ ...graphEntry(prose, "lore"), inferredFamily: "character" }, sheets),
+      scribeHash(graphEntry(prose, "character"), sheets),
     );
     const stateOnlyStub = {
       ...graphEntry(
@@ -592,9 +588,9 @@ async function main() {
       relationships: { "char:scout": "represents" },
     };
     assert.notEqual(
-      crawlHash(stateOnlyStub),
+      scribeHash(stateOnlyStub),
       legacyHash(stateOnlyStub.name, stateOnlyStub.content),
-      "a stub with all five state lines still has character sheet gaps and advances to version 5",
+      "a linked entry with all five state lines still has character sheet gaps and advances to version 5",
     );
     const versionHash = (version: number, name: string, content: string) => {
       let hash = 0x811c9dc5;
@@ -606,9 +602,9 @@ ${content}`)
     };
     const partialStub = { ...graphEntry("Status: healing", "lore"), relationships: { "char:scout": "represents" } };
     assert.equal(
-      crawlHash(partialStub),
+      scribeHash(partialStub),
       versionHash(6, partialStub.name, partialStub.content),
-      "a stub tidied as state-only (version 5) comes back once for its full character sheet",
+      "a linked entry tidied as state-only (version 5) comes back once for its full character sheet",
     );
     const completeNode = {
       ...sheetEntry("half"),
@@ -618,7 +614,7 @@ ${content}`)
       relationships: {},
     } as unknown as LmEntryNode;
     assert.ok(
-      !crawlerUserPrompt([completeNode], (ref) => ref, new Map(), { character: ["Role", "Rank"] }).includes(
+      !scribeUserPrompt([completeNode], (ref) => ref, new Map(), { character: ["Role", "Rank"] }).includes(
         "missing sheet lines:",
       ),
     );
@@ -626,7 +622,7 @@ ${content}`)
     // The six-fill cap runs after grounding, so rejected values do not consume places.
     await saveSettings(documents, { sheets: { character: [] } });
     fills.Veteran = [{ field: "Status", value: "teacher" }];
-    const noTemplate = await runCrawler(sheetCompendium.id, { entryIds: ["half"] });
+    const noTemplate = await runScribeWeaver(sheetCompendium.id, { entryIds: ["half"] });
     assert.equal(noTemplate.run!.proposals, 0, "fields are ignored when the entry misses nothing");
     await saveSettings(documents, {
       sheets: { character: ["Bad", "One", "Two", "Three", "Four", "Five", "Six", "Seven"] },
@@ -635,7 +631,7 @@ ${content}`)
       field,
       value: field === "Bad" ? "invented" : "teacher",
     }));
-    const capped = await runCrawler(sheetCompendium.id, { entryIds: ["half"] });
+    const capped = await runScribeWeaver(sheetCompendium.id, { entryIds: ["half"] });
     assert.deepEqual(capped.run!.skipped, [{ name: "Veteran · Bad", why: "not in the entry's text" }]);
     const cappedProposal = (await sheetPending()).find((p) => p.targetEntryId === "half")!;
     assert.equal((cappedProposal.patch.fieldEdits as unknown[]).length, 6);
@@ -656,7 +652,7 @@ ${content}`)
       content: "An instructor.",
     });
     fills.Teacher = [{ field: "Role", value: "instructor" }];
-    await runCrawler(sheetCompendium.id, { entryIds: ["complete"] });
+    await runScribeWeaver(sheetCompendium.id, { entryIds: ["complete"] });
     const completeProposal = (await sheetPending()).find((p) => p.targetEntryId === "complete")!;
     await applyProposal(runtime, completeProposal.id);
     assert.ok(
@@ -676,14 +672,14 @@ ${content}`)
       relationships: { "char:scout": "represents" },
     });
     fills.Stub = [{ field: "Age", value: "30" }];
-    await runCrawler(sheetCompendium.id, { entryIds: ["stub"] });
+    await runScribeWeaver(sheetCompendium.id, { entryIds: ["stub"] });
     const stubFill = (await sheetPending()).find((proposal) => proposal.targetEntryId === "stub")!;
     assert.deepEqual(stubFill.patch.fieldEdits, [{ field: "Age", from: null, to: "30" }]);
     await applyProposal(runtime, stubFill.id);
     assert.match(String(sheetEntry("stub").content), /Age: 30$/);
     assert.ok(
       !(await untidiedEntryIds(["sheets"])).includes("stub"),
-      "a Crawler fill on a stub stays tidied after Apply",
+      "a Scribe fill on a linked entry stays tidied after Apply",
     );
 
     // D3 Review links: narrowPatch keeps dropping unknown keys, while permitting direction cycling on known links.
@@ -737,7 +733,7 @@ ${content}`)
           { key: "half", relation: "uses", name: "Veteran" },
         ],
       },
-      source: "crawler",
+      source: "scribe_weaver",
     });
     await applyProposal(runtime, reviewLinkProposal.id, narrowed, reviewLinkProposal.revision);
     const stubRels = sheetEntry("stub").relationships as Record<string, string>;
@@ -755,7 +751,7 @@ ${content}`)
       targetEntryId: "half",
       entryName: "Veteran",
       patch: { addLinks: [{ key: "complete", relation: "leads", name: "Teacher" }] },
-      source: "crawler",
+      source: "scribe_weaver",
     });
     await applyProposal(
       runtime,
@@ -765,7 +761,7 @@ ${content}`)
     );
     assert.equal((sheetEntry("complete").relationships as Record<string, string>).half, "leads");
 
-    // D4 Crawler target routing: mentions of a stubbed card redirect to its stub; unstubbed raw cards are omitted.
+    // D4 Weaver target routing: mentions of a linked card redirect to its linked lore entry; unlinked raw cards are omitted.
     extraCharacters = [
       { id: "scout", data: { name: "Scout Card", description: "Field scout." } },
       { id: "ghost", data: { name: "Ghost Card", description: "No stub yet." } },
@@ -793,7 +789,7 @@ ${content}`)
         entries: [{ id: shortId(text, "Watcher"), description: "Border observer.", tag: "lore" }],
       });
     };
-    await runCrawler(cardRouteCompendium.id, { entryIds: ["watcher"] });
+    await runScribeWeaver(cardRouteCompendium.id, { entryIds: ["watcher"] });
     const watcherLinksPrompt = prompts.slice(prevPromptCount).find((p) => p.includes("targets:")) ?? "";
     const targetLines = watcherLinksPrompt
       .split("\n")
@@ -818,7 +814,7 @@ ${content}`)
       targetEntryId: "stub",
       entryName: "Stub",
       patch: { addLinks: [{ key: "complete", relation: "ally_of", name: "Teacher", direction: "both" }] },
-      source: "crawler",
+      source: "scribe_weaver",
     });
     const appliedBothUndo = await applyProposal(runtime, bothUndoProposal.id);
     assert.equal((sheetEntry("stub").relationships as Record<string, string>).complete, "ally_of");
@@ -846,7 +842,7 @@ ${content}`)
         targetEntryId: "slice-source",
         entryName: "Slice source",
         patch: { description: "Suggested" },
-        source: "archivist",
+        source: "loresmith",
       });
     const extraLinks = [
       { key: "lore:slice-target", relation: "ally_of", direction: "both" },
@@ -885,7 +881,7 @@ ${content}`)
       targetEntryId: "slice-source",
       entryName: "Slice source",
       patch: { addLinks: [{ key: "slice-target", relation: "uses" }] },
-      source: "archivist",
+      source: "loresmith",
     });
     const deduped = await applyProposal(runtime, duplicate.id, undefined, duplicate.revision, "manual", extraLinks);
     assert.equal((source.relationships as Record<string, string>)["slice-target"], "uses");
@@ -983,7 +979,7 @@ ${content}`)
       lorebookId: "court",
       entryName: "CAS create",
       patch: { content: "New" },
-      source: "archivist",
+      source: "loresmith",
     });
     documents.update = async (input) => (input.id === createConflict.id ? null : updateDocument(input));
     try {
@@ -993,7 +989,7 @@ ${content}`)
       documents.update = updateDocument;
     }
 
-    // D5: Force re-tidy clears both tidied hashes and failed-attempt hashes without changing applied edits.
+    // D5: Recheck batch clears both tidied hashes and failed-attempt hashes without changing applied edits.
     books.push({
       id: "reset-book",
       data: { name: "Reset", category: "world" },
@@ -1003,23 +999,23 @@ ${content}`)
       ],
     });
     const resetCompendium = await createCompendium(documents, { name: "Reset", lorebookIds: ["reset-book"] });
-    assert.deepEqual(await resetCrawlerState(resetCompendium.id), { cleared: 0 }, "no stored state is a no-op");
-    await saveSettings(documents, { crawler: { batchSize: 10 } });
+    assert.deepEqual(await resetScribeState(resetCompendium.id), { cleared: 0 }, "no stored state is a no-op");
+    await saveSettings(documents, { scribe: { batchSize: 10 } });
     answer = (prompt) =>
       JSON.stringify({ entries: [{ id: shortId(prompt, "Reset Alpha"), description: "Alpha's summary." }] });
-    await runCrawler(resetCompendium.id);
+    await runScribeWeaver(resetCompendium.id);
     const resetProposal = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "reset-a")!;
     await dismissProposal(documents, resetProposal.id);
     assert.equal(await countUntidied(resetCompendium.id), 1);
-    const stateId = `crawler_state:${resetCompendium.id}`;
+    const stateId = `scribe_state:${resetCompendium.id}`;
     const stateBefore = await documents.getById("lorebook-manager", stateId);
-    const beforeData = stateBefore!.data as { crawled: Record<string, string>; attempts: Record<string, unknown> };
-    assert.ok(beforeData.crawled["reset-a"]);
+    const beforeData = stateBefore!.data as { tidied: Record<string, string>; attempts: Record<string, unknown> };
+    assert.ok(beforeData.tidied["reset-a"]);
     assert.ok(beforeData.attempts["reset-b"]);
     const resetEntries = structuredClone(books.at(-1)!.entries);
     documents.update = async (input) => (input.id === stateId ? null : updateDocument(input));
     try {
-      await assert.rejects(resetCrawlerState(resetCompendium.id), { statusCode: 409 });
+      await assert.rejects(resetScribeState(resetCompendium.id), { statusCode: 409 });
       assert.deepEqual(
         (await documents.getById("lorebook-manager", stateId))!.data,
         stateBefore!.data,
@@ -1035,17 +1031,17 @@ ${content}`)
       return updateDocument(input);
     };
     try {
-      assert.deepEqual(await resetCrawlerState(resetCompendium.id), { cleared: 2 });
+      assert.deepEqual(await resetScribeState(resetCompendium.id), { cleared: 2 });
       assert.equal(resetWrites, 2);
     } finally {
       documents.update = updateDocument;
     }
     const stateAfter = await documents.getById("lorebook-manager", stateId);
-    assert.deepEqual(stateAfter!.data, { compendiumId: resetCompendium.id, crawled: {}, attempts: {} });
+    assert.deepEqual(stateAfter!.data, { compendiumId: resetCompendium.id, tidied: {}, attempts: {} });
     assert.equal(await countUntidied(resetCompendium.id), 2);
     assert.deepEqual((await untidiedEntryIds(["reset-book"])).sort(), ["reset-a", "reset-b"]);
-    assert.deepEqual(books.at(-1)!.entries, resetEntries, "Force re-tidy preserves applied content");
-    assert.deepEqual(await resetCrawlerState(resetCompendium.id), { cleared: 0 }, "reset is idempotent");
+    assert.deepEqual(books.at(-1)!.entries, resetEntries, "Recheck batch preserves applied content");
+    assert.deepEqual(await resetScribeState(resetCompendium.id), { cleared: 0 }, "reset is idempotent");
     answer = (prompt) =>
       JSON.stringify({
         entries: ["Reset Alpha", "Reset Beta"].map((name) => ({
@@ -1053,17 +1049,17 @@ ${content}`)
           description: `${name} summary.`,
         })),
       });
-    const fresh = await runCrawler(resetCompendium.id);
+    const fresh = await runScribeWeaver(resetCompendium.id);
     assert.equal(fresh.status, "done");
     assert.deepEqual(fresh.run!.entryIds!.sort(), ["reset-a", "reset-b"]);
     assert.equal(await countUntidied(resetCompendium.id), 0);
-    // Forced re-tidy runs a fresh batch even when every entry already has a pending suggestion, replacing the old cards.
+    // Recheck batch runs even when every entry already has a pending suggestion, replacing the old cards.
     const pendingBeforeForce = (await listProposals(documents, "pending"))
       .filter((proposal) => proposal.lorebookId === "reset-book")
       .map((proposal) => proposal.id);
     assert.equal(pendingBeforeForce.length, 2);
-    await resetCrawlerState(resetCompendium.id);
-    const forced = await runCrawler(resetCompendium.id, { force: true });
+    await resetScribeState(resetCompendium.id);
+    const forced = await runScribeWeaver(resetCompendium.id, { force: true });
     assert.equal(forced.status, "done");
     assert.deepEqual(forced.run!.entryIds!.sort(), ["reset-a", "reset-b"]);
     const pendingAfterForce = (await listProposals(documents, "pending")).filter(
@@ -1072,34 +1068,34 @@ ${content}`)
     assert.equal(pendingAfterForce.length, 2);
     for (const staleId of pendingBeforeForce) {
       const stored = (await listProposals(documents, "dismissed")).find((proposal) => proposal.id === staleId);
-      assert.ok(stored, `Force re-tidy must supersede replaced pending suggestion ${staleId}`);
+      assert.ok(stored, `Recheck batch must supersede replaced pending suggestion ${staleId}`);
     }
 
     // Deactivation clears every pending debounce timer and resolves all callers with the runtime unbound.
-    await saveSettings(documents, { crawler: { trigger: "after_archivist" } });
+    await saveSettings(documents, { scribe: { trigger: "after_loresmith" } });
     const timerSpy = mock.method(globalThis, "setTimeout");
     const clearSpy = mock.method(globalThis, "clearTimeout");
-    const pendingCrawls = [
-      crawlAfterArchivist(archivedApplied, { waitMs: 60_000 }),
-      crawlAfterArchivist({ ...archivedApplied, lorebookId: "sheets", appliedEntryId: "stub" }, { waitMs: 60_000 }),
+    const pendingScribes = [
+      scribeAfterLoresmith(archivedApplied, { waitMs: 60_000 }),
+      scribeAfterLoresmith({ ...archivedApplied, lorebookId: "sheets", appliedEntryId: "stub" }, { waitMs: 60_000 }),
     ];
     await new Promise<void>((resolve) => setImmediate(resolve));
     const timers = timerSpy.mock.calls.map((call) => call.result);
     assert.equal(timers.length, 2);
     release();
     try {
-      assert.doesNotThrow(stopCrawler);
-      assert.deepEqual(await Promise.all(pendingCrawls), [null, null]);
+      assert.doesNotThrow(stopScribeWeaver);
+      assert.deepEqual(await Promise.all(pendingScribes), [null, null]);
       for (const timer of timers) assert.ok(clearSpy.mock.calls.some((call) => call.arguments[0] === timer));
-      assert.doesNotThrow(stopCrawler);
+      assert.doesNotThrow(stopScribeWeaver);
     } finally {
-      stopCrawler();
+      stopScribeWeaver();
       timerSpy.mock.restore();
       clearSpy.mock.restore();
       release = configureLorebookManagerRuntime(runtime);
     }
     // A timer already dequeued when the runtime is unbound still settles its caller after the queue rejects.
-    const unbound = crawlAfterArchivist(archivedApplied, { waitMs: 60 });
+    const unbound = scribeAfterLoresmith(archivedApplied, { waitMs: 60 });
     await new Promise<void>((resolve) => setImmediate(resolve));
     release();
     assert.equal(await unbound, null);
@@ -1192,7 +1188,7 @@ ${content}`)
         ],
       });
     };
-    const c1Run = await runCrawler(c1Compendium.id);
+    const c1Run = await runScribeWeaver(c1Compendium.id);
     assert.equal(c1Run.status, "done");
     const c1Tidy = tidyPrompt();
     assert.match(c1Tidy, /\[e\d+\] Entry 27\nplaceholder title: yes/);
@@ -1221,7 +1217,7 @@ ${content}`)
       targetEntryId: "c1-placeholder",
       entryName: "Entry 27",
       patch: { name: "Night Guard" },
-      source: "crawler",
+      source: "scribe_weaver",
     });
     await assert.rejects(
       () => applyProposal(runtime, collisionProp.id),
@@ -1233,7 +1229,7 @@ ${content}`)
     const c1BadLinksEntry = books.at(-1)!.entries.find((e) => e.id === "c1-visitor")!;
     delete c1BadLinksEntry.relationships;
     await saveSettings(documents, {});
-    await resetCrawlerState(c1Compendium.id);
+    await resetScribeState(c1Compendium.id);
     answer = (prompt) => {
       if (!isLinks(prompt)) {
         return JSON.stringify({
@@ -1245,18 +1241,18 @@ ${content}`)
       }
       return JSON.stringify({ entries: [{ id: shortId(prompt, "Ferry Pilot"), links: "not-an-array" }] });
     };
-    const badLinksRun = await runCrawler(c1Compendium.id, { entryIds: ["c1-visitor", "c1-cafeteria"] });
+    const badLinksRun = await runScribeWeaver(c1Compendium.id, { entryIds: ["c1-visitor", "c1-cafeteria"] });
     assert.equal(badLinksRun.status, "done");
     assert.ok((await untidiedEntryIds(["c1-book"])).includes("c1-visitor"));
   } finally {
-    stopCrawler();
+    stopScribeWeaver();
     resetLiveClaims();
     release();
   }
 }
 
 main()
-  .then(() => console.log("lorebook-manager-crawler.regression: all assertions passed"))
+  .then(() => console.log("lorebook-manager-scribe-weaver.regression: all assertions passed"))
   .catch((error) => {
     console.error(error);
     process.exitCode = 1;

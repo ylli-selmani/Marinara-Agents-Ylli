@@ -178,7 +178,7 @@ function pureHelpers() {
   assert.equal(bounded.length, 20);
   assert.ok(bounded.every((field) => field.length === 40));
   // Overrides keep only the fields given; everything else follows the defaults.
-  const overrides = normalizeCompendiumOverrides({ recall: { tokenBudget: "4000", bogus: 1 }, archivist: {} });
+  const overrides = normalizeCompendiumOverrides({ recall: { tokenBudget: "4000", bogus: 1 }, loresmith: {} });
   assert.deepEqual(overrides, { recall: { tokenBudget: 4000 } }, "only given fields, empty groups dropped");
   // Include character context is on by default, and a Compendium from before it follows the default (round 5).
   assert.equal(DEFAULT_RECALL_SETTINGS.meaningIncludeReplies, true);
@@ -292,7 +292,7 @@ async function storeAndLivePath() {
     const fresh = await getSettings(documents);
     assert.equal(fresh.revision, 0);
     assert.equal(fresh.recall.tokenBudget, DEFAULT_RECALL_SETTINGS.tokenBudget);
-    assert.equal(fresh.archivist.mode, "off", "the Archivist starts off");
+    assert.equal(fresh.loresmith.mode, "off", "Loresmith starts off");
     const saved = await saveSettings(documents, { recall: { tokenBudget: 3000 }, expectedRevision: 0 });
     assert.equal(saved.revision, 1);
     assert.equal(saved.recall.tokenBudget, 3000);
@@ -407,29 +407,35 @@ async function storeAndLivePath() {
     );
 
     // Prompts (round 3): an edit is stored; blank or the built-in text clears it; a missing key stays as it is.
-    const tidyBuiltIn = promptDefinition("tidy").instructions;
+    const scribeBuiltIn = promptDefinition("scribe").instructions;
     let withPrompts = await saveSettings(documents, {
       prompts: {
-        tidy: "Tidy gently.",
-        links: `  ${promptDefinition("links").instructions}\n`,
-        archivist: "Facts only.",
+        scribe: "Tidy gently.",
+        weaver: `  ${promptDefinition("weaver").instructions}\n`,
+        loresmith: "Facts only.",
       },
     });
     assert.deepEqual(
       withPrompts.prompts,
-      { tidy: "Tidy gently.", archivist: "Facts only." },
+      { scribe: "Tidy gently.", loresmith: "Facts only." },
       "built-in text = no edit",
     );
     assert.deepEqual((await getSettings(documents)).prompts, withPrompts.prompts, "read back as saved");
-    withPrompts = await saveSettings(documents, { prompts: { archivist: null, tidy: "" } });
+    withPrompts = await saveSettings(documents, { prompts: { loresmith: null, scribe: "" } });
     assert.deepEqual(withPrompts.prompts, {}, "null and blank go back to the built-in text");
     withPrompts = await saveSettings(documents, { prompts: { librarian: "x".repeat(LM_PROMPT_MAX_CHARS + 50) } });
     assert.equal(withPrompts.prompts.librarian!.length, LM_PROMPT_MAX_CHARS, "capped");
-    assert.equal(composePrompt("tidy"), `${tidyBuiltIn}\n\n${promptDefinition("tidy").format}`);
-    assert.ok(composePrompt("tidy", { tidy: "Mine." }).startsWith("Mine.\n\n"), "an edit replaces the instructions");
-    assert.ok(composePrompt("tidy", { tidy: "Mine." }).endsWith(promptDefinition("tidy").format), "the format stays");
-    assert.match(composePrompt("links", { links: "Use:\n{{relations}}" }), /Use:\n- is_a: /, "variables filled");
-    assert.ok(!composePrompt("archivist").includes("{{"), "the built-in prompts have no unfilled variables");
+    assert.equal(composePrompt("scribe"), `${scribeBuiltIn}\n\n${promptDefinition("scribe").format}`);
+    assert.ok(
+      composePrompt("scribe", { scribe: "Mine." }).startsWith("Mine.\n\n"),
+      "an edit replaces the instructions",
+    );
+    assert.ok(
+      composePrompt("scribe", { scribe: "Mine." }).endsWith(promptDefinition("scribe").format),
+      "the format stays",
+    );
+    assert.match(composePrompt("weaver", { weaver: "Use:\n{{relations}}" }), /Use:\n- is_a: /, "variables filled");
+    assert.ok(!composePrompt("loresmith").includes("{{"), "the built-in prompts have no unfilled variables");
 
     const withSheets = await saveSettings(documents, {
       sheets: { character: [" Rank ", "rank", "", "Role"], location: ["Region"], cardState: ["Status", "Mood"] },
@@ -545,8 +551,8 @@ async function settingsNavigationCases() {
   let saved = {
     ...settingsHelpers.defaultSettings(),
     recall: DEFAULT_RECALL_SETTINGS,
-    archivist: settingsHelpers.DEFAULT_ARCHIVIST_SETTINGS,
-    crawler: settingsHelpers.DEFAULT_CRAWLER_SETTINGS,
+    loresmith: settingsHelpers.DEFAULT_LORESMITH_SETTINGS,
+    scribe: settingsHelpers.DEFAULT_SCRIBE_SETTINGS,
     prompts: {},
     sheets: {},
   };
@@ -598,7 +604,7 @@ async function settingsNavigationCases() {
     all(tree)
       .filter((element) => element.props.role === "tab")
       .map((element) => element.props.id);
-  const globalTabs = ["recall", "categories", "placement", "archivist", "crawler", "prompts", "troubleshooting"].map(
+  const globalTabs = ["recall", "categories", "placement", "loresmith", "scribe", "prompts", "troubleshooting"].map(
     (id) => `lm-settings-tab-${id}`,
   );
   assert.deepEqual(tabIds(), globalTabs);
@@ -615,8 +621,8 @@ async function settingsNavigationCases() {
     "hidden Simulate tab does not mount SimulatePanel in the background",
   );
   tree = settings({ ...props, tab: "simulate", simulatePanel });
-  click(find(tree, "id", "lm-settings-tab-crawler"));
-  assert.deepEqual(changes, ["crawler"]);
+  click(find(tree, "id", "lm-settings-tab-scribe"));
+  assert.deepEqual(changes, ["scribe"]);
   tree = settings({ ...props, tab: "simulate", simulatePanel });
   assert.equal(
     find(tree, "id", "lm-settings-tab-simulate").props["aria-selected"],
@@ -625,7 +631,7 @@ async function settingsNavigationCases() {
   );
   tree = settings(props);
   assert.equal(
-    find(tree, "id", "lm-settings-tab-crawler").props["aria-selected"],
+    find(tree, "id", "lm-settings-tab-scribe").props["aria-selected"],
     true,
     "clicks also update internal state",
   );
@@ -728,7 +734,7 @@ async function settingsNavigationCases() {
   });
   tree = board(boardProps());
   assert.equal(find(tree, "aria-label", "Expand Memories").props["aria-expanded"], false, "rows start collapsed");
-  assert.ok(!all(tree).some((element) => element.props.label === "Master entry for Memories"));
+  assert.ok(!all(tree).some((element) => element.props.label === "Lead entry for Memories"));
   const headerBar =
     find(tree, "aria-label", "Expand Memories").parentElement ??
     all(tree).find((element) => Boolean(element.props.draggable));
@@ -746,13 +752,13 @@ async function settingsNavigationCases() {
   tree = board(boardProps());
   const expandedRowCard = all(tree).find(
     (element) =>
-      element.type === "div" && all(element).some((child) => child.props.label === "Master entry for Memories"),
+      element.type === "div" && all(element).some((child) => child.props.label === "Lead entry for Memories"),
   );
   assert.ok(expandedRowCard && !expandedRowCard.props.draggable, "row card itself is not draggable");
-  const master = find(tree, "label", "Master entry for Memories");
+  const master = find(tree, "label", "Lead entry for Memories");
   assert.ok(
     (master.props.options as Array<{ value: string }>).some((o) => o.value === "memory"),
-    "discovered tags populate master entry choices",
+    "discovered tags populate lead entry choices",
   );
   (find(tree, "label", "Move Memories to").props.onChange as (value: string) => void)("after");
   tree = board(boardProps());
@@ -897,7 +903,7 @@ async function settingsNavigationCases() {
   assert.equal(all(tree).find((element) => element.type === "settings-panel")!.props.simulatePanel, undefined);
   click(button("Compendiums"));
   tree = detail(detailProps);
-  click(button("Ad-hoc Playground"));
+  click(button("Browse library"));
   tree = detail(detailProps);
   assert.ok(find(tree, "title", "All Compendiums"));
   const viewButtons = find(

@@ -5,7 +5,7 @@ import type {
   LmGraphNode,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 
-/** Merge a card/persona and its stub into one set of unlinked mention neighbors. */
+/** Merge a card/persona and its linked lore entry into one set of unlinked mention neighbors. */
 export function buildUnifiedMentionGroups({
   activeNode,
   cardStub,

@@ -317,7 +317,7 @@ function safeParse(raw: string): unknown {
 /**
  * Drop the turned-down entries and the 1-hop entries that came only through them. A 1-hop entry that stays through
  * another seed loses the reasons and links that pointed at a dropped one, so Activity never explains an entry by
- * something that isn't in the prompt (Ylli's test round 3: "member_of → Konoha Intelligence Division" after the
+ * something that isn't in the prompt (for example, "member_of → Harbor Watch" after the
  * gate dropped it).
  */
 function withoutRejected(result: LmRetrievalResult, rejected: ReadonlySet<string>): LmRetrievalResult {

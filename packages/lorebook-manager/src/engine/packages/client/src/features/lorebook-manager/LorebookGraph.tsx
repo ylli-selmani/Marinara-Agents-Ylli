@@ -736,7 +736,7 @@ export function LorebookGraph({
   const [relation, setRelation] = useState("all");
   const shownBookIds = useMemo(() => [...selectedLorebookIds].sort(), [selectedLorebookIds]);
   const untidiedQuery = useQuery({
-    queryKey: lmQueryKeys.crawlerUntidied(shownBookIds.join(",")),
+    queryKey: lmQueryKeys.scribeUntidied(shownBookIds.join(",")),
     queryFn: () => fetchUntidiedEntryIds(shownBookIds),
     enabled: mark === "untidied" && shownBookIds.length > 0,
   });
@@ -867,7 +867,7 @@ export function LorebookGraph({
   useEffect(() => {
     if (!readerState && !showLegend && !expanded && !bulkSelectedRefs.size && !selectMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || document.querySelector("[data-lm-stub-modal]")) return;
+      if (event.key !== "Escape" || document.querySelector("[data-lm-linked-entry-modal]")) return;
       if (readerState) {
         event.preventDefault();
         setReaderState(null);
@@ -2750,7 +2750,7 @@ export function LorebookGraph({
           </button>
           <LmSelect
             label="Mark entries"
-            title="Ring the entries that still need the Crawler or a link"
+            title="Ring the entries that still need Scribe & Weaver or a link"
             value={mark}
             onChange={(nextValue) => setMark(nextValue as GraphMark)}
             className="mari-chrome-field h-7 rounded px-1.5 text-xs text-[var(--foreground)]"

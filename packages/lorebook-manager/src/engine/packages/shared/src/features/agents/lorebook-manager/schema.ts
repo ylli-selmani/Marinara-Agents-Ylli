@@ -167,7 +167,7 @@ export interface LmRetrievalSuppressedItem {
   tokens: number;
   reason: LmRetrievalSuppressedReason;
   detail: string;
-  /** Original candidate for Stage 2 mutex fallback; absent on other suppression reasons. */
+  /** Original candidate for Stage 2 exclusive-group fallback; absent on other suppression reasons. */
   candidate?: LmRetrievalActivatedItem;
 }
 
@@ -209,7 +209,7 @@ export interface LmRetrievalResult {
   tokenBudget: number;
   durationMs: number;
   cardInheritedSeedRefs: string[];
-  /** Active card/persona context, including represented stubs, retained for Stage 2. */
+  /** Active card/persona context, including represented linked entries, retained for Stage 2. */
   needsActiveRefs?: string[];
   bookTokenBudgets?: Record<string, number>;
   maxOneHop?: number;
@@ -250,10 +250,10 @@ export interface LmCompendiumRetrievalSettings extends LmRecallSettings {
 }
 
 /** Off; Suggest = every change waits in Review; Automatic = follows the chat's Review Agent Outputs switch. */
-export type LmArchivistMode = "off" | "suggest" | "automatic";
+export type LmLoresmithMode = "off" | "suggest" | "automatic";
 
-export interface LmArchivistSettings {
-  mode: LmArchivistMode;
+export interface LmLoresmithSettings {
+  mode: LmLoresmithMode;
   /** Runs after every this-many assistant turns (1–50). */
   everyNTurns: number;
   /** Read Behind: AI replies it leaves unread at the chat's end, so a swipe can't write lore (0–5; 0 reads the newest). */
@@ -266,13 +266,13 @@ export interface LmArchivistSettings {
   temperature: number | null;
 }
 
-export type LmCrawlerTrigger = "after_archivist" | "on_demand";
+export type LmScribeTrigger = "after_loresmith" | "on_demand";
 
-export interface LmCrawlerSettings {
-  trigger: LmCrawlerTrigger;
-  /** null = the Archivist's connection. */
+export interface LmScribeSettings {
+  trigger: LmScribeTrigger;
+  /** null = the Loresmith's connection. */
   connectionId: string | null;
-  /** Entries per call when it tidies whole books (5–50). */
+  /** Entries per call when Scribe & Weaver checks a batch (5–50). */
   batchSize: number;
   /** The answer's token limit; a thinking model spends part of it reasoning. */
   maxTokens: number;
@@ -282,7 +282,7 @@ export interface LmCrawlerSettings {
 
 /** The package's global settings document (the Settings tab). */
 /** The prompts Settings → Prompts can edit. */
-export type LmPromptKey = "tidy" | "links" | "archivist" | "librarian";
+export type LmPromptKey = "scribe" | "weaver" | "loresmith" | "librarian";
 /** Edited instructions per prompt; a missing key uses the built-in text. */
 export type LmPromptOverrides = Partial<Record<LmPromptKey, string>>;
 
@@ -328,8 +328,8 @@ export interface LiveLorebookProviderContribution {
 export interface LmSettings {
   placement: LmPlacementSettings;
   recall: LmRecallSettings;
-  archivist: LmArchivistSettings;
-  crawler: LmCrawlerSettings;
+  loresmith: LmLoresmithSettings;
+  scribe: LmScribeSettings;
   prompts: LmPromptOverrides;
   sheets: LmSheetOverrides;
   /** 0 until first saved. */
@@ -337,8 +337,8 @@ export interface LmSettings {
   updatedAt: string;
 }
 
-/** The Archivist fields a Compendium may set for itself; its model stays global. */
-export type LmArchivistOverride = Partial<Pick<LmArchivistSettings, "mode" | "everyNTurns">>;
+/** The Loresmith fields a Compendium may set for itself; its model stays global. */
+export type LmLoresmithOverride = Partial<Pick<LmLoresmithSettings, "mode" | "everyNTurns">>;
 
 /**
  * What a Compendium sets for itself. A field that is absent follows the default, so changing a default reaches every
@@ -346,7 +346,7 @@ export type LmArchivistOverride = Partial<Pick<LmArchivistSettings, "mode" | "ev
  */
 export interface LmCompendiumOverrides {
   recall?: Partial<LmRecallSettings>;
-  archivist?: LmArchivistOverride;
+  loresmith?: LmLoresmithOverride;
 }
 
 export type LmStage2Gate = "instant" | "decision" | "librarian";
@@ -465,8 +465,8 @@ export interface LmChatRuns {
 
 export type LmProposalStatus = "pending" | "applied" | "dismissed" | "undone";
 
-/** What an Archivist run came to. Only Run now records the quiet ones (off, not due, …). */
-export type LmArchivistRunStatus =
+/** What a Loresmith run came to. Only Run now records the quiet ones (off, not due, …). */
+export type LmLoresmithRunStatus =
   | "done"
   | "failed"
   | "unavailable"
@@ -477,23 +477,23 @@ export type LmArchivistRunStatus =
   | "nothing_new"
   | "not_due";
 
-/** What a Crawler (Tidy entries) run came to. */
-export type LmCrawlerRunStatus = "done" | "failed" | "unavailable" | "nothing_to_do" | "not_found";
+/** What a Scribe & Weaver run came to. */
+export type LmScribeRunStatus = "done" | "failed" | "unavailable" | "nothing_to_do" | "not_found";
 
-export interface LmCrawlerRunRecord {
+export interface LmScribeRunRecord {
   at: string;
   compendiumId: string;
   compendiumName: string | null;
-  status: LmCrawlerRunStatus;
-  /** manual = Tidy entries; after_archivist = an applied Archivist change; redo = Redo last batch. */
-  trigger: "manual" | "after_archivist" | "redo";
+  status: LmScribeRunStatus;
+  /** manual = Scribe & Weaver run; after_loresmith = an applied Loresmith change; redo = Redo last batch. */
+  trigger: "manual" | "after_loresmith" | "redo";
   /** Entries sent to the model this run. */
   entryCount: number;
-  /** Their ids, so Redo last batch can ask again (runs before round 6 have none). */
+  /** Their ids, so Redo last batch can ask again. */
   entryIds?: string[];
   /** Suggestions made. */
   proposals: number;
-  /** Entries still untidied after this run (in the Compendium's books). */
+  /** Entries still remaining after this run (in the Compendium's books). */
   remaining: number;
   skipped: Array<{ name: string; why: string }>;
   proposalIds: string[];
@@ -502,12 +502,12 @@ export interface LmCrawlerRunRecord {
   detail?: string;
 }
 
-export interface LmArchivistRunRecord {
+export interface LmLoresmithRunRecord {
   at: string;
   chatId: string;
   compendiumId: string | null;
   compendiumName: string | null;
-  status: LmArchivistRunStatus;
+  status: LmLoresmithRunStatus;
   /** auto = after turns; manual = Run now; backfill = older unread history. */
   trigger: "auto" | "manual" | "backfill";
   /** Messages read this run. */
@@ -525,7 +525,7 @@ export interface LmArchivistRunRecord {
   detail?: string;
 }
 
-/** What the Archivist or Auto-tag & Link suggests. */
+/** What Loresmith or Scribe & Weaver suggests. */
 export interface LmProposalInput {
   /** update_book: one change to several entries of a lorebook (whole words on), listed in the patch. */
   kind: "create_entry" | "update_entry" | "update_book";
@@ -535,7 +535,7 @@ export interface LmProposalInput {
   /** The fields to set (an update) or the new entry's fields (a create). */
   patch: Record<string, unknown>;
   reason?: string;
-  source: "archivist" | "crawler";
+  source: "loresmith" | "scribe_weaver";
   chatId?: string | null;
   sourceMessageRefs?: Array<{ messageId: string; swipeIndex: number }>;
   duplicateOfEntryId?: string | null;
@@ -571,15 +571,15 @@ export interface LmChatCompendiumBinding {
   updatedAt: string;
 }
 
-export interface LmArchivistBackfillJob {
+export interface LmLoresmithBackfillJob {
   status: "running" | "done" | "stopped" | "failed";
   startedAt: string;
   windowsDone: number;
   detail?: string;
 }
 
-export interface LmArchivistBackfillStatus {
+export interface LmLoresmithBackfillStatus {
   olderUnread: number;
   windowsEstimated: number;
-  job: LmArchivistBackfillJob | null;
+  job: LmLoresmithBackfillJob | null;
 }

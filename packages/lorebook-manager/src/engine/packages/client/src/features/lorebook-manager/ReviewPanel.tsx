@@ -14,7 +14,7 @@ import {
 import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
   LmCompendium,
-  LmCrawlerRunRecord,
+  LmScribeRunRecord,
   LmEntryNode,
   LmGraphPayload,
   LmProposal,
@@ -22,13 +22,13 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
   decideProposalApi,
-  fetchCrawlerPending,
-  fetchCrawlerRuns,
+  fetchScribePending,
+  fetchScribeRuns,
   fetchProposals,
   lmQueryKeys,
-  redoCrawlerApi,
-  resetCrawlerApi,
-  runCrawlerApi,
+  redoScribeApi,
+  resetScribeApi,
+  runScribeApi,
 } from "./api";
 import { confirmWithHostOrBrowser } from "./host-components";
 import { LinkTargetPicker, type LinkTargetOption } from "./pickers";
@@ -446,7 +446,15 @@ function ProposalCard({
             {isCreate ? "New entry" : isBook ? "Lorebook" : "Update"} · {lorebookName}
           </span>
           <span className="text-[0.625rem] text-[var(--muted-foreground)]">
-            {proposal.source === "crawler" ? "Crawler" : "Archivist"}
+            {proposal.source === "scribe_weaver"
+              ? Array.isArray(proposal.patch.addLinks) &&
+                proposal.patch.addLinks.length > 0 &&
+                Object.keys(proposal.patch).filter((key) => key !== "addLinks").length === 0
+                ? "Weaver"
+                : Array.isArray(proposal.patch.addLinks) && proposal.patch.addLinks.length > 0
+                  ? "Scribe & Weaver"
+                  : "Scribe"
+              : "Loresmith"}
           </span>
           {edited || hasExtras ? (
             <span className="text-[0.625rem] text-[var(--muted-foreground)]">· Edited</span>
@@ -668,20 +676,20 @@ function ProposalCard({
 }
 
 /**
- * Suggested lorebook changes from the Archivist and the Crawler (Tidy entries).
+ * Suggested lorebook changes from Loresmith and Scribe & Weaver (Tidy entries).
  * Precedent: Long-Term Memory's Review queue (approve / dismiss per item), drawn with this package's Simulate cards.
  */
-/** Tidy entries: one Crawler batch over the open Compendium. Precedent: Activity's Archivist Run now. */
+/** Tidy entries: one Scribe & Weaver batch over the open Compendium. Precedent: Activity's Loresmith Run now. */
 function TidyEntries({ compendium }: { compendium: LmCompendium }) {
   const queryClient = useQueryClient();
   const pendingQuery = useQuery({
-    queryKey: lmQueryKeys.crawlerPending(compendium.id),
-    queryFn: () => fetchCrawlerPending(compendium.id),
+    queryKey: lmQueryKeys.scribePending(compendium.id),
+    queryFn: () => fetchScribePending(compendium.id),
   });
-  const runsQuery = useQuery({ queryKey: lmQueryKeys.crawlerRuns, queryFn: fetchCrawlerRuns });
+  const runsQuery = useQuery({ queryKey: lmQueryKeys.scribeRuns, queryFn: fetchScribeRuns });
   const [running, setRunning] = useState<"tidy" | "redo" | "force" | null>(null);
   const remaining = pendingQuery.data;
-  // Redo asks again about the newest finished batch (runs before round 6 didn't keep their entries).
+  // Redo asks again about the newest finished batch.
   const lastBatch = (runsQuery.data ?? []).find(
     (record) => record.compendiumId === compendium.id && record.status === "done" && (record.entryIds?.length ?? 0) > 0,
   );
@@ -691,17 +699,17 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
     try {
       if (kind === "force") {
         const confirmed = await confirmWithHostOrBrowser({
-          title: "Force re-tidy",
+          title: "Recheck batch",
           message: `Mark all entries in ${compendium.name} as untidied and run a fresh batch? Applied edits stay intact.`,
-          confirmLabel: "Force re-tidy",
+          confirmLabel: "Recheck batch",
         });
         if (!confirmed) return;
-        await resetCrawlerApi(compendium.id);
+        await resetScribeApi(compendium.id);
       }
-      const outcome: { status: string; run: LmCrawlerRunRecord | null; detail?: string | null } =
+      const outcome: { status: string; run: LmScribeRunRecord | null; detail?: string | null } =
         kind === "redo"
-          ? await redoCrawlerApi(compendium.id)
-          : await runCrawlerApi(compendium.id, kind === "force" ? { force: true } : undefined);
+          ? await redoScribeApi(compendium.id)
+          : await runScribeApi(compendium.id, kind === "force" ? { force: true } : undefined);
       const record = outcome.run;
       if (record?.status === "done") {
         const entries = `${record.entryCount} ${record.entryCount === 1 ? "entry" : "entries"}`;
@@ -710,15 +718,15 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
       } else if (record?.status === "nothing_to_do" || outcome.status === "nothing_to_do") {
         toast(record?.detail ?? outcome.detail ?? "Every entry is tidied");
       } else {
-        toast.error(record?.detail ?? "The Crawler could not run");
+        toast.error(record?.detail ?? "Scribe & Weaver could not run");
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "The Crawler could not run");
+      toast.error(error instanceof Error ? error.message : "Scribe & Weaver could not run");
     } finally {
       setRunning(null);
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.crawlerPending(compendium.id) });
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.crawlerRuns });
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.scribePending(compendium.id) });
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.scribeRuns });
     }
   };
   const remainingText =
@@ -733,7 +741,7 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
         type="button"
         disabled={running !== null}
         onClick={() => void run("tidy")}
-        title="Suggests a summary, a tag, keyword fixes and links for the next batch of entries. One model call."
+        title="Runs Scribe for entry edits, plus Weaver for links when candidate targets exist (1–2 model calls)."
         className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
       >
         {running === "tidy" ? <Loader2 size="0.75rem" className="animate-spin" /> : <Sparkles size="0.75rem" />}
@@ -744,7 +752,7 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
           type="button"
           disabled={running !== null}
           onClick={() => void run("redo")}
-          title="When the model had a hiccup: dismisses the last batch's waiting suggestions and asks again about its entries. Applied ones stay. One model call."
+          title="When the model had a hiccup: dismisses the last batch's waiting suggestions and runs Scribe & Weaver again on its entries (1–2 model calls). Applied ones stay."
           className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
         >
           {running === "redo" ? <Loader2 size="0.75rem" className="animate-spin" /> : <Redo2 size="0.75rem" />}
@@ -759,7 +767,7 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
           className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
         >
           {running === "force" ? <Loader2 size="0.75rem" className="animate-spin" /> : <RotateCcw size="0.75rem" />}
-          Force re-tidy
+          Recheck batch
         </button>
       ) : null}
       <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{remainingText}</span>
@@ -777,7 +785,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
   const [busyId, setBusyId] = useState<string | null>(null);
   const [applyingAll, setApplyingAll] = useState(false);
   const [dismissingAll, setDismissingAll] = useState(false);
-  // Polls like Activity: a Crawler run after an Archivist Apply lands here without leaving and coming back (round 6).
+  // Polls like Activity: a Scribe & Weaver run after a Loresmith Apply lands here without leaving and coming back.
   const proposalsQuery = useQuery({
     queryKey: lmQueryKeys.proposals(status),
     queryFn: () => fetchProposals(status),
@@ -794,12 +802,12 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
     const options: LinkTargetOption[] = [];
     for (const node of payload?.nodes ?? []) {
       if (node.nodeType !== "lore") continue;
-      const isCardStub = representedCardIds(node.relationships).length > 0;
-      const isPersonaStub = representedPersonaIds(node.relationships).length > 0;
-      const lorebookName = isCardStub
-        ? `Card stub · ${node.lorebookName}`
-        : isPersonaStub
-          ? `Persona stub · ${node.lorebookName}`
+      const isCardLinked = representedCardIds(node.relationships).length > 0;
+      const isPersonaLinked = representedPersonaIds(node.relationships).length > 0;
+      const lorebookName = isCardLinked
+        ? `Card linked entry · ${node.lorebookName}`
+        : isPersonaLinked
+          ? `Persona linked entry · ${node.lorebookName}`
           : node.lorebookName;
       options.push({ ref: node.ref, name: node.name, nodeType: "lore", lorebookName });
     }
@@ -831,8 +839,8 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
       toast.success(decision === "apply" ? "Change applied" : "Suggestion dismissed");
       await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] }),
-        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] }),
       ]);
       if (decision === "apply") await queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
     } catch (error) {
@@ -889,8 +897,8 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
       setApplyingAll(false);
       await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] }),
-        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] }),
       ]);
       if (applied > 0) await queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
     }
@@ -930,8 +938,8 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
       setDismissingAll(false);
       await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] }),
-        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] }),
+        queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] }),
       ]);
     }
   };
@@ -985,7 +993,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
       ) : proposalsQuery.isLoading ? null : proposals.length === 0 ? (
         <div className="rounded border border-[var(--border)] p-4 text-xs text-[var(--muted-foreground)]">
           {status === "pending"
-            ? "Nothing to review. The Archivist's suggestions from your chats and the Crawler's from Tidy entries wait here until you apply or dismiss them."
+            ? "Nothing to review. Loresmith's suggestions from your chats and Scribe & Weaver's from Tidy entries wait here until you apply or dismiss them."
             : status === "applied"
               ? "No applied suggestions yet."
               : status === "undone"

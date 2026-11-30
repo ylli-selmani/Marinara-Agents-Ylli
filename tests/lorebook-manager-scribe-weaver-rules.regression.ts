@@ -1,9 +1,8 @@
 /**
- * Round 6 (Ylli, 2026-11-27): the Crawler's rules after the second live test. A summary is required where an entry
- * has none (an answer without one leaves the entry untidied, up to two tries); Redo last batch asks again; links go
- * to the closest rung of a ladder; part_of is a person's call; a broad key can be swapped for the full name; and Tidy
- * entries suggests whole words per lorebook without a model. A fake model host answers.
- * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-crawler-rules.regression.ts
+ * Scribe & Weaver rules: a summary is required where an entry has none (an answer without one leaves the entry untidied,
+ * up to two tries); Redo last batch asks again; links go to the closest rung of a ladder; part_of is a person's call;
+ * a broad key can be swapped for the full name. A fake model host answers.
+ * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-scribe-weaver-rules.regression.ts
  */
 import assert from "node:assert/strict";
 import {
@@ -11,15 +10,15 @@ import {
   deleteCompendium,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
 import {
-  CRAWLER_LINKS_SYSTEM,
-  CRAWLER_SYSTEM,
+  WEAVER_SYSTEM,
+  SCRIBE_SYSTEM,
   countUntidied,
-  crawlerUserPrompt,
+  scribeUserPrompt,
   neighbourhoodBatch,
-  redoLastCrawl,
-  runCrawler,
+  redoLastScribe,
+  runScribeWeaver,
   untidiedEntryIds,
-} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/crawler.js";
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/scribe-weaver.js";
 import { resetLiveClaims } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-claims.js";
 import {
   applyProposal,
@@ -38,8 +37,8 @@ import type {
   LmGraphPayload,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import {
-  DEFAULT_ARCHIVIST_SETTINGS,
-  DEFAULT_CRAWLER_SETTINGS,
+  DEFAULT_LORESMITH_SETTINGS,
+  DEFAULT_SCRIBE_SETTINGS,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 
 function makeMemoryDocStore(): LorebookManagerDocumentStore {
@@ -150,11 +149,11 @@ const entry = (id: string) => books[0]!.entries.find((item) => item.id === id)!;
 type Answer = (prompt: string) => string;
 
 async function main() {
-  assert.ok(!/part_of/.test(CRAWLER_SYSTEM + CRAWLER_LINKS_SYSTEM), "part_of is a person's call (round 6)");
-  assert.match(CRAWLER_SYSTEM, /description: REQUIRED/, "a missing summary is required, not optional");
-  assert.match(CRAWLER_LINKS_SYSTEM, /is_a: A kind, form or instance of/, "a form goes to is_a");
-  assert.match(CRAWLER_SYSTEM, /Never remove a proper name, alias or title/, "names stay keys (round 3: Kagetsu)");
-  assert.ok(!CRAWLER_LINKS_SYSTEM.includes("{{relations}}"), "the relations are filled in");
+  assert.ok(!/part_of/.test(SCRIBE_SYSTEM + WEAVER_SYSTEM), "part_of is a person's call (round 6)");
+  assert.match(SCRIBE_SYSTEM, /description: REQUIRED/, "a missing summary is required, not optional");
+  assert.match(WEAVER_SYSTEM, /is_a: A kind, form or instance of/, "a form goes to is_a");
+  assert.match(SCRIBE_SYSTEM, /Never remove a proper name, alias or title/, "names stay keys (round 3: Kagetsu)");
+  assert.ok(!WEAVER_SYSTEM.includes("{{relations}}"), "the relations are filled in");
 
   // The shared-key note starts at two other entries: one namesake (two Kagetsu Clans) is no sign of a broad word.
   const node = (id: string, keys: string[]) =>
@@ -170,7 +169,7 @@ async function main() {
       constant: false,
       relationships: {},
     }) as unknown as LmEntryNode;
-  const shared = crawlerUserPrompt(
+  const shared = scribeUserPrompt(
     [node("Kagetsu Clan", ["Kagetsu"]), node("Team Guy", ["Team"])],
     (ref) => ref,
     new Map([
@@ -196,8 +195,8 @@ async function main() {
     "a tried entry isn't pulled forward",
   );
   assert.equal(ids(neighbourhoodBatch([a!, b!], graph, 3, () => 0)), "ab");
-  assert.equal(DEFAULT_CRAWLER_SETTINGS.temperature, 0.7, "the Engine agents' default temperature");
-  assert.equal(DEFAULT_ARCHIVIST_SETTINGS.temperature, 0.7);
+  assert.equal(DEFAULT_SCRIBE_SETTINGS.temperature, 0.7, "the Engine agents' default temperature");
+  assert.equal(DEFAULT_LORESMITH_SETTINGS.temperature, 0.7);
 
   const documents = makeMemoryDocStore();
   const prompts: string[] = [];
@@ -270,7 +269,7 @@ async function main() {
           ...rest(prompt, "Shadow Clone Technique", "Sharingan", "Rasengan"),
         ],
       });
-    const first = await runCrawler(compendium.id);
+    const first = await runScribeWeaver(compendium.id);
     assert.equal(first.status, "done");
     const prompt = prompts.filter((p) => !isLinks(p)).at(-1)!;
     assert.match(prompt, /keys: Shadow\n/, "one other entry sharing a key: no note");
@@ -305,15 +304,15 @@ async function main() {
     // An edit starts the count over: the new text gets its own two tries.
     const originalContent = String(entry("clone").content);
     entry("clone").content = `${originalContent} Edited.`;
-    const afterEdit = await runCrawler(compendium.id);
+    const afterEdit = await runScribeWeaver(compendium.id);
     assert.ok(
       afterEdit.run!.skipped.some((item) => item.why === "no summary; asked again next run"),
       "an edited entry isn't given up on its first miss",
     );
     entry("clone").content = originalContent;
-    const reverted = await runCrawler(compendium.id);
+    const reverted = await runScribeWeaver(compendium.id);
     assert.ok(reverted.run!.skipped.some((item) => item.why === "no summary; asked again next run"));
-    const second = await runCrawler(compendium.id);
+    const second = await runScribeWeaver(compendium.id);
     assert.equal(second.run!.entryCount, 1);
     assert.ok(second.run!.skipped.some((item) => item.why === "no summary after 2 tries"));
     assert.equal(await countUntidied(compendium.id), 0, "given up after two tries");
@@ -332,7 +331,7 @@ async function main() {
           },
         ],
       });
-    const redo = await redoLastCrawl(compendium.id);
+    const redo = await redoLastScribe(compendium.id);
     assert.equal(redo.status, "done");
     assert.match(
       prompts.filter(isLinks).at(-1)!,
@@ -347,7 +346,7 @@ async function main() {
     await applyProposal(runtime, answered.id);
     assert.equal(entry("clone").description, "A Ninjutsu that makes solid copies of the user.");
     assert.deepEqual(entry("clone").keys, ["Shadow Clone Technique"], "Shadow swapped for the full name");
-    const nothing = await redoLastCrawl(compendium.id);
+    const nothing = await redoLastScribe(compendium.id);
     assert.equal(nothing.status, "nothing_to_do");
     assert.equal(nothing.detail, "Every suggestion from the last batch was applied");
 
@@ -356,19 +355,19 @@ async function main() {
     // An edit untidies the clone (its summary is gone again); Tidy entries suggests one, which waits.
     entry("clone").description = "";
     entry("clone").content = `${String(entry("clone").content)} It fades when struck.`;
-    await runCrawler(compendium.id);
+    await runScribeWeaver(compendium.id);
     const waiting = (await listProposals(documents, "pending")).find((proposal) => proposal.targetEntryId === "clone")!;
     assert.equal(waiting.patch.description, "Again.");
     // A Redo whose model call fails dismisses nothing.
     answer = () => "not json";
-    assert.equal((await redoLastCrawl(compendium.id)).status, "failed");
+    assert.equal((await redoLastScribe(compendium.id)).status, "failed");
     assert.equal(
       (await listProposals(documents)).find((proposal) => proposal.id === waiting.id)!.status,
       "pending",
       "a failed Redo keeps the suggestion",
     );
     answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Third." }] });
-    await redoLastCrawl(compendium.id);
+    await redoLastScribe(compendium.id);
     const redone = await listProposals(documents);
     assert.equal(redone.find((proposal) => proposal.id === waiting.id)!.status, "dismissed", "Redo dismissed it");
     assert.equal(
@@ -383,7 +382,7 @@ async function main() {
       entryName: "Ninja World",
       patch: { wholeWords: [{ id: "jutsu" }, { id: "ninjutsu" }, { id: "clone" }, { id: "step" }] },
       reason: "Legacy whole-words test",
-      source: "crawler",
+      source: "scribe_weaver",
     });
     const applied = await applyProposal(runtime, book.id, {
       wholeWords: [{ id: "jutsu" }, { id: "ninjutsu" }, { id: "nope" }],
@@ -402,11 +401,11 @@ async function main() {
       "what you left out is kept apart",
     );
     entry("jutsu").content = "Jutsu are the techniques of ninja and samurai.";
-    await runCrawler(compendium.id);
+    await runScribeWeaver(compendium.id);
     assert.equal(
       (await listProposals(documents)).filter((proposal) => proposal.kind === "update_book").length,
       1,
-      "Crawler does not emit new whole-words cards",
+      "Scribe & Weaver does not emit new whole-words cards",
     );
 
     // ── Meaning targets: an entry close in meaning is offered though the text never names it. ──
@@ -433,7 +432,7 @@ async function main() {
     }
     answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Copies." }] });
     const callsBefore = prompts.length;
-    await runCrawler(compendium.id);
+    await runScribeWeaver(compendium.id);
     const meaning = prompts.slice(callsBefore).find(isLinks) ?? "";
     assert.match(meaning, /\[e\d+\] Shadow Clone Technique\n/, "this run asked for the clone's links");
     assert.match(meaning, /- t\d+ Shadow Step \(ability\): A quick step\./, "close in meaning: a target");
@@ -458,7 +457,7 @@ async function main() {
       isLinks(p)
         ? "not json"
         : JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Fourth." }] });
-    const failedRedo = await redoLastCrawl(compendium.id);
+    const failedRedo = await redoLastScribe(compendium.id);
     assert.equal(failedRedo.status, "failed");
     assert.match(failedRedo.run!.detail ?? "", /^Links: /);
     assert.equal(
@@ -467,10 +466,10 @@ async function main() {
       "the old suggestion stays",
     );
 
-    // ── Deleting the Compendium takes its Crawler state along (the marker reads every state). ──
-    assert.ok(await documents.getById("lorebook-manager", `crawler_state:${compendium.id}`), "state before");
+    // ── Deleting the Compendium takes its Scribe state along (the marker reads every state). ──
+    assert.ok(await documents.getById("lorebook-manager", `scribe_state:${compendium.id}`), "state before");
     await deleteCompendium(documents, compendium.id);
-    assert.equal(await documents.getById("lorebook-manager", `crawler_state:${compendium.id}`), null, "state gone");
+    assert.equal(await documents.getById("lorebook-manager", `scribe_state:${compendium.id}`), null, "state gone");
   } finally {
     resetLiveClaims();
     release();
@@ -478,7 +477,7 @@ async function main() {
 }
 
 main()
-  .then(() => console.log("lorebook-manager-crawler-rules.regression: all assertions passed"))
+  .then(() => console.log("lorebook-manager-scribe-weaver-rules.regression: all assertions passed"))
   .catch((error) => {
     console.error(error);
     process.exitCode = 1;

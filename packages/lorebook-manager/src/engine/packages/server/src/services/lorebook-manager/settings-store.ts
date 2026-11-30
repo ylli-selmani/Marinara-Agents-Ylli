@@ -5,16 +5,16 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import {
   defaultSettings,
-  normalizeArchivistSettings,
-  normalizeCrawlerSettings,
+  normalizeLoresmithSettings,
   normalizeRecallSettings,
+  normalizeScribeSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { normalizePromptOverrides } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
 import type {
-  LmArchivistSettings,
-  LmCrawlerSettings,
+  LmLoresmithSettings,
   LmPromptOverrides,
   LmRecallSettings,
+  LmScribeSettings,
   LmSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
@@ -25,8 +25,8 @@ const SETTINGS_DOC_ID = "settings:global";
 
 export interface SaveSettingsInput {
   recall?: Partial<LmRecallSettings>;
-  archivist?: Partial<LmArchivistSettings>;
-  crawler?: Partial<LmCrawlerSettings>;
+  loresmith?: Partial<LmLoresmithSettings>;
+  scribe?: Partial<LmScribeSettings>;
   /** Edited prompts; a key set to "" (or the built-in text) goes back to the built-in one, a missing key stays. */
   prompts?: Partial<Record<keyof LmPromptOverrides, string | null>>;
   /** A supplied map replaces all sheet overrides; an absent map keeps them. */
@@ -45,8 +45,8 @@ function toSettings(doc: LorebookManagerDocumentRecord | null): LmSettings {
   const data = asRecord(doc.data);
   return {
     recall: normalizeRecallSettings(data.recall),
-    archivist: normalizeArchivistSettings(data.archivist),
-    crawler: normalizeCrawlerSettings(data.crawler),
+    loresmith: normalizeLoresmithSettings(data.loresmith),
+    scribe: normalizeScribeSettings(data.scribe),
     prompts: normalizePromptOverrides(data.prompts),
     sheets: normalizeSheetOverrides(data.sheets),
     placement: normalizePlacementSettings(data.placement),
@@ -62,7 +62,7 @@ export async function getSettings(documents: LorebookManagerDocumentStore): Prom
 
 async function writeSettings(
   documents: LorebookManagerDocumentStore,
-  next: Pick<LmSettings, "recall" | "archivist" | "crawler" | "prompts" | "sheets" | "placement">,
+  next: Pick<LmSettings, "recall" | "loresmith" | "scribe" | "prompts" | "sheets" | "placement">,
   expectedRevision: number | undefined,
 ): Promise<LmSettings> {
   const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, SETTINGS_DOC_ID);
@@ -73,8 +73,8 @@ async function writeSettings(
   const now = new Date().toISOString();
   const data = {
     recall: next.recall,
-    archivist: next.archivist,
-    crawler: next.crawler,
+    loresmith: next.loresmith,
+    scribe: next.scribe,
     prompts: next.prompts,
     sheets: next.sheets,
     placement: normalizePlacementSettings(next.placement),
@@ -117,12 +117,12 @@ export async function saveSettings(
       recall: input.recall
         ? normalizeRecallSettings({ ...current.recall, ...input.recall }, current.recall)
         : current.recall,
-      archivist: input.archivist
-        ? normalizeArchivistSettings({ ...current.archivist, ...input.archivist }, current.archivist)
-        : current.archivist,
-      crawler: input.crawler
-        ? normalizeCrawlerSettings({ ...current.crawler, ...input.crawler }, current.crawler)
-        : current.crawler,
+      loresmith: input.loresmith
+        ? normalizeLoresmithSettings({ ...current.loresmith, ...input.loresmith }, current.loresmith)
+        : current.loresmith,
+      scribe: input.scribe
+        ? normalizeScribeSettings({ ...current.scribe, ...input.scribe }, current.scribe)
+        : current.scribe,
       placement: input.placement !== undefined ? normalizePlacementSettings(input.placement) : current.placement,
       sheets: input.sheets !== undefined ? normalizeSheetOverrides(input.sheets) : current.sheets,
       prompts: input.prompts ? normalizePromptOverrides({ ...current.prompts, ...input.prompts }) : current.prompts,

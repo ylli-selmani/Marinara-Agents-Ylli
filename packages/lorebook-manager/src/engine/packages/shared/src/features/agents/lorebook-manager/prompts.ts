@@ -9,17 +9,17 @@ import type { LmPromptKey, LmPromptOverrides } from "./schema.js";
  */
 
 /**
- * Relations the Crawler may write: the specific ones. `related_to` says nothing a mention doesn't, and the Crawler
+ * Relations Weaver may write: the specific ones. `related_to` says nothing a mention doesn't, and Weaver
  * spammed it to everything an entry names (Ylli's round 5); a person can still add it. `represents` hides an entry
  * while its card is active: a person's call too. `part_of` pulls hardest, both ways, and is meant for a section split
  * off the same subject; the model used it for "a form of" and "belongs to" (round 6), so only a person writes it.
  */
-export const CRAWLER_RELATION_DEFS: readonly LmRelationDefinition[] = LM_RELATIONS.filter(
+export const WEAVER_RELATION_DEFS: readonly LmRelationDefinition[] = LM_RELATIONS.filter(
   (relation) => relation.userOnly !== true && !["related_to", "represents", "part_of"].includes(relation.value),
 );
 
-/** The categories an Archivist create may have; they route it to a book and name its kind. */
-export const ARCHIVIST_CATEGORIES = [
+/** The categories a Loresmith create may have; they route it to a book and name its kind. */
+export const LORESMITH_CATEGORIES = [
   "character",
   "location",
   "item",
@@ -50,7 +50,7 @@ export interface LmPromptDefinition {
   variables: readonly LmPromptVariable[];
 }
 
-const TIDY_INSTRUCTIONS = [
+const SCRIBE_INSTRUCTIONS = [
   "You tidy a roleplay's lorebook so the right entries come up during play. Every entry in <entries> gets an answer.",
   "Return valid JSON only. No markdown fences, commentary, or <think> tags.",
   "",
@@ -67,7 +67,7 @@ const TIDY_INSTRUCTIONS = [
   "value is a short single line copied or condensed from the text. Never guess, never use outside knowledge of the",
   'story, never "Unknown"; leave a field out when the text doesn\'t say it.',
   "",
-  "A card stub is a full character lore entry; fill its missing sheet lines from its text too.",
+  "A card-linked entry is a full character lore entry; fill its missing sheet lines from its text too.",
   "Everything else: only what is clearly missing or wrong. Most entries need few or no keyword changes.",
   "",
   "Keywords bring an entry into the story whenever one appears in the chat, without any further check. So:",
@@ -89,13 +89,13 @@ const TIDY_INSTRUCTIONS = [
   'Example abstention (nothing to change or too sparse to summarize): {"id": "e2"}',
 ].join("\n");
 
-const TIDY_FORMAT = [
+const SCRIBE_FORMAT = [
   "Answer with JSON only:",
   '{"entries": [{"id": "e1", "name": "...", "description": "...", "tag": "...", "addKeys": ["..."], "removeKeys": ["..."],',
   '"constant": false, "fields": [{"field": "...", "value": "..."}]}]}',
 ].join("\n");
 
-const LINKS_INSTRUCTIONS = [
+const WEAVER_INSTRUCTIONS = [
   "You link a roleplay's lorebook entries, so that when one comes up in the story related entries can be surfaced.",
   'A link is a lasting fact and reads "<entry> <relation> <target>". Only these relations:',
   "{{relations}}",
@@ -115,12 +115,12 @@ const LINKS_INSTRUCTIONS = [
   'Example: {"entries": [{"id": "e1", "links": [{"to": "t3", "relation": "member_of"}]}, {"id": "e2", "links": []}]}',
 ].join("\n");
 
-const LINKS_FORMAT = [
+const WEAVER_FORMAT = [
   "Answer with JSON only, one item per entry (links may be empty):",
   '{"entries": [{"id": "e1", "links": [{"to": "t3", "relation": "member_of"}]}]}',
 ].join("\n");
 
-const ARCHIVIST_INSTRUCTIONS = [
+const LORESMITH_INSTRUCTIONS = [
   "You keep a roleplay's lorebook up to date as sheets of Field: value lines, not event logs.",
   "Return valid JSON only. No markdown fences, commentary, or <think> tags.",
   "Read recent messages and report only lasting facts or current-state facts they establish. Never invent.",
@@ -129,7 +129,7 @@ const ARCHIVIST_INSTRUCTIONS = [
   "where someone is right now or a passing condition. Rewrite it when that state changes; never append a history.",
   "In backfill mode (<mode>backfill...), do NOT replace an existing Currently line with older state.",
   "",
-  "A card stub is a full character lore entry for when the character is only mentioned; when a stub is empty or sparse, fill in all established template fields from the messages, even briefly.",
+  "A card-linked entry is a full character lore entry for when the character is only mentioned; when one is empty or sparse, fill in all established template fields from the messages, even briefly.",
   "updates: use only c* ids from <entries>, never d* ids from <directory>, whose content you have not seen.",
   "Each fields item changes one line. field must be in that entry's sheet in <sheets> or already be a Field: line",
   "in its text. value is the whole new value of that line, combining still-true details with the new fact.",
@@ -145,7 +145,7 @@ const ARCHIVIST_INSTRUCTIONS = [
   'Example when nothing changed: {"updates": [], "creates": []}',
 ].join("\n");
 
-const ARCHIVIST_FORMAT = [
+const LORESMITH_FORMAT = [
   "Answer with JSON only:",
   '{"updates": [{"id": "c1", "fields": [{"field": "Role", "value": "..."}]}],',
   '"creates": [{"name": "...", "category": "character", "fields": [{"field": "Role", "value": "..."}], "keys": ["..."]}]}',
@@ -164,36 +164,34 @@ const LIBRARIAN_FORMAT = 'Answer with JSON only: {"drop": ["e2"]}. Use only the 
 
 export const LM_PROMPTS: readonly LmPromptDefinition[] = [
   {
-    key: "tidy",
-    label: "Tidy",
+    key: "scribe",
+    label: "Scribe",
     description:
-      "The Crawler's first call per batch: a summary and a tag where an entry has none, keyword fixes and always on.",
-    instructions: TIDY_INSTRUCTIONS,
-    format: TIDY_FORMAT,
+      "First pass per batch: summaries, placeholder renames, tags, keyword fixes, missing sheet lines, and always on.",
+    instructions: SCRIBE_INSTRUCTIONS,
+    format: SCRIBE_FORMAT,
     variables: [],
   },
   {
-    key: "links",
-    label: "Links",
-    description:
-      "The Crawler's second call per batch: links from each entry to the targets listed under it, each with its summary.",
-    instructions: LINKS_INSTRUCTIONS,
-    format: LINKS_FORMAT,
-    variables: [{ name: "relations", description: "the relations the Crawler may write, one per line with its hint" }],
+    key: "weaver",
+    label: "Weaver",
+    description: "Second pass per batch: grounded ID links from each entry to candidate targets.",
+    instructions: WEAVER_INSTRUCTIONS,
+    format: WEAVER_FORMAT,
+    variables: [{ name: "relations", description: "the relations Weaver may write, one per line with its hint" }],
   },
   {
-    key: "archivist",
-    label: "Archivist",
-    description: "Reads settled messages every few turns and suggests new facts for entries and new entries.",
-    instructions: ARCHIVIST_INSTRUCTIONS,
-    format: ARCHIVIST_FORMAT,
+    key: "loresmith",
+    label: "Loresmith",
+    description: "Reads settled chat messages every few turns and suggests durable updates and new entries.",
+    instructions: LORESMITH_INSTRUCTIONS,
+    format: LORESMITH_FORMAT,
     variables: [{ name: "categories", description: "the categories a new entry may have" }],
   },
   {
     key: "librarian",
     label: "Librarian",
-    description:
-      "Checks loose matches before a turn, when Check loose matches is set to Librarian: which entries to keep.",
+    description: "Optional pre-turn filter for shared-word and meaning matches: drops clearly irrelevant candidates.",
     instructions: LIBRARIAN_INSTRUCTIONS,
     format: LIBRARIAN_FORMAT,
     variables: [],
@@ -207,9 +205,9 @@ export function promptDefinition(key: LmPromptKey): LmPromptDefinition {
 }
 
 function variableValues(context?: { categories?: readonly string[] }): Record<string, string> {
-  const categories = context?.categories && context.categories.length > 0 ? context.categories : ARCHIVIST_CATEGORIES;
+  const categories = context?.categories && context.categories.length > 0 ? context.categories : LORESMITH_CATEGORIES;
   return {
-    relations: CRAWLER_RELATION_DEFS.map((relation) => `- ${relation.value}: ${relation.hint}`).join("\n"),
+    relations: WEAVER_RELATION_DEFS.map((relation) => `- ${relation.value}: ${relation.hint}`).join("\n"),
     categories: categories.join(", "),
   };
 }

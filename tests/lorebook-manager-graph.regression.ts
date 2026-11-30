@@ -8,7 +8,7 @@ import {
   linkNeedsSide,
   type NeedsSide,
 } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/link-edit-helpers.js";
-import { CRAWLER_RELATION_DEFS } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
+import { WEAVER_RELATION_DEFS } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
 import { buildUnifiedMentionGroups } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/inspector-mentions.js";
 import assert from "node:assert/strict";
 import { ENTITY_FAMILIES } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
@@ -111,7 +111,7 @@ assert.equal(formatEntityRef("book", "b1"), "book:b1");
 assert.equal(toRelationshipKey("lore:entry-123"), "entry-123");
 assert.equal(toRelationshipKey("char:elara"), "char:elara");
 
-assert.ok(!CRAWLER_RELATION_DEFS.some((relation) => relation.userOnly || relation.value === "represents"));
+assert.ok(!WEAVER_RELATION_DEFS.some((relation) => relation.userOnly || relation.value === "represents"));
 
 // D6 relationship encoding keeps the gate separate from the pulling relation.
 for (const [raw, relation, needs] of [
@@ -2658,7 +2658,7 @@ async function groupingGestureCases() {
       }),
     },
     "./api": {
-      lmQueryKeys: { settings: "settings", crawlerUntidied: () => "untidied" },
+      lmQueryKeys: { settings: "settings", scribeUntidied: () => "untidied" },
       saveSettingsApi: async (input: (typeof requests)[number]) => {
         requests.push(input);
         if (conflict) throw new Error("Settings were changed elsewhere; reload them and try again");

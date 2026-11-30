@@ -1,7 +1,7 @@
 import { computeEditedLinkUpdates, findRawRelationshipKey, linkNeedsSide, type NeedsSide } from "./link-edit-helpers";
 import { buildUnifiedMentionGroups } from "./inspector-mentions";
 import { parseCommaSeparatedList } from "./entry-utils";
-import { StubEntryModal } from "./StubEntryModal";
+import { LinkedEntryModal } from "./LinkedEntryModal";
 import { LmSelect } from "./LmSelect";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -689,13 +689,13 @@ export function GraphInspector({
     if (!srcEntry && (linkDirection === "outgoing" || linkDirection === "both" || activeNode.nodeType !== "lore")) {
       return {
         allowed: false,
-        reason: `Create a stub for this ${activeNode.nodeType === "persona" ? "persona" : "card"} first`,
+        reason: `Create a linked lore entry for this ${activeNode.nodeType === "persona" ? "persona" : "card"} first`,
       };
     }
     if (!dstEntry) {
       return {
         allowed: false,
-        reason: `Create a stub for ${otherNode.name} first to link it`,
+        reason: `Create a linked lore entry for ${otherNode.name} first to link it`,
       };
     }
     return { allowed: true };
@@ -717,7 +717,7 @@ export function GraphInspector({
     });
     if (!saved) return;
     await maybeAutoExcludeCardForRepresents(targetNode, activeNode.ref, "represents");
-    toast.success(`Bound ${targetNode.name} as stub for ${activeNode.name}`);
+    toast.success(`Linked ${targetNode.name} to ${activeNode.name}`);
     setBindStubEntryRef("");
   };
 
@@ -787,7 +787,7 @@ export function GraphInspector({
     }
     if (!saved) return;
     if (activeNode.nodeType !== "lore" && cardStub) {
-      toast.success(`Saved link on stub ${cardStub.name}`);
+      toast.success(`Saved link on ${cardStub.name}`);
     }
     setAddTargetRef("");
   };
@@ -893,9 +893,9 @@ export function GraphInspector({
           ? "Persona"
           : otherNode?.nodeType === "lore"
             ? representedCardIds(otherNode.relationships).length > 0
-              ? `Card stub · ${otherNode.lorebookName}`
+              ? `Card linked entry · ${otherNode.lorebookName}`
               : representedPersonaIds(otherNode.relationships).length > 0
-                ? `Persona stub · ${otherNode.lorebookName}`
+                ? `Persona linked entry · ${otherNode.lorebookName}`
                 : otherNode.lorebookName
             : "";
     const preview = nodeSnippet(otherNode);
@@ -1164,7 +1164,7 @@ export function GraphInspector({
       ) : null}
 
       {stubCard && compendium ? (
-        <StubEntryModal
+        <LinkedEntryModal
           key={`${compendium.id}:${stubCard.id}`}
           compendium={compendium}
           card={stubCard}
@@ -1216,7 +1216,7 @@ export function GraphInspector({
             onClick={() => setStubCard(activeNode)}
           >
             <FileText size="0.75rem" />
-            Create stub entry
+            Create linked lore entry
           </button>
         ) : null}
         {onOpenCharacter && activeNode.nodeType === "character" ? (
@@ -1355,7 +1355,7 @@ export function GraphInspector({
                 onClick={() => onNavigate(cardStub.ref)}
                 className="rounded border border-[var(--border)] px-1.5 py-0 text-[0.625rem] font-normal text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               >
-                via stub: {cardStub.name}
+                via linked entry: {cardStub.name}
               </button>
             ) : null}
           </span>
@@ -1750,7 +1750,8 @@ export function GraphInspector({
         <div className="space-y-1.5 border-t border-[var(--border)] pt-2 text-xs">
           <span className="block font-medium">Add ID link</span>
           <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-            Create a stub entry to add ID links for this {activeNode.nodeType === "persona" ? "persona" : "card"}.
+            Create a linked lore entry to add ID links for this {activeNode.nodeType === "persona" ? "persona" : "card"}
+            .
           </p>
           {canCreateStub ? (
             <button
@@ -1759,13 +1760,13 @@ export function GraphInspector({
               onClick={() => setStubCard(activeNode as LmEntityNode)}
             >
               <FileText size="0.75rem" />
-              Create stub entry
+              Create linked lore entry
             </button>
           ) : null}
           {bindableEntryOptions.length > 0 ? (
             <div className="space-y-1 pt-1">
               <span className="block text-[0.6875rem] text-[var(--muted-foreground)]">
-                Or bind an existing entry (represents):
+                Or link an existing entry (represents):
               </span>
               <div className="flex gap-1.5">
                 <LinkTargetPicker
@@ -1781,7 +1782,7 @@ export function GraphInspector({
                   onClick={() => void handleBindStubEntry()}
                   className="mari-chrome-control mari-chrome-control--small shrink-0 disabled:opacity-50"
                 >
-                  Bind stub
+                  Link existing entry
                 </button>
               </div>
             </div>
@@ -1795,7 +1796,7 @@ export function GraphInspector({
             <span>Add ID link</span>
             {routeViaStub && cardStub ? (
               <span className="text-[0.625rem] font-normal text-[var(--muted-foreground)]">
-                Saves on stub: {cardStub.name}
+                Saves on linked entry: {cardStub.name}
               </span>
             ) : null}
           </div>

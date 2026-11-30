@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArchivistActivity } from "./ArchivistActivity";
+import { LoresmithActivity } from "./LoresmithActivity";
 import { LmSelect } from "./LmSelect";
 import { fetchChatCompendiumBinding, fetchCompendiums, lmQueryKeys, setChatCompendiumBindingApi } from "./api";
 import type { CapabilityProps } from "./types";
@@ -51,7 +51,7 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
       const nextId = nextValue.trim() || null;
       const updated = await setChatCompendiumBindingApi(chatId, nextId);
       queryClient.setQueryData(lmQueryKeys.chatBinding(chatId), updated);
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.archivistBackfill(chatId) });
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.loresmithBackfill(chatId) });
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update chat Compendium");
@@ -73,7 +73,7 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
           className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
         />
       </div>
-      <ArchivistActivity chatId={chatId} title="Archivist" showBackfill />
+      <LoresmithActivity chatId={chatId} title="Loresmith" showBackfill />
     </div>
   );
 }

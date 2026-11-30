@@ -1,12 +1,12 @@
 import type {
-  LmArchivistBackfillStatus,
-  LmArchivistBackfillJob,
-  LmArchivistOverride,
-  LmArchivistRunRecord,
-  LmArchivistSettings,
+  LmLoresmithBackfillStatus,
+  LmLoresmithBackfillJob,
+  LmLoresmithOverride,
+  LmLoresmithRunRecord,
+  LmLoresmithSettings,
   LmChatRuns,
-  LmCrawlerRunRecord,
-  LmCrawlerSettings,
+  LmScribeRunRecord,
+  LmScribeSettings,
   LmLiveStatus,
   LmProposal,
   LmProposalStatus,
@@ -37,11 +37,11 @@ export const lmQueryKeys = {
   connections: ["lorebook-manager", "connections"] as const,
   settings: ["lorebook-manager", "settings"] as const,
   runs: ["lorebook-manager", "runs"] as const,
-  archivistBackfill: (chatId: string) => ["lorebook-manager", "archivist-backfill", chatId] as const,
-  archivistRuns: ["lorebook-manager", "archivist-runs"] as const,
-  crawlerRuns: ["lorebook-manager", "crawler-runs"] as const,
-  crawlerPending: (compendiumId: string) => ["lorebook-manager", "crawler-pending", compendiumId] as const,
-  crawlerUntidied: (scopeKey: string) => ["lorebook-manager", "crawler-untidied", scopeKey] as const,
+  loresmithBackfill: (chatId: string) => ["lorebook-manager", "loresmith-backfill", chatId] as const,
+  loresmithRuns: ["lorebook-manager", "loresmith-runs"] as const,
+  scribeRuns: ["lorebook-manager", "scribe-runs"] as const,
+  scribePending: (compendiumId: string) => ["lorebook-manager", "scribe-pending", compendiumId] as const,
+  scribeUntidied: (scopeKey: string) => ["lorebook-manager", "scribe-untidied", scopeKey] as const,
   proposalsRoot: ["lorebook-manager", "proposals"] as const,
   proposals: (status: LmProposalStatus) => ["lorebook-manager", "proposals", status] as const,
   semanticScores: (scopeKey: string, queryText: string) =>
@@ -102,7 +102,7 @@ export interface LmCompendiumSavePayload {
   personaIds: string[];
   worldMapId?: string | null;
   /** The fields this Compendium sets itself, per group (replaces the stored ones; {} = follows every default). */
-  overrides: { recall: Partial<LmRecallSettings>; archivist: LmArchivistOverride };
+  overrides: { recall: Partial<LmRecallSettings>; loresmith: LmLoresmithOverride };
   bookTokenBudgets: Record<string, number>;
   expectedRevision?: number;
 }
@@ -264,8 +264,8 @@ export async function fetchSettings(): Promise<LmSettings> {
 
 export async function saveSettingsApi(input: {
   recall?: Partial<LmRecallSettings>;
-  archivist?: Partial<LmArchivistSettings>;
-  crawler?: Partial<LmCrawlerSettings>;
+  loresmith?: Partial<LmLoresmithSettings>;
+  scribe?: Partial<LmScribeSettings>;
   prompts?: Partial<Record<LmPromptKey, string | null>>;
   sheets?: LmSettings["sheets"];
   placement?: LmSettings["placement"];
@@ -303,63 +303,63 @@ export async function clearLiveRunsApi(): Promise<number> {
   return ((await response.json()) as { cleared?: number }).cleared ?? 0;
 }
 
-export async function fetchArchivistRuns(): Promise<LmArchivistRunRecord[]> {
-  const payload = await readJson<{ runs?: LmArchivistRunRecord[] }>("/archivist/runs");
+export async function fetchLoresmithRuns(): Promise<LmLoresmithRunRecord[]> {
+  const payload = await readJson<{ runs?: LmLoresmithRunRecord[] }>("/loresmith/runs");
   return Array.isArray(payload.runs) ? payload.runs : [];
 }
 
 /** Run now: read the chat's settled messages at once, whatever the mode and interval. */
-export async function runArchivistApi(chatId: string): Promise<{ status: string; run: LmArchivistRunRecord | null }> {
-  const response = await fetch(`${API_ROOT}/archivist/run`, {
+export async function runLoresmithApi(chatId: string): Promise<{ status: string; run: LmLoresmithRunRecord | null }> {
+  const response = await fetch(`${API_ROOT}/loresmith/run`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
     body: JSON.stringify({ chatId }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
-  return (await response.json()) as { status: string; run: LmArchivistRunRecord | null };
+  return (await response.json()) as { status: string; run: LmLoresmithRunRecord | null };
 }
 
-export async function fetchArchivistBackfill(chatId: string): Promise<LmArchivistBackfillStatus> {
-  return readJson<LmArchivistBackfillStatus>(`/archivist/backfill?chatId=${encodeURIComponent(chatId)}`);
+export async function fetchLoresmithBackfill(chatId: string): Promise<LmLoresmithBackfillStatus> {
+  return readJson<LmLoresmithBackfillStatus>(`/loresmith/backfill?chatId=${encodeURIComponent(chatId)}`);
 }
 
-export async function changeArchivistBackfill(
+export async function changeLoresmithBackfill(
   chatId: string,
   stop = false,
-): Promise<{ job: LmArchivistBackfillJob | null }> {
-  const response = await fetch(`${API_ROOT}/archivist/backfill${stop ? "/stop" : ""}`, {
+): Promise<{ job: LmLoresmithBackfillJob | null }> {
+  const response = await fetch(`${API_ROOT}/loresmith/backfill${stop ? "/stop" : ""}`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
     body: JSON.stringify({ chatId }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
-  return (await response.json()) as { job: LmArchivistBackfillJob | null };
+  return (await response.json()) as { job: LmLoresmithBackfillJob | null };
 }
 
-export async function fetchCrawlerRuns(): Promise<LmCrawlerRunRecord[]> {
-  const payload = await readJson<{ runs?: LmCrawlerRunRecord[] }>("/crawler/runs");
+export async function fetchScribeRuns(): Promise<LmScribeRunRecord[]> {
+  const payload = await readJson<{ runs?: LmScribeRunRecord[] }>("/scribe/runs");
   return Array.isArray(payload.runs) ? payload.runs : [];
 }
 
-/** Tidy entries: one Crawler batch over a Compendium's books. */
-export async function runCrawlerApi(
+/** Tidy entries: one Scribe & Weaver batch over a Compendium's books. */
+export async function runScribeApi(
   compendiumId: string,
   options?: { force?: boolean },
-): Promise<{ status: string; run: LmCrawlerRunRecord | null }> {
-  const response = await fetch(`${API_ROOT}/crawler/run`, {
+): Promise<{ status: string; run: LmScribeRunRecord | null }> {
+  const response = await fetch(`${API_ROOT}/scribe/run`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
     body: JSON.stringify({ compendiumId, ...(options?.force ? { force: true } : {}) }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
-  return (await response.json()) as { status: string; run: LmCrawlerRunRecord | null };
+  return (await response.json()) as { status: string; run: LmScribeRunRecord | null };
 }
 
-export async function resetCrawlerApi(compendiumId: string): Promise<{ cleared: number }> {
-  const response = await fetch(`${API_ROOT}/crawler/reset`, {
+export async function resetScribeApi(compendiumId: string): Promise<{ cleared: number }> {
+  const response = await fetch(`${API_ROOT}/scribe/reset`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
@@ -370,30 +370,30 @@ export async function resetCrawlerApi(compendiumId: string): Promise<{ cleared: 
 }
 
 /** Redo last batch: dismisses its waiting suggestions and asks the model again about its entries. */
-export async function redoCrawlerApi(
+export async function redoScribeApi(
   compendiumId: string,
-): Promise<{ status: string; run: LmCrawlerRunRecord | null; detail: string | null }> {
-  const response = await fetch(`${API_ROOT}/crawler/redo`, {
+): Promise<{ status: string; run: LmScribeRunRecord | null; detail: string | null }> {
+  const response = await fetch(`${API_ROOT}/scribe/redo`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
     body: JSON.stringify({ compendiumId }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
-  return (await response.json()) as { status: string; run: LmCrawlerRunRecord | null; detail: string | null };
+  return (await response.json()) as { status: string; run: LmScribeRunRecord | null; detail: string | null };
 }
 
 /** Entry ids of these books that no Compendium has tidied yet (the Graph's "Not tidied" marker). */
 export async function fetchUntidiedEntryIds(lorebookIds: readonly string[]): Promise<string[]> {
   const payload = await readJson<{ entryIds?: unknown }>(
-    `/crawler/untidied?lorebookIds=${encodeURIComponent(lorebookIds.join(","))}`,
+    `/scribe/untidied?lorebookIds=${encodeURIComponent(lorebookIds.join(","))}`,
   );
   return Array.isArray(payload.entryIds) ? payload.entryIds.filter((id): id is string => typeof id === "string") : [];
 }
 
-export async function fetchCrawlerPending(compendiumId: string): Promise<number> {
+export async function fetchScribePending(compendiumId: string): Promise<number> {
   const payload = await readJson<{ remaining?: number }>(
-    `/crawler/pending?compendiumId=${encodeURIComponent(compendiumId)}`,
+    `/scribe/pending?compendiumId=${encodeURIComponent(compendiumId)}`,
   );
   return typeof payload.remaining === "number" ? payload.remaining : 0;
 }
@@ -554,13 +554,13 @@ export async function deleteLorebookEntry(lorebookId: string, entryId: string): 
   if (!response.ok) throw new Error(await readErrorMessage(response));
 }
 
-export async function createStubApi(input: {
+export async function createLinkedEntryApi(input: {
   compendiumId: string;
   characterId?: string;
   personaId?: string;
   lorebookId: string;
 }): Promise<string> {
-  const response = await fetch(`${API_ROOT}/stubs`, {
+  const response = await fetch(`${API_ROOT}/linked-entries`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),

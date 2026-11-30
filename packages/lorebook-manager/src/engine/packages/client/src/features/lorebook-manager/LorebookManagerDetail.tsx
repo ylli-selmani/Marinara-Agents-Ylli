@@ -329,8 +329,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     targetLorebookId,
   }) => {
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
-    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-untidied"] });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] });
     void notifyLorebooksChanged();
     if (operation === "move") {
       setSelectedNodeRef((current) =>
@@ -507,7 +507,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     () => [
       {
         value: ADHOC_SCOPE_VALUE,
-        label: "Ad-hoc Playground",
+        label: "Browse library",
         description: "Pick lorebooks freely across your library",
       },
       ...compendiums.map((c) => ({
@@ -579,7 +579,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   onClick={() => openCompendiumWorkbench(null)}
                 >
                   <Network aria-hidden="true" size="0.875rem" />
-                  Ad-hoc Playground
+                  Browse library
                 </button>
                 <button
                   type="button"
@@ -627,8 +627,8 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                   <h3 className="text-sm font-semibold">No Compendiums yet</h3>
                   <p className="max-w-xl text-xs text-[var(--muted-foreground)]">
                     Create a Compendium to group specific lorebooks together with just the Character Cards, Personas,
-                    and token budget that belong in that setting — or jump into the Ad-hoc Playground to inspect your
-                    full library right away.
+                    and token budget that belong in that setting — or open Browse library to inspect your full library
+                    right away.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -646,7 +646,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                     onClick={() => openCompendiumWorkbench(null)}
                   >
                     <FolderOpen aria-hidden="true" size="0.875rem" />
-                    Open Ad-hoc Playground
+                    Open Browse library
                   </button>
                 </div>
               </div>
@@ -809,7 +809,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                       options={compendiumOptions}
                       onChange={handleSelectCompendium}
                       label="Compendium scope"
-                      placeholder="Ad-hoc Playground"
+                      placeholder="Browse library"
                       className="mari-chrome-field h-9 w-full rounded-lg px-2.5 text-xs"
                     />
                   </div>
@@ -1139,7 +1139,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             setView("graph");
             void notifyLorebooksChanged();
             void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-            void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "crawler-pending"] });
+            void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] });
             toast.success("Entry created");
           }}
         />

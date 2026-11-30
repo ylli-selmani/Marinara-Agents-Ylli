@@ -34,22 +34,22 @@ import {
   type UpdateCompendiumInput,
 } from "./compendiums-store.js";
 import {
-  getArchivistBackfillStatus,
-  startArchivistBackfill,
-  stopArchivistBackfill,
-  listArchivistRuns,
-  runArchivist,
+  getLoresmithBackfillStatus,
+  listLoresmithRuns,
   runInBackgroundQueue,
-} from "./archivist.js";
+  runLoresmith,
+  startLoresmithBackfill,
+  stopLoresmithBackfill,
+} from "./loresmith.js";
 import {
   countUntidied,
-  crawlAfterArchivist,
-  listCrawlerRuns,
-  redoLastCrawl,
-  resetCrawlerState,
-  runCrawler,
+  listScribeRuns,
+  redoLastScribe,
+  resetScribeState,
+  runScribeWeaver,
+  scribeAfterLoresmith,
   untidiedEntryIds,
-} from "./crawler.js";
+} from "./scribe-weaver.js";
 import { refreshLiveClaimsSafely } from "./live-claims.js";
 import { clearLiveRuns, listLiveRuns } from "./live-retrieval.js";
 import { applyProposal, dismissProposal, listProposals, undoProposal } from "./proposals-store.js";
@@ -420,7 +420,7 @@ export function setLiveRetrievalRegistered(value: boolean): void {
   liveRetrievalRegistered = value;
 }
 
-const creatingStubs = new Set<string>();
+const creatingLinkedEntries = new Set<string>();
 
 export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   app.post("/entries/remap-links", async (request, reply) => {
@@ -545,7 +545,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
-  app.post("/stubs", async (request, reply) => {
+  app.post("/linked-entries", async (request, reply) => {
     try {
       const body = asRecord(request.body);
       const compendiumId = asString(body.compendiumId).trim();
@@ -557,8 +557,9 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const entityKind = personaId ? "persona" : "character";
       const entityId = personaId || characterId;
       const key = JSON.stringify([compendiumId, entityKind, entityId]);
-      if (creatingStubs.has(key)) throw new CompendiumStoreError("A stub for this entity is being created", 409);
-      creatingStubs.add(key);
+      if (creatingLinkedEntries.has(key))
+        throw new CompendiumStoreError("A linked lore entry for this cast member is already being created", 409);
+      creatingLinkedEntries.add(key);
       try {
         const runtime = getLorebookManagerRuntime();
         const compendium = await getCompendium(runtime.persistence.documents, compendiumId);
@@ -593,15 +594,18 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
                 : representedCardIds(node.relationships).includes(entityId)),
           )
         )
-          throw new CompendiumStoreError(`This ${entityKind} already has a stub in the Compendium`, 409);
+          throw new CompendiumStoreError(`This ${entityKind} already has a linked lore entry in the Compendium`, 409);
         if (!runtime.resources.createLorebookEntry)
-          throw new CompendiumStoreError("Creating stubs needs a newer Marinara Engine (Capability API 1.839)", 501);
+          throw new CompendiumStoreError(
+            "Creating linked lore entries needs a newer Marinara Engine (Capability API 1.839)",
+            501,
+          );
         try {
           const entry = await runtime.resources.createLorebookEntry(lorebookId, {
             name: target.name,
             keys: [...new Set([target.name, ...target.aliases])].slice(0, 4),
             tag: "character",
-            description: `Stub for the ${target.name} ${entityKind === "persona" ? "persona" : "card"}`,
+            description: `Linked lore entry for the ${target.name} ${entityKind === "persona" ? "persona" : "card"}`,
             content: "",
             matchWholeWords: false,
             relationships: { [target.ref]: "represents" },
@@ -610,12 +614,12 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
           return { entry };
         } catch (error) {
           throw new CompendiumStoreError(
-            `The Engine refused to create the stub: ${error instanceof Error ? error.message : String(error)}`,
+            `The Engine refused to create the linked lore entry: ${error instanceof Error ? error.message : String(error)}`,
             502,
           );
         }
       } finally {
-        creatingStubs.delete(key);
+        creatingLinkedEntries.delete(key);
       }
     } catch (error) {
       return sendRouteError(reply, error);
@@ -685,50 +689,50 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
-  // The Archivist: Run now reads the chat's settled messages past its watermark at once (any mode, any interval).
-  app.post("/archivist/run", async (request, reply) => {
+  // Loresmith: Run now reads the chat's settled messages past its watermark at once (any mode, any interval).
+  app.post("/loresmith/run", async (request, reply) => {
     try {
       const chatId = asRecord(request.body).chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
-      const outcome = await runInBackgroundQueue(() => runArchivist(chatId, { force: true }));
+      const outcome = await runInBackgroundQueue(() => runLoresmith(chatId, { force: true }));
       return { status: outcome.status, run: outcome.run };
     } catch (error) {
       return sendRouteError(reply, error);
     }
   });
 
-  app.get("/archivist/backfill", async (request, reply) => {
+  app.get("/loresmith/backfill", async (request, reply) => {
     try {
       const chatId = (request.query as { chatId?: unknown } | undefined)?.chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
-      return await getArchivistBackfillStatus(chatId);
+      return await getLoresmithBackfillStatus(chatId);
     } catch (error) {
       return sendRouteError(reply, error);
     }
   });
 
-  app.post("/archivist/backfill", async (request, reply) => {
+  app.post("/loresmith/backfill", async (request, reply) => {
     try {
       const chatId = asRecord(request.body).chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
-      return reply.code(202).send({ job: startArchivistBackfill(chatId) });
+      return reply.code(202).send({ job: startLoresmithBackfill(chatId) });
     } catch (error) {
       return sendRouteError(reply, error);
     }
   });
 
-  app.post("/archivist/backfill/stop", async (request, reply) => {
+  app.post("/loresmith/backfill/stop", async (request, reply) => {
     try {
       const chatId = asRecord(request.body).chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
-      return { job: stopArchivistBackfill(chatId) };
+      return { job: stopLoresmithBackfill(chatId) };
     } catch (error) {
       return sendRouteError(reply, error);
     }
   });
 
-  // The Crawler: Tidy entries runs one batch over a Compendium's books; pending says how many are left.
-  app.post("/crawler/run", async (request, reply) => {
+  // Scribe & Weaver: checks one batch over a Compendium's books; pending says how many are left.
+  app.post("/scribe/run", async (request, reply) => {
     try {
       const body = asRecord(request.body);
       const compendiumId = body.compendiumId;
@@ -736,7 +740,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         throw new CompendiumStoreError("compendiumId is required", 400);
       const force = body.force === true;
       const outcome = await runInBackgroundQueue(() =>
-        runCrawler(compendiumId, { trigger: "manual", ...(force ? { force: true } : {}) }),
+        runScribeWeaver(compendiumId, { trigger: "manual", ...(force ? { force: true } : {}) }),
       );
       if (outcome.status === "not_found") throw new CompendiumStoreError("Compendium not found", 404);
       return { status: outcome.status, run: outcome.run };
@@ -746,12 +750,12 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Redo last batch: the newest finished batch's waiting suggestions are dismissed and its entries asked again.
-  app.post("/crawler/redo", async (request, reply) => {
+  app.post("/scribe/redo", async (request, reply) => {
     try {
       const compendiumId = asRecord(request.body).compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
-      const outcome = await runInBackgroundQueue(() => redoLastCrawl(compendiumId));
+      const outcome = await runInBackgroundQueue(() => redoLastScribe(compendiumId));
       if (outcome.status === "not_found") throw new CompendiumStoreError("Compendium not found", 404);
       return { status: outcome.status, run: outcome.run, detail: outcome.detail ?? null };
     } catch (error) {
@@ -759,29 +763,29 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
-  app.post("/crawler/reset", async (request, reply) => {
+  app.post("/scribe/reset", async (request, reply) => {
     try {
       const compendiumId = asRecord(request.body).compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId.trim())
         throw new CompendiumStoreError("compendiumId is required", 400);
       if (!(await getCompendium(getLorebookManagerRuntime().persistence.documents, compendiumId)))
         throw new CompendiumStoreError("Compendium not found", 404);
-      return await resetCrawlerState(compendiumId);
+      return await resetScribeState(compendiumId);
     } catch (error) {
       return sendRouteError(reply, error);
     }
   });
 
-  app.get("/crawler/runs", async (_request, reply) => {
+  app.get("/scribe/runs", async (_request, reply) => {
     try {
-      return { runs: await listCrawlerRuns() };
+      return { runs: await listScribeRuns() };
     } catch (error) {
       return sendRouteError(reply, error);
     }
   });
 
-  // The Graph's "Not tidied" marker, for the books it shows.
-  app.get("/crawler/untidied", async (request, reply) => {
+  // The Graph's "Not checked" marker, for the books it shows.
+  app.get("/scribe/untidied", async (request, reply) => {
     try {
       const raw = (request.query as { lorebookIds?: unknown } | undefined)?.lorebookIds;
       const lorebookIds =
@@ -797,7 +801,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
-  app.get("/crawler/pending", async (request, reply) => {
+  app.get("/scribe/pending", async (request, reply) => {
     try {
       const compendiumId = (request.query as { compendiumId?: unknown } | undefined)?.compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
@@ -808,9 +812,9 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
-  app.get("/archivist/runs", async (_request, reply) => {
+  app.get("/loresmith/runs", async (_request, reply) => {
     try {
-      return { runs: await listArchivistRuns() };
+      return { runs: await listLoresmithRuns() };
     } catch (error) {
       return sendRouteError(reply, error);
     }
@@ -830,8 +834,8 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const body = (request.body ?? {}) as SaveSettingsInput;
       const settings = await saveSettings(getLorebookManagerRuntime().persistence.documents, {
         recall: body.recall,
-        archivist: body.archivist,
-        crawler: body.crawler,
+        loresmith: body.loresmith,
+        scribe: body.scribe,
         prompts: body.prompts,
         sheets: body.sheets,
         placement: body.placement,
@@ -887,8 +891,8 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         "manual",
         body.extraLinks,
       );
-      // An applied Archivist change gets tidied in the background when the Crawler runs after the Archivist.
-      void crawlAfterArchivist(proposal);
+      // An applied Loresmith change is queued for Scribe & Weaver when automatic follow-up is enabled.
+      void scribeAfterLoresmith(proposal);
       return { proposal };
     } catch (error) {
       return sendRouteError(reply, error);

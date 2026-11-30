@@ -309,9 +309,9 @@ export function PlacementFields({
                           />
                         </label>
                         <label className="block space-y-1">
-                          <span>Master entry</span>
+                          <span>Lead entry</span>
                           <LmSelect
-                            label={`Master entry for ${group.label}`}
+                            label={`Lead entry for ${group.label}`}
                             className={inputClass}
                             value={group.masterEntryId ?? ""}
                             options={[
@@ -471,7 +471,7 @@ export function EntryPlacementFields({
   );
   return (
     <fieldset disabled={disabled} className="space-y-2 rounded border border-[var(--border)] p-3 text-xs">
-      <legend className="px-1 font-medium">Placement &amp; Mutual Exclusion</legend>
+      <legend className="px-1 font-medium">Placement &amp; Exclusive Groups</legend>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="space-y-1">
           <span>Position</span>
@@ -518,10 +518,13 @@ export function EntryPlacementFields({
               value={value.outletName ?? ""}
               onChange={(event) => onChange({ ...value, outletName: event.target.value })}
             />
+            <span className="block font-mono text-[0.6875rem] text-[var(--muted-foreground)]">
+              {`{{outlet::${value.outletName?.trim() || "name"}}}`}
+            </span>
           </label>
         ) : null}
         <label className="space-y-1">
-          <span>Mutex group</span>
+          <span>Exclusive group</span>
           <input
             className={inputClass}
             value={value.group ?? ""}
@@ -531,7 +534,7 @@ export function EntryPlacementFields({
         {number("groupWeight", "Group weight")}
       </div>
       <p className="text-[var(--muted-foreground)]">
-        Only one entry per mutex group activates. Higher weight wins (blank = 100); at equal weight, non-constant
+        Only one entry per exclusive group activates. Higher weight wins (blank = 100); at equal weight, non-constant
         entries beat constants, then score and order decide.
       </p>
     </fieldset>

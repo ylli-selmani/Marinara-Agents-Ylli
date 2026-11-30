@@ -30,7 +30,7 @@ function estimatedTokens(text: string): string {
  * answer format below so it's clear what can't change. Edits are saved with the page's Save settings.
  */
 export function PromptFields({ value, onChange, disabled }: PromptFieldsProps) {
-  const [selected, setSelected] = useState<LmPromptKey>("tidy");
+  const [selected, setSelected] = useState<LmPromptKey>("scribe");
   const edits = normalizePromptOverrides(value);
   const definition = promptDefinition(selected);
   // A copied or cleared box is a draft too: it shows as Custom override until it's reset or left empty.
@@ -59,8 +59,8 @@ export function PromptFields({ value, onChange, disabled }: PromptFieldsProps) {
   return (
     <div className="space-y-3">
       <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-        The instructions each model call starts with. Edit one to tune it; the answer format at the end stays fixed, so
-        the package can always read the answer. Edits are saved with Save settings.
+        The instructions each model call starts with. Edit one to tune it; the required JSON answer format is appended
+        automatically after your instructions. Edits are saved with Save settings.
       </p>
       <div role="group" aria-label="Prompt" className="flex flex-wrap items-center gap-1">
         {LM_PROMPTS.map((prompt) => (

@@ -629,7 +629,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
           </button>
         ))}
       </div>
-      {settingsSection === "world" ? (
+      {settingsSection === "world" && surface === "workbench" && activeCompendium ? (
         <div
           role="group"
           aria-label="World settings scope"
@@ -637,7 +637,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         >
           <button
             type="button"
-            aria-pressed={!activeCompendium || settingsScope === "defaults"}
+            aria-pressed={settingsScope === "defaults"}
             className="mari-chrome-control min-h-11 text-sm"
             style={{ minHeight: 44 }}
             onClick={() => {

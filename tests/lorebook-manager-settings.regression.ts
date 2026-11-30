@@ -1163,6 +1163,21 @@ async function settingsNavigationCases() {
   const promptsBefore = settingsExitPrompts;
   click(button("Agent settings"));
   assert.equal(settingsExitPrompts, promptsBefore, "clicking the selected section does not discard its draft");
+  (settingsPage.props.onDirtyChange as (dirty: boolean) => void)(false);
+  tree = detail(detailProps);
+  click(find(tree, "title", "Back to graph"));
+  tree = detail(detailProps);
+  click(button("Compendiums"));
+  tree = detail(detailProps);
+  click(button("Settings"));
+  tree = detail(detailProps);
+  click(button("World settings"));
+  tree = detail(detailProps);
+  assert.equal(all(tree).find((element) => element.type === "settings-panel")!.props.section, "world");
+  assert.ok(
+    !all(tree).some((element) => element.props["aria-label"] === "World settings scope"),
+    "library settings only edit defaults even if a previous world remains selected",
+  );
 
   hooks.length = 0;
   const heightEnabled: boolean[] = [];

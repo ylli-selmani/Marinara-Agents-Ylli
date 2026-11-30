@@ -620,6 +620,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             type="button"
             aria-pressed={settingsSection === section}
             className="mari-chrome-control min-h-11 text-sm"
+            style={{ minHeight: 44 }}
             onClick={() => {
               if (settingsSection !== section) void navigateSettings(() => setSettingsSection(section));
             }}
@@ -638,6 +639,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
             type="button"
             aria-pressed={!activeCompendium || settingsScope === "defaults"}
             className="mari-chrome-control min-h-11 text-sm"
+            style={{ minHeight: 44 }}
             onClick={() => {
               if (activeCompendium && settingsScope !== "defaults")
                 void navigateSettings(() => setSettingsScope("defaults"));
@@ -650,6 +652,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
               type="button"
               aria-pressed={settingsScope === "compendium"}
               className="mari-chrome-control min-h-11 min-w-0 text-sm"
+              style={{ minHeight: 44 }}
               onClick={() => {
                 if (settingsScope !== "compendium") void navigateSettings(() => setSettingsScope("compendium"));
               }}

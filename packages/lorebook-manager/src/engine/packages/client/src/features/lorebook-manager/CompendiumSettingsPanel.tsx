@@ -310,6 +310,7 @@ export function CompendiumSettingsPanel({
               disabled={saving}
               onClick={() => void reloadSaved()}
               className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0"
+              style={compact ? { minHeight: 44 } : undefined}
             >
               Reload saved settings
             </button>
@@ -326,6 +327,7 @@ export function CompendiumSettingsPanel({
             disabled={!dirty || saving}
             onClick={() => void save()}
             className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 font-medium aria-disabled:opacity-50"
+            style={compact ? { minHeight: 44 } : undefined}
           >
             {saving ? (
               <Loader2 aria-hidden="true" size="0.75rem" className="animate-spin" />
@@ -369,6 +371,7 @@ export function CompendiumSettingsPanel({
             }}
             onClick={() => setActiveTab(item.id)}
             className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0 whitespace-nowrap"
+            style={compact ? { minHeight: 44 } : undefined}
           >
             {item.label}
             {tabDirty[item.id] ? (
@@ -404,6 +407,7 @@ export function CompendiumSettingsPanel({
             disabled={saving}
             onClick={worldDraft ? useGlobalDefaults : customizeWorld}
             className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0"
+            style={compact ? { minHeight: 44 } : undefined}
           >
             {worldDraft ? "Use world defaults" : "Customize"}
           </button>
@@ -443,6 +447,7 @@ export function CompendiumSettingsPanel({
                 disabled={!copySource || saving}
                 onClick={copyConfiguration}
                 className="mari-chrome-control mari-chrome-control--small min-h-11 sm:min-h-0 shrink-0 self-start sm:self-auto"
+                style={compact ? { minHeight: 44 } : undefined}
               >
                 <Copy aria-hidden="true" size="0.75rem" />
                 Copy configuration

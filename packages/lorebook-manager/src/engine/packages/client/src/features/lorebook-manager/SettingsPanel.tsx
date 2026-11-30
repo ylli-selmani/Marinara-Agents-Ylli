@@ -366,6 +366,7 @@ export function SettingsPanel({
             aria-disabled={!dirty || busy !== null}
             onClick={() => void save()}
             className="mari-chrome-control mari-chrome-control--small min-h-11 font-medium aria-disabled:opacity-50 sm:min-h-0"
+            style={compact ? { minHeight: 44 } : undefined}
           >
             {busy === "save" ? (
               <Loader2 aria-hidden="true" size="0.75rem" className="animate-spin" />
@@ -427,6 +428,7 @@ export function SettingsPanel({
             }}
             onClick={() => setTab(item.id)}
             className="mari-chrome-control mari-chrome-control--small min-h-11 shrink-0 whitespace-nowrap sm:min-h-0"
+            style={compact ? { minHeight: 44 } : undefined}
           >
             {item.label}
             {tabDirty[item.id] ? (

@@ -57,6 +57,7 @@ import { CompendiumSettingsPanel } from "./CompendiumSettingsPanel";
 import { LmSelect } from "./LmSelect";
 import { updatePlacementReferences } from "./scoped-settings";
 import { SimulatePanel, type SimGraphHighlight } from "./SimulatePanel";
+import { useCompactViewport } from "./useCompactViewport";
 import type { CapabilityProps } from "./types";
 
 const MANAGED_BOOKS_STORAGE_KEY = "lm:managed-books:v1";
@@ -611,16 +612,24 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     />
   ) : undefined;
 
+  // Same look as the settings tab bar below (SettingsPanel's Recall · Categories · … row): one bordered group per
+  // choice, small chrome controls, 44px tall on phones only.
+  const segmentGroup =
+    "flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border border-[var(--border)] p-0.5";
+  const segmentButton = "mari-chrome-control mari-chrome-control--small min-h-11 whitespace-nowrap sm:min-h-0";
+  const compactHeader = useCompactViewport();
+  // .mari-chrome-control--small sets its own min-height, so phones need the inline one (as in SettingsPanel).
+  const segmentStyle = compactHeader ? { minHeight: 44 } : undefined;
   const settingsNavigation = (
-    <div className="space-y-3">
-      <div role="group" aria-label="Settings area" className="flex flex-wrap gap-1">
+    <div className="flex flex-wrap items-center gap-2">
+      <div role="group" aria-label="Settings area" className={segmentGroup}>
         {(["agent", "world"] as const).map((section) => (
           <button
             key={section}
             type="button"
             aria-pressed={settingsSection === section}
-            className="mari-chrome-control min-h-11 text-sm"
-            style={{ minHeight: 44 }}
+            className={segmentButton}
+            style={segmentStyle}
             onClick={() => {
               if (settingsSection !== section) void navigateSettings(() => setSettingsSection(section));
             }}
@@ -630,36 +639,29 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         ))}
       </div>
       {settingsSection === "world" && surface === "workbench" && activeCompendium ? (
-        <div
-          role="group"
-          aria-label="World settings scope"
-          className="flex w-fit max-w-full gap-1 rounded-lg border border-[var(--border)] p-1"
-        >
+        <div role="group" aria-label="World settings scope" className={segmentGroup}>
           <button
             type="button"
             aria-pressed={settingsScope === "defaults"}
-            className="mari-chrome-control min-h-11 text-sm"
-            style={{ minHeight: 44 }}
+            className={segmentButton}
+            style={segmentStyle}
             onClick={() => {
-              if (activeCompendium && settingsScope !== "defaults")
-                void navigateSettings(() => setSettingsScope("defaults"));
+              if (settingsScope !== "defaults") void navigateSettings(() => setSettingsScope("defaults"));
             }}
           >
             Defaults
           </button>
-          {activeCompendium ? (
-            <button
-              type="button"
-              aria-pressed={settingsScope === "compendium"}
-              className="mari-chrome-control min-h-11 min-w-0 text-sm"
-              style={{ minHeight: 44 }}
-              onClick={() => {
-                if (settingsScope !== "compendium") void navigateSettings(() => setSettingsScope("compendium"));
-              }}
-            >
-              This Compendium
-            </button>
-          ) : null}
+          <button
+            type="button"
+            aria-pressed={settingsScope === "compendium"}
+            className={`${segmentButton} min-w-0 truncate`}
+            style={segmentStyle}
+            onClick={() => {
+              if (settingsScope !== "compendium") void navigateSettings(() => setSettingsScope("compendium"));
+            }}
+          >
+            This Compendium
+          </button>
         </div>
       ) : null}
     </div>

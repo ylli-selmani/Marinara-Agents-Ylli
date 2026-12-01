@@ -139,6 +139,25 @@ function refundPreservesGroupPriority() {
   assert.ok(!result.activated.some((item) => item.entry.ref === "lore:low"));
 }
 
+function refillRejectionKeepsItsReason() {
+  // The bigger group member misses the reduced first-pass budget, so the small one wins the group. After the refill the
+  // big one would fit the whole budget, but its group is taken: the reason must not claim "X > budget".
+  const entries = [
+    entry("anchor", { constant: true }),
+    entry("small", { constant: true, group: "pick", groupWeight: 10, order: 10 }),
+    entry("big", { constant: true, group: "pick", groupWeight: 200, order: 20, content: "x".repeat(240) }),
+  ];
+  const result = run(entries, { tokenBudget: 100, relatedSummaries: summarySettings({ budgetPercent: 50 }) });
+  assert.ok(
+    result.activated.some((item) => item.entry.ref === "lore:small"),
+    "the small member won the group in the first pass",
+  );
+  const bigSkip = result.suppressed.find((item) => item.entry.ref === "lore:big");
+  assert.ok(bigSkip, "the big member says why it is out");
+  assert.ok(result.totalTokens + bigSkip.tokens <= 100, "precondition: it would fit the whole budget now");
+  assert.doesNotMatch(bigSkip.detail, /Exceeds simulation budget/u, "no false budget comparison after the refill");
+}
+
 function reservedCompetesWithLeftover() {
   const beacon = entry("beacon", { name: "Beacon", constant: true, content: "x".repeat(230) });
   const description = "A weathered landmark with a long history of its own by the shore.";
@@ -161,6 +180,13 @@ function reservedCompetesWithLeftover() {
     relatedSummaries: summarySettings({ budgetPercent: 50, maxChars: 120, budgetMode: "leftover" }),
   });
   assert.ok(!reserved.activated.some((item) => item.entry.ref === "lore:beacon"), "the reserve keeps the entry out");
+  const beaconSkip = reserved.suppressed.find((item) => item.entry.ref === "lore:beacon");
+  assert.ok(beaconSkip, "the reserved run says why the entry is out");
+  assert.equal(
+    beaconSkip.detail,
+    `Exceeds simulation budget (${reserved.totalTokens + beaconSkip.tokens} > 100 tokens)`,
+    "after the refill the reason compares the final total with the whole budget, not the first pass's reduced one",
+  );
   assert.ok(
     leftover.activated.some((item) => item.entry.ref === "lore:beacon"),
     "leftover packs the entry first",
@@ -593,6 +619,7 @@ function main() {
   offIsExact();
   unusedReserveIsRefunded();
   refundPreservesGroupPriority();
+  refillRejectionKeepsItsReason();
   reservedCompetesWithLeftover();
   parentBookRemainingCap();
   fullChildDropsItsSummary();

@@ -28,6 +28,7 @@ import {
   lmQueryKeys,
   redoScribeApi,
   resetScribeApi,
+  stopScribeApi,
   runScribeApi,
 } from "./api";
 import { confirmWithHostOrBrowser } from "./host-components";
@@ -688,7 +689,24 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
   });
   const runsQuery = useQuery({ queryKey: lmQueryKeys.scribeRuns, queryFn: fetchScribeRuns });
   const [running, setRunning] = useState<"tidy" | "redo" | "force" | null>(null);
+  const [stopping, setStopping] = useState(false);
+  // State lags a same-tick double click; the ref doesn't. stopAsked catches a Stop during Re-tidy all's reset.
+  const busy = useRef(false);
+  const stopAsked = useRef(false);
+  const compact = useCompactViewport();
+  const tapStyle = compact ? { minHeight: 44 } : undefined;
   const remaining = pendingQuery.data;
+  const stop = async () => {
+    stopAsked.current = true;
+    setStopping(true);
+    try {
+      await stopScribeApi(compendium.id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not stop Scribe & Weaver");
+    } finally {
+      setStopping(false);
+    }
+  };
   // Redo asks again about the newest finished batch.
   const lastBatch = (runsQuery.data ?? []).find(
     (record) =>
@@ -698,24 +716,34 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
       (record.entryIds?.length ?? 0) > 0,
   );
   const run = async (kind: "tidy" | "redo" | "force") => {
-    if (running !== null) return;
-    setRunning(kind);
+    if (busy.current) return;
+    busy.current = true;
+    stopAsked.current = false;
     try {
       if (kind === "force") {
         const confirmed = await confirmWithHostOrBrowser({
-          title: "Recheck batch",
-          message: `Mark all entries in ${compendium.name} as untidied and run a fresh batch? Applied edits stay intact.`,
-          confirmLabel: "Recheck batch",
+          title: "Re-tidy all",
+          message: `Mark every entry in ${compendium.name} as untidied and tidy the first batch now? Applied edits stay. This batch replaces its entries' waiting suggestions; after that, Tidy entries skips an entry while a suggestion for it waits in Review.`,
+          confirmLabel: "Re-tidy all",
         });
         if (!confirmed) return;
+        setRunning(kind);
         await resetScribeApi(compendium.id);
+        if (stopAsked.current) {
+          toast("Stopped. Every entry is untidied again; nothing was tidied yet.");
+          return;
+        }
+      } else {
+        setRunning(kind);
       }
       const outcome: { status: string; run: LmScribeRunRecord | null; detail?: string | null } =
         kind === "redo"
           ? await redoScribeApi(compendium.id)
           : await runScribeApi(compendium.id, kind === "force" ? { force: true } : undefined);
       const record = outcome.run;
-      if (record?.status === "done") {
+      if (outcome.status === "stopped") {
+        toast(outcome.detail ?? "Stopped");
+      } else if (record?.status === "done") {
         const entries = `${record.entryCount} ${record.entryCount === 1 ? "entry" : "entries"}`;
         const made = `${record.proposals} ${record.proposals === 1 ? "suggestion" : "suggestions"}`;
         toast.success(`Looked at ${entries}: ${made}`, record.detail ? { description: record.detail } : undefined);
@@ -727,6 +755,7 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Scribe & Weaver could not run");
     } finally {
+      busy.current = false;
       setRunning(null);
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.scribePending(compendium.id) });
@@ -747,6 +776,7 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
         onClick={() => void run("tidy")}
         title="Runs Scribe for entry edits, plus Weaver for links when candidate targets exist (1–2 model calls)."
         className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+        style={tapStyle}
       >
         {running === "tidy" ? <Loader2 size="0.75rem" className="animate-spin" /> : <Sparkles size="0.75rem" />}
         Tidy entries
@@ -758,20 +788,33 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
           onClick={() => void run("redo")}
           title="When the model had a hiccup: dismisses the last batch's waiting suggestions and runs Scribe & Weaver again on its entries (1–2 model calls). Applied ones stay."
           className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+          style={tapStyle}
         >
           {running === "redo" ? <Loader2 size="0.75rem" className="animate-spin" /> : <Redo2 size="0.75rem" />}
           Redo last batch
         </button>
       ) : null}
-      {remaining === 0 ? (
+      <button
+        type="button"
+        disabled={running !== null}
+        onClick={() => void run("force")}
+        title="Marks every entry as untidied and tidies a fresh first batch (1–2 model calls). Applied edits stay."
+        className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+        style={tapStyle}
+      >
+        {running === "force" ? <Loader2 size="0.75rem" className="animate-spin" /> : <RotateCcw size="0.75rem" />}
+        Re-tidy all
+      </button>
+      {running !== null ? (
         <button
           type="button"
-          disabled={running !== null}
-          onClick={() => void run("force")}
+          disabled={stopping}
+          onClick={() => void stop()}
           className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+          style={tapStyle}
         >
-          {running === "force" ? <Loader2 size="0.75rem" className="animate-spin" /> : <RotateCcw size="0.75rem" />}
-          Recheck batch
+          <X size="0.75rem" />
+          {stopping ? "Stopping…" : "Stop"}
         </button>
       ) : null}
       <span className="text-[0.6875rem] text-[var(--muted-foreground)]">{remainingText}</span>
@@ -950,7 +993,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
 
   return (
     <div className="space-y-3 pr-1" ref={fillRef} style={compact ? undefined : { overflowY: "auto" }}>
-      {compendium ? <TidyEntries compendium={compendium} /> : null}
+      {compendium ? <TidyEntries key={compendium.id} compendium={compendium} /> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex w-fit items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">

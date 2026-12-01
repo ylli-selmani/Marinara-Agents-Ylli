@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
+import { LmSelect } from "./LmSelect";
 import type { LmNodeToolJob, LmNodeToolMode } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
   fetchActiveNodeTool,
@@ -45,6 +46,7 @@ export function NodeToolsPanel({
   const [open, setOpen] = useState(Boolean(jobId));
   const [mode, setMode] = useState<LmNodeToolMode>("weaver");
   const [includeNeighbors, setIncludeNeighbors] = useState(false);
+  const [neighboursPerCall, setNeighboursPerCall] = useState(5);
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const jobKey = ["lorebook-manager", "node-tool-job", jobId] as const;
@@ -76,9 +78,9 @@ export function NodeToolsPanel({
     setJobId(active.id);
   }, [activeQuery.data, jobId, queryClient]);
   const busy = running(job);
-  const input = { compendiumId, rootRef, mode, includeNeighbors };
+  const input = { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall };
   const planQuery = useQuery({
-    queryKey: ["lorebook-manager", "node-tool-plan", compendiumId, rootRef, mode, includeNeighbors],
+    queryKey: ["lorebook-manager", "node-tool-plan", compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall],
     queryFn: () => planNodeTool(input),
     enabled: open && !locked && !busy,
     staleTime: 0,
@@ -211,6 +213,29 @@ export function NodeToolsPanel({
                 />
                 Include linked and mentioned neighbors (up to 20)
               </label>
+              {includeNeighbors ? (
+                <div className="flex min-h-11 flex-wrap items-center gap-2" data-lm-neighbours>
+                  <style>{`[data-lm-neighbours] [role="combobox"], [data-lm-neighbours] select { min-height: 44px !important; font-size: 16px !important; }`}</style>
+                  <span>Neighbors per batch</span>
+                  <LmSelect
+                    label="Neighbors per batch"
+                    disabled={changing}
+                    value={String(neighboursPerCall)}
+                    onChange={(next) => setNeighboursPerCall(Number(next))}
+                    className="mari-chrome-field min-h-11 rounded px-2 text-base"
+                    options={[1, 3, 5, 10, 20].map((count) => ({
+                      value: String(count),
+                      label: String(count),
+                      description:
+                        count === 1
+                          ? "One neighbor per batch: the most focused, the most calls."
+                          : count === 20
+                            ? "All neighbors in one batch: the fewest calls."
+                            : undefined,
+                    }))}
+                  />
+                </div>
+              ) : null}
               <p className="text-[var(--muted-foreground)]">
                 The selected entry runs first. Neighbors are fixed when the job starts; new suggestions do not expand
                 the job.

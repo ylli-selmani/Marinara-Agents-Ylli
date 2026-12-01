@@ -679,6 +679,8 @@ export async function runScribeWeaver(
   compendiumId: string,
   options: ScribeWeaverRunOptions = {},
 ): Promise<ScribeWeaverOutcome> {
+  // Stopped while it waited in the background queue: nothing runs, nothing is recorded.
+  if (options.signal?.aborted) return { status: "failed", run: null };
   const startedAt = Date.now();
   const runtime = getLorebookManagerRuntime();
   const documents = runtime.persistence.documents;
@@ -1198,6 +1200,8 @@ export async function runScribeWeaver(
     }
   }
 
+  // Last point where Stop still means "nothing saved": from here the batch is written as one piece.
+  if (options.signal?.aborted) return { status: "failed", run: null };
   const proposalIds: string[] = [];
   for (const entry of batch) {
     const patch = patches.get(entry.id);
@@ -1281,6 +1285,7 @@ export async function redoLastScribe(
   compendiumId: string,
   options: { signal?: AbortSignal } = {},
 ): Promise<ScribeWeaverOutcome> {
+  if (options.signal?.aborted) return { status: "failed", run: null };
   const documents = getLorebookManagerRuntime().persistence.documents;
   if (!(await getCompendium(documents, compendiumId))) return { status: "not_found", run: null };
   const last = (await listScribeRuns()).find(
@@ -1350,8 +1355,13 @@ interface WaitingScribe {
 }
 const waitingScribes = new Map<string, WaitingScribe>();
 
+/** Tidy entries / Redo runs started from Review, one per Compendium; Stop and deactivation abort them. */
+export const manualScribeRuns = new Map<string, AbortController>();
+
 /** Package deactivation: cancel pending runs and release their callers. */
 export function stopScribeWeaver(): void {
+  for (const controller of manualScribeRuns.values()) controller.abort();
+  manualScribeRuns.clear();
   for (const waiting of waitingScribes.values()) {
     if (waiting.timer) clearTimeout(waiting.timer);
     waiting.resolve(null);

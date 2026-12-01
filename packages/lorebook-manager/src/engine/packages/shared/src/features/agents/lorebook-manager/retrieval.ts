@@ -1514,8 +1514,24 @@ export function simulateLorebookRetrieval(
     totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
   }
   const refilledRefs = new Set(activated.map((item) => item.entry.ref));
+  // Reserved mode: the first pass measured against the budget minus the reserve; after the refill gave the unused
+  // reserve back, compare with the final total and the whole budget.
+  const reservedSummaries = summariesEnabled && summarySettings?.budgetMode === "reserved";
   const finalSuppressed = summariesEnabled
-    ? suppressed.filter((item) => !refilledRefs.has(item.entry.ref))
+    ? suppressed
+        .filter((item) => !refilledRefs.has(item.entry.ref))
+        .map((item) => {
+          if (!reservedSummaries || item.reason !== "over_budget") return item;
+          if (!item.detail.startsWith("Exceeds simulation budget")) return item;
+          const total = totalTokens + item.tokens;
+          return {
+            ...item,
+            detail:
+              total > budget
+                ? `Exceeds simulation budget (${total} > ${budget} tokens)`
+                : "Fits once the unused reserve was given back, but another rule kept it out (its group, its lorebook's budget, the 1-hop limit or an entry it needs)",
+          };
+        })
     : suppressed;
   return {
     activated,

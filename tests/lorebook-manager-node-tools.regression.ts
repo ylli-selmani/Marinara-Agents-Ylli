@@ -362,6 +362,20 @@ async function main() {
       ["root"],
     );
     assert.equal(rootOnly.estimatedCalls, 1);
+    const planWith = (neighboursPerCall: number) =>
+      planNodeTool({
+        compendiumId: compendium.id,
+        rootRef: "lore:root",
+        mode: "duo",
+        includeNeighbors: true,
+        neighboursPerCall,
+      });
+    const onePerCall = await planWith(1);
+    assert.equal(onePerCall.batchSize, 1);
+    assert.equal(onePerCall.estimatedCalls, 16, "seven neighbours one per call, plus the root, Scribe and Weaver each");
+    assert.equal((await planWith(3)).estimatedCalls, 8, "root + three batches (3, 3, 1), two calls each");
+    assert.equal((await planWith(0)).batchSize, 1, "below 1 counts as 1");
+    assert.equal((await planWith(99)).batchSize, 20, "above the neighbour cap counts as 20");
 
     // Start freezes the frontier: a neighbour added after start never joins this job.
     answer = linkAnswer;
@@ -539,6 +553,81 @@ async function main() {
       body: { jobId: routeDone.id },
     })) as { job: LmNodeToolJob };
     assert.equal(stopRoute.job.status, "done");
+    const routePlan = (await harness.call("POST", "/node-tools/plan", {
+      body: {
+        compendiumId: compendium.id,
+        rootRef: "lore:root",
+        mode: "duo",
+        includeNeighbors: true,
+        neighboursPerCall: 1,
+      },
+    })) as { plan: LmNodeToolPlan };
+    assert.equal(routePlan.plan.batchSize, 1, "the route forwards neighbours per call");
+    const textCount = (await harness.call("POST", "/node-tools/plan", {
+      body: {
+        compendiumId: compendium.id,
+        rootRef: "lore:root",
+        mode: "duo",
+        includeNeighbors: true,
+        neighboursPerCall: "3",
+      },
+    })) as { statusCode: number };
+    assert.equal(textCount.statusCode, 400, "a non-number neighbours per call is refused, not silently defaulted");
+
+    // Tidy entries from Review: one run per Compendium, Stop answers "stopped" with nothing saved.
+    const settle = async (done: () => boolean) => {
+      for (let i = 0; i < 400 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.ok(done(), "condition reached");
+    };
+    await harness.call("POST", "/scribe/reset", { body: { compendiumId: compendium.id } });
+    const pendingBeforeTidy = (await listProposals(documents, "pending")).length;
+    const promptsBeforeTidy = prompts.length;
+    answer = linkAnswer;
+    blockNext = true;
+    const tidyCall = harness.call("POST", "/scribe/run", { body: { compendiumId: compendium.id } }) as Promise<{
+      status: string;
+      run: unknown;
+      detail: string | null;
+    }>;
+    await settle(() => prompts.length > promptsBeforeTidy);
+    const secondTidy = (await harness.call("POST", "/scribe/run", { body: { compendiumId: compendium.id } })) as {
+      statusCode: number;
+    };
+    assert.equal(secondTidy.statusCode, 409, "a second manual run for the same Compendium is refused");
+    const resetWhileRunning = (await harness.call("POST", "/scribe/reset", {
+      body: { compendiumId: compendium.id },
+    })) as { statusCode: number };
+    assert.equal(resetWhileRunning.statusCode, 409, "Re-tidy all's reset waits for the running batch");
+    assert.deepEqual(await harness.call("POST", "/scribe/stop", { body: { compendiumId: compendium.id } }), {
+      stopped: true,
+    });
+    const tidyStopped = await tidyCall;
+    assert.equal(tidyStopped.status, "stopped");
+    assert.equal(tidyStopped.run, null);
+    assert.match(tidyStopped.detail ?? "", /Nothing from this batch was saved/u);
+    assert.equal(
+      (await listProposals(documents, "pending")).length,
+      pendingBeforeTidy,
+      "a stopped batch saves nothing",
+    );
+    assert.deepEqual(await harness.call("POST", "/scribe/stop", { body: { compendiumId: compendium.id } }), {
+      stopped: false,
+    });
+
+    // Stopped while still waiting behind another job: answers at once, and never reaches the model.
+    let openQueue: () => void = () => undefined;
+    const blocker = runInBackgroundQueue(() => new Promise<void>((resolve) => (openQueue = resolve)));
+    const promptsBeforeQueued = prompts.length;
+    const queuedTidy = harness.call("POST", "/scribe/run", { body: { compendiumId: compendium.id } }) as Promise<{
+      status: string;
+    }>;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await harness.call("POST", "/scribe/stop", { body: { compendiumId: compendium.id } });
+    assert.equal((await queuedTidy).status, "stopped", "a queued run stops without waiting for the queue");
+    openQueue();
+    await blocker;
+    await runInBackgroundQueue(async () => undefined);
+    assert.equal(prompts.length, promptsBeforeQueued, "the skipped turn made no model call");
 
     // A Character Card root resolves through its representing lore entry; a missing link tells the user what to do.
     books.push({
@@ -706,8 +795,9 @@ async function main() {
     documents.create = savedCreate;
     assert.equal(savedThenStopped.proposalCount, 1, "Stop during persistence still reports saved suggestions");
     assert.equal(savedThenStopped.completedEntries, 1);
-    await saveSettings(documents, { scribe: { batchSize: 20 } });
-    beforeAnswer = () => saveSettings(documents, { scribe: { batchSize: 5 } }).then(() => undefined);
+    // Tidy's batch size differs from the job's neighbours per call (and changes mid-job): only the latter counts.
+    await saveSettings(documents, { scribe: { batchSize: 5 } });
+    beforeAnswer = () => saveSettings(documents, { scribe: { batchSize: 3 } }).then(() => undefined);
     const frozenStart = prompts.length;
     answer = linkAnswer;
     const frozenBatch = await startNodeToolJob({
@@ -715,6 +805,7 @@ async function main() {
       rootRef: "lore:root",
       mode: "weaver",
       includeNeighbors: true,
+      neighboursPerCall: 20,
     });
     await waitForJob(frozenBatch.id, (job) => job.status === "done");
     const frozenPrompts = prompts.slice(frozenStart).filter(isLinksPrompt);
@@ -722,7 +813,7 @@ async function main() {
     assert.equal(
       [...frozenPrompts[1]!.matchAll(/\[e\d+\]/gu)].length,
       6,
-      "changing ordinary batch size mid-job never drops planned neighbors",
+      "the job's neighbours per call is frozen at start; Tidy's batch size never changes it",
     );
     assert.match(
       frozenPrompts[1]!,

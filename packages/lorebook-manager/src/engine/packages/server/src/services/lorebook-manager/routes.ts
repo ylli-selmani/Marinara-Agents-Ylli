@@ -44,7 +44,9 @@ import {
 import {
   countUntidied,
   listScribeRuns,
+  manualScribeRuns,
   redoLastScribe,
+  type ScribeWeaverOutcome,
   resetScribeState,
   runScribeWeaver,
   scribeAfterLoresmith,
@@ -412,7 +414,20 @@ function nodeToolInput(body: Record<string, unknown>) {
   if (mode !== "weaver" && mode !== "duo") {
     throw new CompendiumStoreError('mode must be "weaver" or "duo"', 400);
   }
-  return { compendiumId, rootRef, mode, includeNeighbors: body.includeNeighbors === true };
+  return {
+    compendiumId,
+    rootRef,
+    mode,
+    includeNeighbors: body.includeNeighbors === true,
+    ...neighboursPerCallOf(body.neighboursPerCall),
+  };
+}
+
+function neighboursPerCallOf(value: unknown): { neighboursPerCall?: number } {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "number" || !Number.isFinite(value))
+    throw new CompendiumStoreError("neighboursPerCall must be a number", 400);
+  return { neighboursPerCall: value };
 }
 
 function sendRouteError(reply: FastifyReply, error: unknown) {
@@ -745,6 +760,38 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Scribe & Weaver: checks one batch over a Compendium's books; pending says how many are left.
+  // Tidy entries and Redo answer when their batch is done; Stop aborts the one running for that Compendium.
+  const withManualScribeRun = async (
+    compendiumId: string,
+    run: (signal: AbortSignal) => Promise<ScribeWeaverOutcome>,
+  ): Promise<ScribeWeaverOutcome | { status: "stopped"; run: null; detail: string }> => {
+    if (manualScribeRuns.has(compendiumId)) {
+      throw new CompendiumStoreError("Scribe & Weaver is already tidying this Compendium", 409);
+    }
+    const controller = new AbortController();
+    manualScribeRuns.set(compendiumId, controller);
+    const stopped = { status: "stopped" as const, run: null, detail: "Stopped. Nothing from this batch was saved." };
+    try {
+      // Still waiting behind another job: Stop answers at once, and the queued turn is skipped when it comes up.
+      let started = false;
+      const queued = runInBackgroundQueue(async () => {
+        if (controller.signal.aborted) return null;
+        started = true;
+        return run(controller.signal);
+      });
+      const stoppedWhileQueued = new Promise<null>((resolve) =>
+        controller.signal.addEventListener("abort", () => (started ? undefined : resolve(null)), { once: true }),
+      );
+      const outcome = await Promise.race([queued, stoppedWhileQueued]);
+      if (!outcome) return stopped;
+      if (!controller.signal.aborted) return outcome;
+      // Stop came after the model answered and the batch was saved: say so rather than "nothing saved".
+      return outcome.run ? { ...outcome, detail: "Stop came too late: this batch had already been saved." } : stopped;
+    } finally {
+      if (manualScribeRuns.get(compendiumId) === controller) manualScribeRuns.delete(compendiumId);
+    }
+  };
+
   app.post("/scribe/run", async (request, reply) => {
     try {
       const body = asRecord(request.body);
@@ -752,11 +799,24 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
       const force = body.force === true;
-      const outcome = await runInBackgroundQueue(() =>
-        runScribeWeaver(compendiumId, { trigger: "manual", ...(force ? { force: true } : {}) }),
+      const outcome = await withManualScribeRun(compendiumId, (signal) =>
+        runScribeWeaver(compendiumId, { trigger: "manual", signal, ...(force ? { force: true } : {}) }),
       );
       if (outcome.status === "not_found") throw new CompendiumStoreError("Compendium not found", 404);
-      return { status: outcome.status, run: outcome.run };
+      return { status: outcome.status, run: outcome.run, detail: "detail" in outcome ? outcome.detail : null };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/scribe/stop", async (request, reply) => {
+    try {
+      const compendiumId = asRecord(request.body).compendiumId;
+      if (typeof compendiumId !== "string" || !compendiumId)
+        throw new CompendiumStoreError("compendiumId is required", 400);
+      const controller = manualScribeRuns.get(compendiumId);
+      controller?.abort();
+      return { stopped: Boolean(controller) };
     } catch (error) {
       return sendRouteError(reply, error);
     }
@@ -768,7 +828,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const compendiumId = asRecord(request.body).compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
-      const outcome = await runInBackgroundQueue(() => redoLastScribe(compendiumId));
+      const outcome = await withManualScribeRun(compendiumId, (signal) => redoLastScribe(compendiumId, { signal }));
       if (outcome.status === "not_found") throw new CompendiumStoreError("Compendium not found", 404);
       return { status: outcome.status, run: outcome.run, detail: outcome.detail ?? null };
     } catch (error) {
@@ -783,6 +843,8 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         throw new CompendiumStoreError("compendiumId is required", 400);
       if (!(await getCompendium(getLorebookManagerRuntime().persistence.documents, compendiumId)))
         throw new CompendiumStoreError("Compendium not found", 404);
+      if (manualScribeRuns.has(compendiumId))
+        throw new CompendiumStoreError("Scribe & Weaver is tidying this Compendium; stop it first", 409);
       return await resetScribeState(compendiumId);
     } catch (error) {
       return sendRouteError(reply, error);

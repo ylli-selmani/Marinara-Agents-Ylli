@@ -13,7 +13,6 @@ import { CompendiumStoreError, getCompendium } from "./compendiums-store.js";
 import { runInBackgroundQueue } from "./loresmith.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { compendiumGraph, runScribeWeaver } from "./scribe-weaver.js";
-import { getSettings } from "./settings-store.js";
 
 // ── Node tools (D2): Weaver-only or Scribe + Weaver on one selected entry, optionally its immediate neighbours. ──
 // Plans and frontiers are built from the fresh compendium graph without a model call. A job freezes that frontier,
@@ -22,6 +21,9 @@ import { getSettings } from "./settings-store.js";
 
 /** Neighbours beside the root, so a dense hub cannot turn one click into hundreds of calls. */
 const MAX_NEIGHBOURS = 20;
+/** Neighbours per model call when the job doesn't say: small batches keep each call's links focused. */
+export const DEFAULT_NEIGHBOURS_PER_CALL = 5;
+const MAX_NEIGHBOURS_PER_CALL = MAX_NEIGHBOURS;
 /** Terminal jobs kept for GET /job; the active one is never pruned. */
 const MAX_TERMINAL_JOBS = 20;
 
@@ -30,6 +32,8 @@ export interface NodeToolInput {
   rootRef: string;
   mode: LmNodeToolMode;
   includeNeighbors: boolean;
+  /** 1–20; defaults to DEFAULT_NEIGHBOURS_PER_CALL. */
+  neighboursPerCall?: number;
 }
 
 interface NodeToolJobState {
@@ -160,25 +164,29 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
   if (input.mode !== "weaver" && input.mode !== "duo") {
     throw new CompendiumStoreError('mode must be "weaver" or "duo"', 400);
   }
-  return { ...input, compendiumId, rootRef };
+  const perCall = Number(input.neighboursPerCall ?? DEFAULT_NEIGHBOURS_PER_CALL);
+  const neighboursPerCall = Number.isFinite(perCall)
+    ? Math.min(MAX_NEIGHBOURS_PER_CALL, Math.max(1, Math.floor(perCall)))
+    : DEFAULT_NEIGHBOURS_PER_CALL;
+  return { ...input, compendiumId, rootRef, neighboursPerCall };
 }
 
 /** What a job would do, from the compendium graph as it is now; no model call. */
 export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan> {
-  const { compendiumId, rootRef, mode, includeNeighbors } = checkedInput(input);
+  const { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall } = checkedInput(input);
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
   if (!compendium) throw new CompendiumStoreError("Compendium not found", 404);
   if (compendium.lorebookIds.length === 0) {
     throw new CompendiumStoreError("This Compendium has no lorebooks", 400);
   }
-  const [payload, settings] = await Promise.all([compendiumGraph(compendium, true), getSettings(documents)]);
+  const payload = await compendiumGraph(compendium, true);
   const compendiumBooks = new Set(compendium.lorebookIds);
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
   const root = resolveRoot(payload, compendiumBooks, enabledBooks, rootRef);
   const allNeighbours = includeNeighbors ? neighbourEntries(payload, root, compendiumBooks, enabledBooks) : [];
   const neighbours = allNeighbours.slice(0, MAX_NEIGHBOURS);
-  const batchSize = Math.max(1, Math.floor(settings.scribe.batchSize));
+  const batchSize = neighboursPerCall ?? DEFAULT_NEIGHBOURS_PER_CALL;
   const batches = 1 + (neighbours.length > 0 ? Math.ceil(neighbours.length / batchSize) : 0);
   return {
     compendiumId: compendium.id,

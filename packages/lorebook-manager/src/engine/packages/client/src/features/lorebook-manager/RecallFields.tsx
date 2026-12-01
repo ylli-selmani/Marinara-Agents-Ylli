@@ -1,5 +1,6 @@
+import { LmHelp } from "./LmHelp";
 import { LmSelect } from "./LmSelect";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { normalizeStopwordList } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import { SUMMARY_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
@@ -35,15 +36,32 @@ const GATE_LABELS: Record<LmStage2Gate, string> = {
   librarian: "Librarian (language model)",
 };
 
+const GATE_DESCRIPTIONS: Record<LmStage2Gate, string> = {
+  instant: "Loose matches go in as found. No extra call.",
+  decision: "The Decision model from Settings checks them. Quick.",
+  librarian: "One short language-model call per turn, about 1–2 seconds.",
+};
+
 const STRICTNESS_LABELS: Record<LmBm25Strictness, string> = {
-  loose: "Loose (more shared-word hits)",
+  loose: "Loose",
   normal: "Normal",
-  strict: "Strict (only strong hits)",
+  strict: "Strict",
+};
+
+const STRICTNESS_DESCRIPTIONS: Record<LmBm25Strictness, string> = {
+  loose: "More shared-word hits, more noise.",
+  normal: "The usual balance.",
+  strict: "Only entries that clearly stand out.",
 };
 
 const BUDGET_MODE_LABELS: Record<LmRecallSettings["relatedSummariesBudgetMode"], string> = {
-  reserved: "Reserved share",
-  leftover: "Only unused capacity",
+  reserved: "Keep room for them",
+  leftover: "Only if room is left",
+};
+
+const BUDGET_MODE_DESCRIPTIONS: Record<LmRecallSettings["relatedSummariesBudgetMode"], string> = {
+  reserved: "Sets their share aside first. Whatever they don't use goes back to full entries.",
+  leftover: "Full entries are picked first; summaries only use what they leave, up to the share.",
 };
 
 const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
@@ -58,7 +76,7 @@ const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
 function displayValue(key: RecallKey, settings: LmRecallSettings): string {
   const value = settings[key];
   if (key === "stage2Gate") return GATE_LABELS[value as LmStage2Gate];
-  if (key === "bm25Strictness") return STRICTNESS_LABELS[value as LmBm25Strictness].split(" (")[0]!;
+  if (key === "bm25Strictness") return STRICTNESS_LABELS[value as LmBm25Strictness];
   if (key === "relatedSummariesBudgetMode") {
     return BUDGET_MODE_LABELS[value as LmRecallSettings["relatedSummariesBudgetMode"]];
   }
@@ -120,7 +138,7 @@ function InheritMark({
 function NumberField({
   field,
   label,
-  title,
+  help,
   min,
   max,
   step = 1,
@@ -137,18 +155,23 @@ function NumberField({
     | "relatedSummariesMaxPerParent"
     | "relatedSummariesMaxChars";
   label: string;
-  title?: string;
+  help?: string;
   min: number;
   max: number;
   step?: number;
   width?: string;
   props: RecallFieldsProps;
 }) {
+  const id = useId();
   return (
-    <div className="flex flex-col gap-1" title={title}>
-      <label className="flex items-center gap-1.5">
-        <span className="text-[var(--muted-foreground)]">{label}</span>
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5">
+        <label htmlFor={id} className="text-[var(--muted-foreground)]">
+          {label}
+        </label>
+        {help ? <LmHelp text={help} label={label} /> : null}
         <input
+          id={id}
           type="number"
           min={min}
           max={max}
@@ -162,7 +185,7 @@ function NumberField({
           className={`mari-chrome-field h-8 ${width} rounded px-2 text-xs tabular-nums`}
           style={field.startsWith("relatedSummaries") ? { minHeight: 44, fontSize: 16 } : undefined}
         />
-      </label>
+      </div>
       <InheritMark field={field} inherit={props.inherit} disabled={props.disabled} />
     </div>
   );
@@ -173,13 +196,21 @@ function StopwordsField({ props }: { props: RecallFieldsProps }) {
   const saved = props.value.extraStopwords.join(", ");
   const [draft, setDraft] = useState(saved);
   useEffect(() => setDraft(saved), [saved]);
+  const id = useId();
   return (
-    <label className="block space-y-1">
+    <div className="space-y-1">
       <span className="flex flex-wrap items-center gap-2">
-        <span className="text-[var(--muted-foreground)]">Words to skip</span>
+        <label htmlFor={id} className="text-[var(--muted-foreground)]">
+          Words to skip
+        </label>
+        <LmHelp
+          label="Words to skip"
+          text='Words that show up everywhere in your chats and pull in unrelated entries. They never count as shared words; keywords still match them. Common words like "the" are always skipped.'
+        />
         <InheritMark field="extraStopwords" inherit={props.inherit} disabled={props.disabled} />
       </span>
       <textarea
+        id={id}
         rows={2}
         disabled={props.disabled}
         value={draft}
@@ -192,11 +223,7 @@ function StopwordsField({ props }: { props: RecallFieldsProps }) {
         }}
         className="mari-chrome-field w-full rounded px-2.5 py-1.5 text-sm md:text-xs"
       />
-      <span className="block text-[0.6875rem] text-[var(--muted-foreground)]">
-        Words that show up everywhere in your chats and pull in unrelated entries. They never count as shared words;
-        keywords still match them. Common words like &quot;the&quot; are always skipped.
-      </span>
-    </label>
+    </div>
   );
 }
 
@@ -221,7 +248,7 @@ export function RecallFields(props: RecallFieldsProps) {
         <NumberField
           field="tokenBudget"
           label="Token budget"
-          title="Soft cap on total lorebook tokens injected per turn. Lower-ranked entries stay out once this limit is filled."
+          help="Soft cap on total lorebook tokens injected per turn. Lower-ranked entries stay out once this limit is filled."
           min={100}
           max={128000}
           width="w-24"
@@ -230,7 +257,7 @@ export function RecallFields(props: RecallFieldsProps) {
         <NumberField
           field="queryMessageCount"
           label="Messages to match"
-          title="Keywords and shared words look at this many of the latest messages (yours and the replies). Meaning match uses your own last messages only, like the Engine's lorebook vectors."
+          help="Keywords and shared words look at this many of the latest messages (yours and the replies). Meaning match uses your own last messages only, like the Engine's lorebook vectors."
           min={1}
           max={10}
           props={props}
@@ -238,7 +265,7 @@ export function RecallFields(props: RecallFieldsProps) {
         <NumberField
           field="maxTextHits"
           label="Shared-word matches"
-          title="Cap on non-keyword entries found by shared wording and meaning (0 disables shared-word and meaning search)."
+          help="Cap on non-keyword entries found by shared wording and meaning (0 disables shared-word and meaning search)."
           min={0}
           max={25}
           props={props}
@@ -246,16 +273,12 @@ export function RecallFields(props: RecallFieldsProps) {
         <NumberField
           field="maxOneHop"
           label="Extra linked entries"
-          title="Maximum linked neighbor entries pulled in past direct hits (0 disables link pulls)."
+          help="Maximum linked neighbor entries pulled in past direct hits (0 disables link pulls)."
           min={0}
           max={20}
           props={props}
         />
       </div>
-      <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-        Token budget caps injected lore per turn. Shared-word matches (0 disables shared-word and meaning search) and
-        Extra linked entries (0 disables link pulls) control how far recall expands beyond keyword hits.
-      </p>
 
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-2 text-[var(--muted-foreground)]">
@@ -267,6 +290,10 @@ export function RecallFields(props: RecallFieldsProps) {
           />
           <span>Respect each lorebook&apos;s own token budget when no override is set</span>
         </label>
+        <LmHelp
+          label="lorebook budgets"
+          text="A lorebook's own token budget (set in the lorebook) also caps what that book sends, unless the Compendium sets a budget for it."
+        />
         <InheritMark field="respectBookBudgets" inherit={inherit} disabled={disabled} />
       </div>
 
@@ -279,8 +306,12 @@ export function RecallFields(props: RecallFieldsProps) {
               checked={value.semanticEnabled}
               onChange={(event) => onChange("semanticEnabled", event.target.checked)}
             />
-            <span>Also find entries by meaning, not just keywords (needs an embedding model)</span>
+            <span>Also find entries by meaning, not just keywords</span>
           </label>
+          <LmHelp
+            label="meaning match"
+            text="Compares the scene with each entry's meaning using an embedding model, so entries come in without an exact keyword. Needs an embedding connection; entries are indexed once."
+          />
           <InheritMark field="semanticEnabled" inherit={inherit} disabled={disabled} />
         </div>
         {value.semanticEnabled ? (
@@ -288,7 +319,7 @@ export function RecallFields(props: RecallFieldsProps) {
             <NumberField
               field="semanticThreshold"
               label="Min. similarity"
-              title="How close in meaning an entry has to be (0–1). Lower finds more, higher finds less."
+              help="How close in meaning an entry has to be (0–1). Lower finds more, higher finds less."
               min={0.05}
               max={0.95}
               step={0.05}
@@ -299,28 +330,25 @@ export function RecallFields(props: RecallFieldsProps) {
         ) : null}
         {value.semanticEnabled ? (
           <div className="flex flex-wrap items-center gap-2">
-            <label
-              className="flex items-center gap-2 text-[var(--muted-foreground)]"
-              title="Also search the recent replies separately and keep the stronger match. Your own messages are searched as they are. This embeds a second text each turn."
-            >
+            <label className="flex items-center gap-2 text-[var(--muted-foreground)]">
               <input
                 type="checkbox"
                 disabled={disabled}
                 checked={value.meaningIncludeReplies}
                 onChange={(event) => onChange("meaningIncludeReplies", event.target.checked)}
               />
-              <span>Include character context (the replies, searched separately)</span>
+              <span>Include character context</span>
             </label>
+            <LmHelp
+              label="character context"
+              text="Also searches the recent replies separately and keeps the stronger match. Your own messages are searched as they are. This embeds a second text each turn."
+            />
             <InheritMark field="meaningIncludeReplies" inherit={inherit} disabled={disabled} />
           </div>
         ) : null}
       </div>
 
       <div data-lm-related-summaries className="space-y-1.5 border-t border-[var(--border)] pt-2">
-        <p className="text-[0.8125rem] text-[var(--muted-foreground)]">
-          Add saved Description lines inside a parent activated by keywords, current location or a constant entry. Loose
-          matches do not start summaries. Empty descriptions are skipped; no extra model call is made.
-        </p>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex min-h-11 items-center gap-2 text-[var(--muted-foreground)] sm:min-h-0">
             <input
@@ -331,6 +359,11 @@ export function RecallFields(props: RecallFieldsProps) {
             />
             <span>Add related summaries to parent entries</span>
           </label>
+          <LmHelp
+            wide
+            label="related summaries"
+            text="When a place, group or other parent comes in by keyword, current location or as a constant entry, its related entries ride along as one line each: their saved Description, not the whole entry. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
+          />
           <InheritMark field="relatedSummariesEnabled" inherit={inherit} disabled={disabled} />
         </div>
         {value.relatedSummariesEnabled ? null : (
@@ -341,8 +374,13 @@ export function RecallFields(props: RecallFieldsProps) {
 
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex flex-col gap-1" data-lm-summary-budget>
-            <label className="flex min-h-11 items-center gap-1.5 text-[var(--muted-foreground)] sm:min-h-0">
-              <span>Budget mode</span>
+            <div className="flex min-h-11 items-center gap-1.5 text-[var(--muted-foreground)] sm:min-h-0">
+              <span>Budget</span>
+              <LmHelp
+                wide
+                label="summary budget"
+                text="Keep room for them sets their share of the token budget aside first; whatever they don't use goes back to full entries. Only if room is left picks full entries first and lets summaries use what's left, up to the share."
+              />
               <LmSelect
                 label="Related summary budget"
                 disabled={disabled}
@@ -354,15 +392,16 @@ export function RecallFields(props: RecallFieldsProps) {
                 options={(Object.keys(BUDGET_MODE_LABELS) as Array<keyof typeof BUDGET_MODE_LABELS>).map((mode) => ({
                   value: mode,
                   label: BUDGET_MODE_LABELS[mode],
+                  description: BUDGET_MODE_DESCRIPTIONS[mode],
                 }))}
               />
-            </label>
+            </div>
             <InheritMark field="relatedSummariesBudgetMode" inherit={inherit} disabled={disabled} />
           </div>
           <NumberField
             field="relatedSummariesBudgetPercent"
-            label="Budget share (%)"
-            title="Share of the total token budget related summaries may use (0–50%)."
+            label="Up to (% of budget)"
+            help="The most of the token budget related summaries may use (0–50%). With Keep room for them, this much is set aside first."
             min={0}
             max={50}
             props={props}
@@ -370,7 +409,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesMaxPerParent"
             label="Max per parent"
-            title="Most child summaries shown under one parent entry (1–30)."
+            help="Most child summaries shown under one parent entry (1–30)."
             min={1}
             max={30}
             props={props}
@@ -378,7 +417,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesMaxChars"
             label="Max description chars"
-            title="Longest description shown for each related summary (40–1000 characters)."
+            help="Longest description shown for each related summary (40–1000 characters)."
             min={40}
             max={1000}
             step={10}
@@ -388,11 +427,12 @@ export function RecallFields(props: RecallFieldsProps) {
         </div>
 
         <fieldset className="flex flex-col gap-1">
-          <legend
-            className="text-[var(--muted-foreground)]"
-            title="Which links pull a child's summary under its parent. Located in, Part of and Member of point from the child; Owns, Uses and Has point from the owner."
-          >
+          <legend className="flex items-center gap-1.5 text-[var(--muted-foreground)]">
             Relations to follow
+            <LmHelp
+              label="relations to follow"
+              text="Which links put a related entry's summary under its parent. Located in, Part of and Member of point from the related entry; Owns, Uses and Has point from the owner."
+            />
           </legend>
           <div className="flex flex-wrap gap-x-3 gap-y-1">
             {SUMMARY_RELATIONS.map((relation) => (
@@ -417,23 +457,19 @@ export function RecallFields(props: RecallFieldsProps) {
           </div>
           <InheritMark field="relatedSummariesRelations" inherit={inherit} disabled={disabled} />
         </fieldset>
-
-        <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-          Reserved sets the share aside inside the total token budget; whatever it leaves unused returns to full
-          entries. Only unused capacity uses budget the normal picks leave, up to the same share, and never displaces
-          them.
-        </p>
       </div>
 
       <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
         {/* Not under meaning match: shared-word hits are checked too, so the gate helps without embeddings. */}
         <div className="flex flex-wrap items-start gap-3">
-          <div
-            className="flex flex-col gap-1"
-            title="Entries found only by shared words or by meaning can be noise. A check asks a model which ones fit the scene; anything it can't answer stays in."
-          >
-            <label className="flex items-center gap-1.5">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-1.5">
               <span className="text-[var(--muted-foreground)]">Check loose matches</span>
+              <LmHelp
+                wide
+                label="check loose matches"
+                text="Entries found only by shared words or by meaning can be noise. A check asks a model which ones fit the scene; anything it can't answer stays in. Keyword, constant, location and linked hits are never checked."
+              />
               <LmSelect
                 label="Check loose matches"
                 disabled={disabled}
@@ -443,9 +479,10 @@ export function RecallFields(props: RecallFieldsProps) {
                 options={(Object.keys(GATE_LABELS) as LmStage2Gate[]).map((gate) => ({
                   value: gate,
                   label: GATE_LABELS[gate],
+                  description: GATE_DESCRIPTIONS[gate],
                 }))}
               />
-            </label>
+            </div>
             <InheritMark field="stage2Gate" inherit={inherit} disabled={disabled} />
           </div>
           {value.stage2Gate === "librarian" ? (
@@ -473,13 +510,6 @@ export function RecallFields(props: RecallFieldsProps) {
               <InheritMark field="librarianConnectionId" inherit={inherit} disabled={disabled} />
             </div>
           ) : null}
-          {value.stage2Gate !== "instant" ? (
-            <span className="basis-full text-[0.6875rem] text-[var(--muted-foreground)]">
-              {value.stage2Gate === "decision"
-                ? "Uses the Decision model from Settings. Checks entries found only by shared words or meaning; keyword, constant, location and linked hits are never checked."
-                : "One short model call per turn, about 1–2 seconds. Checks entries found only by shared words or meaning; keyword, constant, location and linked hits are never checked."}
-            </span>
-          ) : null}
         </div>
       </div>
 
@@ -490,8 +520,12 @@ export function RecallFields(props: RecallFieldsProps) {
         <div className="mt-2 space-y-2.5">
           <StopwordsField props={props} />
           <div className="flex flex-col gap-1">
-            <label className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[var(--muted-foreground)]">Shared-word strictness</span>
+              <LmHelp
+                label="shared-word strictness"
+                text="How far an entry found only by shared words has to stand out from the best one to count."
+              />
               <LmSelect
                 label="Shared-word strictness"
                 disabled={disabled}
@@ -501,13 +535,11 @@ export function RecallFields(props: RecallFieldsProps) {
                 options={(Object.keys(STRICTNESS_LABELS) as LmBm25Strictness[]).map((level) => ({
                   value: level,
                   label: STRICTNESS_LABELS[level],
+                  description: STRICTNESS_DESCRIPTIONS[level],
                 }))}
               />
-            </label>
+            </div>
             <InheritMark field="bm25Strictness" inherit={inherit} disabled={disabled} />
-            <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-              How far an entry found only by shared words has to stand out from the best one to count.
-            </span>
           </div>
         </div>
       </details>

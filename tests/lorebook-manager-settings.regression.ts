@@ -1060,6 +1060,7 @@ async function settingsNavigationCases() {
     "./CompendiumSettingsPanel": { CompendiumSettingsPanel: "compendium-settings-panel" },
     "./LorebookGraph": { LorebookGraph: "graph-panel" },
     "./SimulatePanel": { SimulatePanel: "simulate-panel" },
+    "./useCompactViewport": { useCompactViewport: () => false },
   });
   const detailProps = { props: { engineHeader: true } };
   tree = detail(detailProps);

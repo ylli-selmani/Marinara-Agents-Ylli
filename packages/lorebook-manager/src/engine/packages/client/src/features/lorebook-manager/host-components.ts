@@ -72,8 +72,19 @@ export type HostShowConfirmDialog = (options: {
   variant?: "default" | "destructive";
 }) => Promise<boolean>;
 
+export interface HostHelpTooltipProps {
+  text: ReactNode;
+  label?: string;
+  ariaLabel?: string;
+  side?: "top" | "bottom" | "left" | "right";
+  wide?: boolean;
+  icon?: "help" | "info";
+}
+
 type HostComponentsRecord = {
   Modal?: ComponentType<HostModalProps>;
+  /** Capability API 1.841. */
+  HelpTooltip?: ComponentType<HostHelpTooltipProps>;
   Select?: <T extends string>(props: HostSelectProps<T>) => ReactNode;
   CharacterSelect?: ComponentType<HostCharacterSelectMultiProps>;
   LorebookListField?: ComponentType<HostLorebookListFieldProps>;

@@ -357,6 +357,7 @@ export interface NodeToolInput {
   rootRef: string;
   mode: LmNodeToolMode;
   includeNeighbors: boolean;
+  neighboursPerCall?: number;
 }
 
 async function nodeToolWrite<T>(path: string, input: unknown): Promise<T> {
@@ -405,7 +406,7 @@ export async function fetchActiveNodeTool(): Promise<LmNodeToolJob | null> {
 export async function runScribeApi(
   compendiumId: string,
   options?: { force?: boolean },
-): Promise<{ status: string; run: LmScribeRunRecord | null }> {
+): Promise<{ status: string; run: LmScribeRunRecord | null; detail?: string | null }> {
   const response = await fetch(`${API_ROOT}/scribe/run`, {
     method: "POST",
     credentials: "same-origin",
@@ -413,7 +414,19 @@ export async function runScribeApi(
     body: JSON.stringify({ compendiumId, ...(options?.force ? { force: true } : {}) }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
-  return (await response.json()) as { status: string; run: LmScribeRunRecord | null };
+  return (await response.json()) as { status: string; run: LmScribeRunRecord | null; detail?: string | null };
+}
+
+/** Stops the Tidy entries or Redo batch running for this Compendium; its run answers "stopped". */
+export async function stopScribeApi(compendiumId: string): Promise<{ stopped: boolean }> {
+  const response = await fetch(`${API_ROOT}/scribe/stop`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify({ compendiumId }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return (await response.json()) as { stopped: boolean };
 }
 
 export async function resetScribeApi(compendiumId: string): Promise<{ cleared: number }> {

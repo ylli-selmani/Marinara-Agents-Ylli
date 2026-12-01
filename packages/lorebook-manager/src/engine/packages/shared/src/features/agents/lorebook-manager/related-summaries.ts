@@ -1,0 +1,475 @@
+/**
+ * Description-only context for the children of strong entries. A parent keeps its own content and gets a short,
+ * grouped list of related names and descriptions appended to the copied injected content. Nothing here mutates the
+ * payload: summaries live on the activated item and in `result.relatedSummaries`, and the Stage 2 finalizer can only
+ * take lines away (a late drop must never add lore after the gate).
+ */
+import { entryNeedsGates, representedEntityRefs } from "./entity-ref.js";
+import { normalizePlacementSettings, resolveEntryPlacementGroup } from "./placement.js";
+import { LM_RELATIONS } from "./relations.js";
+import type {
+  LmEntryNode,
+  LmGraphPayload,
+  LmPlacementSettings,
+  LmRelatedSummaryInfo,
+  LmRelatedSummaryLine,
+  LmRelatedSummarySettings,
+  LmRetrievalActivatedItem,
+  LmRetrievalResult,
+} from "./schema.js";
+
+const STRONG_PARENT_REASONS = new Set(["keyword", "location", "constant"]);
+/** Containment and membership are read from the child toward the parent: child located_in/part_of/member_of parent. */
+const REVERSE_RELATIONS = new Set(["located_in", "part_of", "member_of"]);
+/** Inventory and traits are read from the parent toward the child: parent owns/uses/has child. */
+const OUTWARD_RELATIONS = new Set(["owns", "uses", "has"]);
+const RELATION_WEIGHTS = new Map<string, number>([
+  ...LM_RELATIONS.map((relation) => [relation.value, relation.weight] as const),
+  ["has", 0.7] as const,
+]);
+
+export interface RelatedSummaryAdjacencyLink {
+  neighborRef: string;
+  relation: string;
+  direction: "out" | "in" | "both";
+}
+
+interface ParentPlanState {
+  ref: string;
+  item: LmRetrievalActivatedItem;
+  baseTokens: number;
+  baseInjectedContent?: string;
+  baseText: string;
+  lines: LmRelatedSummaryLine[];
+  appendedTokens: number;
+}
+
+interface SummaryPlanState {
+  placement: LmPlacementSettings;
+  parents: Map<string, ParentPlanState>;
+}
+
+export interface RelatedSummaryPlanInput {
+  activated: LmRetrievalActivatedItem[];
+  adjacency: ReadonlyMap<string, readonly RelatedSummaryAdjacencyLink[]>;
+  eligibleRefs: ReadonlySet<string>;
+  entriesByRef: ReadonlyMap<string, LmEntryNode>;
+  /** Expanded card/persona context plus every retained full entry. Summary refs are deliberately absent. */
+  activeRefs: ReadonlySet<string>;
+  directCandidateRefs: ReadonlySet<string>;
+  relevanceOf: (ref: string) => number;
+  settings: LmRelatedSummarySettings;
+  placement?: LmPlacementSettings;
+  bookTokenBudgets: ReadonlyMap<string, number>;
+  bookUsed: Map<string, number>;
+  allocatedTokens: number;
+}
+
+export interface RelatedSummaryRefund {
+  tokens: number;
+  byBook: Array<{ lorebookId: string; tokens: number }>;
+}
+
+const PLAN_STATES = new WeakMap<LmRelatedSummaryInfo, SummaryPlanState>();
+
+function textTokenCost(text: string): number {
+  return text ? Math.max(1, Math.ceil((text.length + 4) / 4)) : 0;
+}
+
+function relationWeight(relation: string): number {
+  return RELATION_WEIGHTS.get(relation) ?? 0.4;
+}
+
+function relationFitsDirection(relation: string, direction: "out" | "in" | "both"): boolean {
+  if (REVERSE_RELATIONS.has(relation)) return direction !== "out";
+  if (OUTWARD_RELATIONS.has(relation)) return direction !== "in";
+  return false;
+}
+
+function needsSatisfied(entry: LmEntryNode, active: ReadonlySet<string>): boolean {
+  const { targets, mode } = entryNeedsGates(entry.relationships);
+  const activeTarget = (ref: string) => ref !== entry.ref && active.has(ref);
+  return targets.length === 0 || (mode === "any" ? targets.some(activeTarget) : targets.every(activeTarget));
+}
+
+function descriptionText(raw: string, maxChars: number): string | null {
+  const collapsed = raw.replace(/\s+/gu, " ").trim();
+  if (!collapsed) return null;
+  return collapsed.length > maxChars ? collapsed.slice(0, maxChars).trimEnd() : collapsed;
+}
+
+function categoryRank(placement: LmPlacementSettings, categoryId: string): number {
+  const index = placement.groups.findIndex((group) => group.id === categoryId);
+  return index < 0 ? placement.groups.length : index;
+}
+
+function renderBlock(lines: readonly LmRelatedSummaryLine[], placement: LmPlacementSettings): string {
+  if (lines.length === 0) return "";
+  const groups = new Map<string, { id: string; label: string; rank: number; lines: LmRelatedSummaryLine[] }>();
+  for (const line of lines) {
+    const bucket = groups.get(line.categoryId) ?? {
+      id: line.categoryId,
+      label: line.categoryLabel,
+      rank: categoryRank(placement, line.categoryId),
+      lines: [],
+    };
+    bucket.lines.push(line);
+    groups.set(line.categoryId, bucket);
+  }
+  const ordered = [...groups.values()].sort(
+    (a, b) => a.rank - b.rank || a.label.localeCompare(b.label) || a.id.localeCompare(b.id),
+  );
+  return [
+    "Related entries (brief context):",
+    ...ordered.map(
+      (group) => `${group.label}:\n${group.lines.map((line) => `- ${line.name}: ${line.description}`).join("\n")}`,
+    ),
+  ].join("\n");
+}
+
+function appendedSuffix(baseText: string, block: string): string {
+  if (!block) return "";
+  return baseText.length > 0 ? `\n\n${block}` : block;
+}
+
+function parentPriority(item: LmRetrievalActivatedItem): number {
+  if (item.reasons.some((reason) => reason.kind === "location")) return 3;
+  if (item.reasons.some((reason) => reason.kind === "keyword")) return 2;
+  if (item.reasons.some((reason) => reason.kind === "constant")) return 1;
+  return 0;
+}
+
+function childRelevance(input: RelatedSummaryPlanInput, ref: string): number {
+  const value = input.relevanceOf(ref);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function restoreParentContent(parent: ParentPlanState, state: SummaryPlanState): void {
+  parent.item.tokens = parent.baseTokens;
+  if (parent.baseInjectedContent !== undefined) parent.item.injectedContent = parent.baseInjectedContent;
+  else delete parent.item.injectedContent;
+  parent.lines = [];
+  parent.appendedTokens = 0;
+  state.parents.delete(parent.ref);
+}
+
+function applyParentContent(parent: ParentPlanState, state: SummaryPlanState): void {
+  const block = renderBlock(parent.lines, state.placement);
+  const suffix = appendedSuffix(parent.baseText, block);
+  parent.appendedTokens = textTokenCost(suffix);
+  parent.item.tokens = parent.baseTokens + parent.appendedTokens;
+  if (block) parent.item.injectedContent = parent.baseText + suffix;
+  else restoreParentContent(parent, state);
+}
+
+function refreshInfo(info: LmRelatedSummaryInfo, state: SummaryPlanState): void {
+  let usedTokens = 0;
+  const parents: LmRelatedSummaryInfo["parents"] = [];
+  for (const parent of state.parents.values()) {
+    if (parent.lines.length === 0) continue;
+    usedTokens += parent.appendedTokens;
+    parents.push({
+      parentRef: parent.ref,
+      baseTokens: parent.baseTokens,
+      ...(parent.baseInjectedContent !== undefined ? { baseInjectedContent: parent.baseInjectedContent } : {}),
+      tokens: parent.item.tokens,
+      lines: [...parent.lines],
+    });
+  }
+  info.usedTokens = usedTokens;
+  info.parents = parents;
+}
+
+/**
+ * Add summaries to retained strong parents, once, within the reserve and the parent's remaining book budget. The
+ * caller owns the append-only full-entry refill; this pass never re-runs candidate selection or calls a model.
+ */
+export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedSummaryInfo {
+  const info: LmRelatedSummaryInfo = {
+    allocatedTokens: Math.max(0, input.allocatedTokens),
+    usedTokens: 0,
+    parents: [],
+  };
+  const state: SummaryPlanState = {
+    placement: normalizePlacementSettings(input.placement),
+    parents: new Map(),
+  };
+  PLAN_STATES.set(info, state);
+  if (!input.settings.enabled || input.allocatedTokens <= 0) return info;
+
+  const relationNames = new Set(
+    input.settings.relations.map((relation) => relation.trim().toLowerCase()).filter(Boolean),
+  );
+  if (relationNames.size === 0) return info;
+
+  const maxPerParent =
+    Number.isFinite(input.settings.maxPerParent) && input.settings.maxPerParent > 0
+      ? Math.max(1, Math.round(input.settings.maxPerParent))
+      : 6;
+  const maxChars =
+    Number.isFinite(input.settings.maxChars) && input.settings.maxChars > 0
+      ? Math.max(1, Math.round(input.settings.maxChars))
+      : 200;
+  const usedChildren = new Set<string>();
+  let usedSummaryTokens = 0;
+
+  // Constants, locations and keyword hits are the only strong parents. Card fragments and graph/loose-only picks
+  // never anchor a description, so Stage 2 can't turn a summary into a paid-call rewrite.
+  const parents = input.activated
+    .filter((item) => item.reasons.some((reason) => STRONG_PARENT_REASONS.has(reason.kind)))
+    .sort(
+      (a, b) => parentPriority(b) - parentPriority(a) || b.score - a.score || a.entry.ref.localeCompare(b.entry.ref),
+    );
+
+  for (const parent of parents) {
+    if (usedSummaryTokens >= input.allocatedTokens) break;
+    const candidates = new Map<
+      string,
+      { entry: LmEntryNode; relationWeight: number; description: string; relevance: number }
+    >();
+    for (const link of input.adjacency.get(parent.entry.ref) ?? []) {
+      const relation = link.relation.trim().toLowerCase();
+      if (!relationNames.has(relation) || !relationFitsDirection(relation, link.direction)) continue;
+      if (!input.eligibleRefs.has(link.neighborRef)) continue;
+      const child = input.entriesByRef.get(link.neighborRef);
+      if (!child || child.ref === parent.entry.ref) continue;
+      // Full entries are already in the prompt; grouped children would spoil a mutex alternative.
+      if (input.activeRefs.has(child.ref) || child.group?.trim()) continue;
+      // A selective entry only belongs in the prompt when its secondary condition actually hit.
+      if (child.selective && child.secondaryKeys.length > 0 && !input.directCandidateRefs.has(child.ref)) continue;
+      if (!needsSatisfied(child, input.activeRefs)) continue;
+      const description = descriptionText(child.description, maxChars);
+      const name = child.name.trim();
+      if (!description || !name) continue;
+      const weight = relationWeight(relation);
+      const previous = candidates.get(child.ref);
+      if (previous && previous.relationWeight >= weight) continue;
+      candidates.set(child.ref, {
+        entry: child,
+        relationWeight: weight,
+        description,
+        relevance: childRelevance(input, child.ref),
+      });
+    }
+
+    const children = [...candidates.values()].sort(
+      (a, b) =>
+        b.relationWeight - a.relationWeight ||
+        b.relevance - a.relevance ||
+        (a.entry.order ?? 100) - (b.entry.order ?? 100) ||
+        a.entry.ref.localeCompare(b.entry.ref),
+    );
+    if (children.length === 0) continue;
+
+    const parentState: ParentPlanState = {
+      ref: parent.entry.ref,
+      item: parent,
+      baseTokens: parent.tokens,
+      ...(parent.injectedContent !== undefined ? { baseInjectedContent: parent.injectedContent } : {}),
+      baseText: parent.injectedContent ?? parent.entry.content,
+      lines: [],
+      appendedTokens: 0,
+    };
+
+    for (const child of children) {
+      if (parentState.lines.length >= maxPerParent) break;
+      if (usedSummaryTokens >= input.allocatedTokens) break;
+      if (usedChildren.has(child.entry.ref)) continue;
+      const placementGroup = resolveEntryPlacementGroup(child.entry, state.placement);
+      const line: LmRelatedSummaryLine = {
+        childRef: child.entry.ref,
+        name: child.entry.name.trim(),
+        categoryId: placementGroup.id,
+        categoryLabel: placementGroup.label,
+        description: child.description,
+      };
+      const nextLines = [...parentState.lines, line];
+      const block = renderBlock(nextLines, state.placement);
+      const nextAppended = textTokenCost(appendedSuffix(parentState.baseText, block));
+      const delta = nextAppended - parentState.appendedTokens;
+      if (usedSummaryTokens + delta > input.allocatedTokens) continue;
+      const bookId = parent.entry.lorebookId;
+      const cap = input.bookTokenBudgets.get(bookId);
+      const bookUsed = input.bookUsed.get(bookId) ?? 0;
+      if (cap !== undefined && bookUsed + delta > cap) continue;
+      parentState.lines = nextLines;
+      parentState.appendedTokens = nextAppended;
+      usedSummaryTokens += delta;
+      usedChildren.add(child.entry.ref);
+      input.bookUsed.set(bookId, bookUsed + delta);
+    }
+
+    if (parentState.lines.length === 0) continue;
+    applyParentContent(parentState, state);
+    state.parents.set(parent.entry.ref, parentState);
+  }
+
+  refreshInfo(info, state);
+  return info;
+}
+
+interface ParentRemoval {
+  parent: ParentPlanState;
+  lines: LmRelatedSummaryLine[];
+  appendedTokens: number;
+  block: string;
+  suffix: string;
+  refund: number;
+}
+
+function childRemovals(state: SummaryPlanState, childRef: string): ParentRemoval[] {
+  const removals: ParentRemoval[] = [];
+  for (const parent of state.parents.values()) {
+    if (!parent.lines.some((line) => line.childRef === childRef)) continue;
+    const lines = parent.lines.filter((line) => line.childRef !== childRef);
+    const block = renderBlock(lines, state.placement);
+    const suffix = appendedSuffix(parent.baseText, block);
+    const appendedTokens = textTokenCost(suffix);
+    removals.push({
+      parent,
+      lines,
+      appendedTokens,
+      block,
+      suffix,
+      refund: parent.appendedTokens - appendedTokens,
+    });
+  }
+  return removals;
+}
+
+function refundOf(removals: readonly ParentRemoval[]): RelatedSummaryRefund {
+  let tokens = 0;
+  const byBook = new Map<string, number>();
+  for (const removal of removals) {
+    tokens += removal.refund;
+    const bookId = removal.parent.item.entry.lorebookId;
+    byBook.set(bookId, (byBook.get(bookId) ?? 0) + removal.refund);
+  }
+  return {
+    tokens,
+    byBook: [...byBook].map(([lorebookId, bookTokens]) => ({ lorebookId, tokens: bookTokens })),
+  };
+}
+
+/** What the append-only refill would refund if it selected this child as a full entry, without changing anything. */
+export function previewRelatedSummaryChild(info: LmRelatedSummaryInfo, childRef: string): RelatedSummaryRefund | null {
+  const state = PLAN_STATES.get(info);
+  if (!state) return null;
+  const removals = childRemovals(state, childRef);
+  return removals.length > 0 ? refundOf(removals) : null;
+}
+
+/** Remove one child's line everywhere. The caller only does this when that child becomes a full entry. */
+export function dropRelatedSummaryChild(info: LmRelatedSummaryInfo, childRef: string): RelatedSummaryRefund | null {
+  const state = PLAN_STATES.get(info);
+  if (!state) return null;
+  const removals = childRemovals(state, childRef);
+  if (removals.length === 0) return null;
+  for (const removal of removals) {
+    const parent = removal.parent;
+    parent.lines = removal.lines;
+    parent.appendedTokens = removal.appendedTokens;
+    parent.item.tokens = parent.baseTokens + removal.appendedTokens;
+    if (removal.block) parent.item.injectedContent = parent.baseText + removal.suffix;
+    else if (parent.baseInjectedContent !== undefined) parent.item.injectedContent = parent.baseInjectedContent;
+    else delete parent.item.injectedContent;
+    if (parent.lines.length === 0) state.parents.delete(parent.ref);
+  }
+  refreshInfo(info, state);
+  return refundOf(removals);
+}
+
+function activeRefsAfterStage2(result: LmRetrievalResult, payload: LmGraphPayload): Set<string> {
+  const active = new Set(result.needsActiveRefs ?? []);
+  for (const item of result.activated) active.add(item.entry.ref);
+  const disabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled === false).map((book) => book.id));
+  const stubToEntities = new Map<string, string[]>();
+  const entityToStubs = new Map<string, string[]>();
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore" || !node.enabled || disabledBooks.has(node.lorebookId)) continue;
+    const entities = representedEntityRefs(node.relationships).map((entity) => entity.ref);
+    stubToEntities.set(node.ref, entities);
+    for (const ref of entities) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), node.ref]);
+  }
+  for (const ref of [...active]) {
+    for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
+      active.add(equivalent);
+    }
+  }
+  return active;
+}
+
+/**
+ * Stage 2 runs once on the full Stage 1 selection, then this pass only removes summaries that became unsafe: the
+ * parent was dropped, the child is now a full entry, a grouped alternative is present, or a late drop left a needs
+ * gate unmet. It never plans a new line or refills a rejected full child.
+ */
+export function finalizeRelatedSummaries(
+  result: LmRetrievalResult,
+  payload: LmGraphPayload,
+  placement?: LmPlacementSettings,
+): LmRetrievalResult {
+  const info = result.relatedSummaries;
+  if (!info) return result;
+  const resolvedPlacement = PLAN_STATES.get(info)?.placement ?? normalizePlacementSettings(placement);
+
+  const entriesByRef = new Map<string, LmEntryNode>();
+  for (const node of payload.nodes) if (node.nodeType === "lore") entriesByRef.set(node.ref, node);
+  const activatedByRef = new Map(result.activated.map((item) => [item.entry.ref, item]));
+  const active = activeRefsAfterStage2(result, payload);
+
+  const replacements = new Map<string, LmRetrievalActivatedItem>();
+  const nextParents: LmRelatedSummaryInfo["parents"] = [];
+  let changed = false;
+  for (const parent of info.parents) {
+    const current = activatedByRef.get(parent.parentRef);
+    if (!current) {
+      changed = true;
+      continue;
+    }
+    const lines = parent.lines.filter((line) => {
+      const child = entriesByRef.get(line.childRef);
+      if (!child) return false;
+      if (activatedByRef.has(child.ref)) return false;
+      if (child.group?.trim()) return false;
+      return needsSatisfied(child, active);
+    });
+    if (lines.length === parent.lines.length) {
+      nextParents.push({ ...parent, tokens: current.tokens });
+      continue;
+    }
+    changed = true;
+    if (lines.length === 0) {
+      const restored = { ...current, tokens: parent.baseTokens };
+      if (parent.baseInjectedContent !== undefined) restored.injectedContent = parent.baseInjectedContent;
+      else delete restored.injectedContent;
+      replacements.set(parent.parentRef, restored);
+      continue;
+    }
+    const baseText = parent.baseInjectedContent ?? current.entry.content;
+    const block = renderBlock(lines, resolvedPlacement);
+    const suffix = appendedSuffix(baseText, block);
+    const appendedTokens = textTokenCost(suffix);
+    const nextItem = {
+      ...current,
+      tokens: parent.baseTokens + appendedTokens,
+      injectedContent: baseText + suffix,
+    };
+    replacements.set(parent.parentRef, nextItem);
+    nextParents.push({ ...parent, tokens: nextItem.tokens, lines });
+  }
+  if (!changed) return result;
+
+  const activated = result.activated.map((item) => replacements.get(item.entry.ref) ?? item);
+  const nextInfo: LmRelatedSummaryInfo = {
+    allocatedTokens: info.allocatedTokens,
+    usedTokens: nextParents.reduce((sum, parent) => sum + parent.tokens - parent.baseTokens, 0),
+    parents: nextParents,
+  };
+  return {
+    ...result,
+    activated,
+    totalTokens: activated.reduce((sum, item) => sum + item.tokens, 0),
+    relatedSummaries: nextInfo,
+  };
+}

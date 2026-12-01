@@ -2,6 +2,7 @@ import { LmSelect } from "./LmSelect";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { normalizeStopwordList } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
+import { SUMMARY_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
 import type {
   LmBm25Strictness,
   LmRecallSettings,
@@ -40,10 +41,34 @@ const STRICTNESS_LABELS: Record<LmBm25Strictness, string> = {
   strict: "Strict (only strong hits)",
 };
 
+const BUDGET_MODE_LABELS: Record<LmRecallSettings["relatedSummariesBudgetMode"], string> = {
+  reserved: "Reserved share",
+  leftover: "Only unused capacity",
+};
+
+const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
+  located_in: "Located in",
+  part_of: "Part of",
+  member_of: "Member of",
+  owns: "Owns",
+  uses: "Uses",
+  has: "Has",
+};
+
 function displayValue(key: RecallKey, settings: LmRecallSettings): string {
   const value = settings[key];
   if (key === "stage2Gate") return GATE_LABELS[value as LmStage2Gate];
   if (key === "bm25Strictness") return STRICTNESS_LABELS[value as LmBm25Strictness].split(" (")[0]!;
+  if (key === "relatedSummariesBudgetMode") {
+    return BUDGET_MODE_LABELS[value as LmRecallSettings["relatedSummariesBudgetMode"]];
+  }
+  if (key === "relatedSummariesRelations") {
+    const relations = value as string[];
+    if (relations.length === 0) return "none";
+    return relations
+      .map((relation) => RELATION_LABELS[relation as keyof typeof RELATION_LABELS] ?? relation)
+      .join(", ");
+  }
   if (key === "librarianConnectionId") return value ? "a connection" : "agents' default";
   if (key === "extraStopwords") {
     const words = value as string[];
@@ -102,7 +127,15 @@ function NumberField({
   width = "w-16",
   props,
 }: {
-  field: "tokenBudget" | "queryMessageCount" | "maxOneHop" | "maxTextHits" | "semanticThreshold";
+  field:
+    | "tokenBudget"
+    | "queryMessageCount"
+    | "maxOneHop"
+    | "maxTextHits"
+    | "semanticThreshold"
+    | "relatedSummariesBudgetPercent"
+    | "relatedSummariesMaxPerParent"
+    | "relatedSummariesMaxChars";
   label: string;
   title?: string;
   min: number;
@@ -279,6 +312,115 @@ export function RecallFields(props: RecallFieldsProps) {
             <InheritMark field="meaningIncludeReplies" inherit={inherit} disabled={disabled} />
           </div>
         ) : null}
+      </div>
+
+      <div data-lm-related-summaries className="space-y-1.5 border-t border-[var(--border)] pt-2">
+        <p className="text-[0.8125rem] text-[var(--muted-foreground)]">
+          Add saved Description lines inside a parent activated by keywords, current location or a constant entry. Loose
+          matches do not start summaries. Empty descriptions are skipped; no extra model call is made.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex min-h-11 items-center gap-2 text-[var(--muted-foreground)] sm:min-h-0">
+            <input
+              type="checkbox"
+              disabled={disabled}
+              checked={value.relatedSummariesEnabled}
+              onChange={(event) => onChange("relatedSummariesEnabled", event.target.checked)}
+            />
+            <span>Add related summaries to parent entries</span>
+          </label>
+          <InheritMark field="relatedSummariesEnabled" inherit={inherit} disabled={disabled} />
+        </div>
+        {value.relatedSummariesEnabled ? null : (
+          <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+            Off: these settings are kept for when you turn related summaries on.
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex flex-col gap-1">
+            <label className="flex min-h-11 items-center gap-1.5 text-[var(--muted-foreground)] sm:min-h-0">
+              <span>Budget mode</span>
+              <LmSelect
+                label="Related summary budget"
+                disabled={disabled}
+                value={value.relatedSummariesBudgetMode}
+                onChange={(nextValue) =>
+                  onChange("relatedSummariesBudgetMode", nextValue as LmRecallSettings["relatedSummariesBudgetMode"])
+                }
+                className="mari-chrome-field h-8 rounded px-2 text-xs"
+                options={(Object.keys(BUDGET_MODE_LABELS) as Array<keyof typeof BUDGET_MODE_LABELS>).map((mode) => ({
+                  value: mode,
+                  label: BUDGET_MODE_LABELS[mode],
+                }))}
+              />
+            </label>
+            <InheritMark field="relatedSummariesBudgetMode" inherit={inherit} disabled={disabled} />
+          </div>
+          <NumberField
+            field="relatedSummariesBudgetPercent"
+            label="Budget share (%)"
+            title="Share of the total token budget related summaries may use (0–50%)."
+            min={0}
+            max={50}
+            props={props}
+          />
+          <NumberField
+            field="relatedSummariesMaxPerParent"
+            label="Max per parent"
+            title="Most child summaries shown under one parent entry (1–30)."
+            min={1}
+            max={30}
+            props={props}
+          />
+          <NumberField
+            field="relatedSummariesMaxChars"
+            label="Max description chars"
+            title="Longest description shown for each related summary (40–1000 characters)."
+            min={40}
+            max={1000}
+            step={10}
+            width="w-20"
+            props={props}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <span
+            className="text-[var(--muted-foreground)]"
+            title="Which links pull a child's summary under its parent. Located in, Part of and Member of point from the child; Owns, Uses and Has point from the owner."
+          >
+            Relations to follow
+          </span>
+          <div className="flex flex-wrap gap-x-3 gap-y-1">
+            {SUMMARY_RELATIONS.map((relation) => (
+              <label
+                key={relation}
+                className="flex min-h-11 items-center gap-2 text-[var(--muted-foreground)] sm:min-h-0"
+              >
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={value.relatedSummariesRelations.includes(relation)}
+                  onChange={(event) => {
+                    const next = event.target.checked
+                      ? [...value.relatedSummariesRelations, relation]
+                      : value.relatedSummariesRelations.filter((item) => item !== relation);
+                    onChange("relatedSummariesRelations", next);
+                  }}
+                />
+                <span>{RELATION_LABELS[relation]}</span>
+              </label>
+            ))}
+          </div>
+          <InheritMark field="relatedSummariesRelations" inherit={inherit} disabled={disabled} />
+        </div>
+
+        <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+          Reserved sets the share aside inside the total token budget; whatever it leaves unused returns to full
+          entries. Only unused capacity uses budget the normal picks leave, up to the same share, and never displaces
+          them.
+        </p>
       </div>
 
       <div className="space-y-1.5 border-t border-[var(--border)] pt-2">

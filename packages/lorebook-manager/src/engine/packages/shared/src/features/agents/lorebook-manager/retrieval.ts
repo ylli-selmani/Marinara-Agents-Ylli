@@ -1,5 +1,7 @@
 import { LM_RELATIONS } from "./relations.js";
+import { dropRelatedSummaryChild, planRelatedSummaries, previewRelatedSummaryChild } from "./related-summaries.js";
 import { stubSheetLines } from "./sheets.js";
+import { normalizeRelatedSummarySettings } from "./summary-settings.js";
 import {
   entryNeedsGates,
   isImpliedMutualLink,
@@ -13,12 +15,15 @@ import type {
   LmBm25Strictness,
   LmEntryNode,
   LmGraphPayload,
+  LmRelatedSummaryInfo,
   LmRetrievalActivatedItem,
   LmRetrievalInput,
   LmRetrievalReason,
   LmRetrievalResult,
   LmRetrievalSuppressedItem,
 } from "./schema.js";
+
+export { finalizeRelatedSummaries } from "./related-summaries.js";
 
 const STOPWORDS = new Set([
   // Two-letter function words and pronouns (the tokenizer keeps anything of two letters or more).
@@ -1278,6 +1283,12 @@ export function simulateLorebookRetrieval(
 
   const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
+  const summarySettings = input.relatedSummaries ? normalizeRelatedSummarySettings(input.relatedSummaries) : null;
+  const summariesEnabled = summarySettings?.enabled === true;
+  const summaryShare =
+    summariesEnabled && summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
+  const baseBudget =
+    summariesEnabled && summarySettings?.budgetMode === "reserved" ? Math.max(1, budget - summaryShare) : budget;
   const blockedInPacking = new Set<string>();
   let activated: LmRetrievalActivatedItem[] = [];
   let totalTokens = 0;
@@ -1331,8 +1342,11 @@ export function simulateLorebookRetrieval(
         rejectPacking("hop_limit", `One-hop limit reached (${maxOneHop} neighbours)`);
         continue;
       }
-      if (passTokens + candidate.tokens > budget) {
-        rejectPacking("over_budget", `Exceeds simulation budget (${passTokens + candidate.tokens} > ${budget} tokens)`);
+      if (passTokens + candidate.tokens > baseBudget) {
+        rejectPacking(
+          "over_budget",
+          `Exceeds simulation budget (${passTokens + candidate.tokens} > ${baseBudget} tokens)`,
+        );
         continue;
       }
       const bookCap = bookBudgetsById.get(candidate.entry.lorebookId);
@@ -1384,9 +1398,120 @@ export function simulateLorebookRetrieval(
     }
   }
 
+  let summaryInfo: LmRelatedSummaryInfo | undefined;
+  if (summariesEnabled && summarySettings) {
+    const baseSelectedTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
+    const bookUsed = new Map<string, number>();
+    for (const item of activated)
+      bookUsed.set(item.entry.lorebookId, (bookUsed.get(item.entry.lorebookId) ?? 0) + item.tokens);
+    const allocatedTokens =
+      summarySettings.budgetMode === "reserved"
+        ? summaryShare
+        : Math.min(summaryShare, Math.max(0, budget - baseSelectedTokens));
+    const plannedSummaries = planRelatedSummaries({
+      activated,
+      adjacency,
+      eligibleRefs: eligibleSet,
+      entriesByRef,
+      activeRefs: expandActiveRefs([...baseActiveRefs, ...activated.map((item) => item.entry.ref)]),
+      directCandidateRefs: new Set(directCandidates.keys()),
+      relevanceOf: (ref) =>
+        directCandidates.get(ref)?.score ??
+        oneHopByRef.get(ref)?.score ??
+        bm25Scores.get(ref)?.score ??
+        semanticHit(ref) ??
+        0,
+      settings: summarySettings,
+      ...(input.summaryPlacement !== undefined ? { placement: input.summaryPlacement } : {}),
+      bookTokenBudgets: bookBudgetsById,
+      bookUsed,
+      allocatedTokens,
+    });
+    summaryInfo = plannedSummaries;
+    totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
+
+    // Append-only refill: the base winners stay, the scan only adds entries that now fit. A child becoming a full
+    // entry first gives back its summary line, and no new parent starts a second planning pass.
+    const selectedRefs = new Set(activated.map((item) => item.entry.ref));
+    const selectedGroups = new Set(
+      activated
+        .map((item) => item.entry.group?.trim().toLowerCase())
+        .filter((group): group is string => Boolean(group)),
+    );
+    let oneHopCount = activated.filter((item) => item.tier === "graph_1hop").length;
+    const refillGroups = new Map<string, typeof orderedPool>();
+    for (const candidate of orderedPool) {
+      const group = candidate.entry.group?.trim().toLowerCase();
+      if (group) refillGroups.set(group, [...(refillGroups.get(group) ?? []), candidate]);
+    }
+    for (const candidates of refillGroups.values()) candidates.sort(compareMutexCandidates);
+    let addedInRefill = summarySettings.budgetMode === "reserved";
+    let refillPasses = 0;
+    while (addedInRefill && refillPasses < orderedPool.length + 1) {
+      addedInRefill = false;
+      refillPasses += 1;
+      let activeRefs = expandActiveRefs([...baseActiveRefs, ...selectedRefs]);
+      const assess = (candidate: (typeof orderedPool)[number]) => {
+        if (selectedRefs.has(candidate.entry.ref)) return null;
+        if (candidate.requiresActiveVia && !candidate.viaRefs.some((ref) => selectedRefs.has(ref))) return null;
+        if (!isNeedsSatisfied(candidate.entry, activeRefs)) return null;
+        if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) return null;
+        const preview = previewRelatedSummaryChild(plannedSummaries, candidate.entry.ref);
+        const refundByBook = preview?.byBook ?? [];
+        const refunded = preview?.tokens ?? 0;
+        if (totalTokens - refunded + candidate.tokens > budget) return null;
+        const bookId = candidate.entry.lorebookId;
+        const bookCap = bookBudgetsById.get(bookId);
+        const sameBookRefund = refundByBook
+          .filter((refund) => refund.lorebookId === bookId)
+          .reduce((sum, refund) => sum + refund.tokens, 0);
+        if (bookCap !== undefined && (bookUsed.get(bookId) ?? 0) - sameBookRefund + candidate.tokens > bookCap)
+          return null;
+        return { preview, refundByBook, refunded, bookId };
+      };
+      for (const candidate of orderedPool) {
+        const ref = candidate.entry.ref;
+        if (selectedRefs.has(ref)) continue;
+        const group = candidate.entry.group?.trim().toLowerCase();
+        if (group && selectedGroups.has(group)) continue;
+        if (group && refillGroups.get(group)?.find((item) => assess(item))?.entry.ref !== ref) continue;
+        const assessment = assess(candidate);
+        if (!assessment) continue;
+        const { preview, refundByBook, refunded, bookId } = assessment;
+        if (preview) {
+          dropRelatedSummaryChild(plannedSummaries, ref);
+          for (const refund of refundByBook) {
+            if (refund.tokens === 0) continue;
+            bookUsed.set(refund.lorebookId, (bookUsed.get(refund.lorebookId) ?? 0) - refund.tokens);
+          }
+        }
+        activated.push({
+          entry: candidate.entry,
+          tokens: candidate.tokens,
+          score: candidate.score,
+          tier: candidate.tier,
+          reasons: candidate.reasons,
+          viaRefs: candidate.viaRefs,
+          ...(candidate.injectedContent !== undefined ? { injectedContent: candidate.injectedContent } : {}),
+        });
+        selectedRefs.add(ref);
+        if (group) selectedGroups.add(group);
+        if (candidate.tier === "graph_1hop") oneHopCount += 1;
+        bookUsed.set(bookId, (bookUsed.get(bookId) ?? 0) + candidate.tokens);
+        totalTokens = totalTokens - refunded + candidate.tokens;
+        activeRefs = expandActiveRefs([...baseActiveRefs, ...selectedRefs]);
+        addedInRefill = true;
+      }
+    }
+    totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
+  }
+  const refilledRefs = new Set(activated.map((item) => item.entry.ref));
+  const finalSuppressed = summariesEnabled
+    ? suppressed.filter((item) => !refilledRefs.has(item.entry.ref))
+    : suppressed;
   return {
     activated,
-    suppressed,
+    suppressed: finalSuppressed,
     totalTokens,
     tokenBudget: budget,
     durationMs: Math.max(0, nowMs() - startedAt),
@@ -1394,5 +1519,6 @@ export function simulateLorebookRetrieval(
     needsActiveRefs: [...baseActiveRefs],
     bookTokenBudgets: Object.fromEntries(bookBudgetsById),
     maxOneHop,
+    ...(summaryInfo ? { relatedSummaries: summaryInfo } : {}),
   };
 }

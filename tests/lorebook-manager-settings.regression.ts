@@ -2,6 +2,7 @@ import * as placementHelpers from "../packages/lorebook-manager/src/engine/packa
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import * as settingsHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import { relatedSummarySettingsFromRecall } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/summary-settings.js";
 import {
   cardStateFields,
   normalizeSheetOverrides,
@@ -604,6 +605,48 @@ async function storeAndLivePath() {
     assert.equal(reset.recall.tokenBudget, DEFAULT_RECALL_SETTINGS.tokenBudget);
     assert.equal(reset.recall.queryMessageCount, DEFAULT_RECALL_SETTINGS.queryMessageCount);
     assert.deepEqual((await getCompendium(documents, plain.id))!.overrides, { recall: { queryMessageCount: 2 } });
+
+    // Live summary enrichment uses the same scoped settings as Simulate, without fully activating a child.
+    Object.assign(books[0]!.entries[0]!, { tag: "location" });
+    Object.assign(books[0]!.entries[1]!, {
+      tag: "character",
+      description: "Syliveera guards the Court gate.",
+      relationships: { unseelie: "located_in" },
+    });
+    messages = [message("summary-turn", "user", "We reach the Unseelie Court.")];
+    const summaryWorld = await updateCompendium(documents, plain.id, {
+      overrides: {
+        recall: {
+          queryMessageCount: 1,
+          maxTextHits: 0,
+          maxOneHop: 0,
+          stage2Gate: "instant",
+          relatedSummariesEnabled: true,
+        },
+      },
+    });
+    await refreshLiveClaims();
+    const summarized = await provideLoreText(request);
+    assert.match(
+      summarized,
+      /Syliveera: Syliveera guards the Court gate\./,
+      "child descriptions ride inside the selected parent",
+    );
+    assert.doesNotMatch(summarized, /Syliveera greets the guest/, "the child's full sheet is not activated");
+    const summaryRun = (documents.docs.get("live_run:chat-1")!.data as { runs: LmLiveRunRecord[] }).runs[0]!;
+    assert.equal(summaryRun.relatedSummaryCount, 1);
+    assert.ok((summaryRun.relatedSummaryTokens ?? 0) > 0);
+    assert.ok(summaryRun.totalTokens <= summaryRun.tokenBudget);
+    assert.ok(!summaryRun.activated.some((item) => item.ref === "lore:syliveera"));
+    await updateCompendium(documents, plain.id, {
+      overrides: { recall: { ...summaryWorld.overrides.recall, relatedSummariesEnabled: false } },
+    });
+    await refreshLiveClaims();
+    assert.doesNotMatch(
+      await provideLoreText(request),
+      /Syliveera guards/,
+      "turn reuse follows a changed summary setting",
+    );
   } finally {
     resetLiveClaims();
     release();
@@ -1182,6 +1225,7 @@ async function settingsNavigationCases() {
   hooks.length = 0;
   const heightEnabled: boolean[] = [];
   const simulate = load("SimulatePanel", {
+    "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js": { relatedSummarySettingsFromRecall },
     "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js": settingsHelpers,
     "@tanstack/react-query": { useQuery: () => ({ data: saved }) },
     "./api": { lmQueryKeys: { semanticScores: () => "scores" } },

@@ -37,6 +37,16 @@ In **Categories → Copy configuration**, choose another Compendium to copy its 
 
 These settings do not duplicate lorebooks. If two Compendiums use the same book, editing its entry text still changes the same underlying Engine entry. Simulation uses saved settings, so save changes before testing them.
 
+### Related summaries
+
+In **World settings → Recall**, optionally add short descriptions of related entries inside a strongly activated parent's context. This is off by default. A location can include grouped Character and Location summaries without injecting their full sheets into separate contexts. Only saved Description text is used; missing descriptions are skipped and no model call is added.
+
+**Reserved** sets aside a configurable percentage of the total token budget (initially 15%). Unused capacity returns to full entries. **Only unused capacity** fills space left after ordinary selection, up to that same percentage cap. Both modes respect the total and the parent contribution's book budget; summaries are part of the budget, not extra tokens. Count and character limits bound each parent's summaries.
+
+The default relations summarize children pointing to the parent through `located_in`, `part_of` or `member_of`; `owns`, `uses` and `has` can be enabled for outward inventory/ability links. Summaries are grouped by their configured category inside the parent's existing placement. Disabled, out-of-scope, unmet-needs, unmatched selective and exclusive-group alternative entries stay out. Fully injected children are not repeated. Summaries do not activate entries, satisfy gates or trigger more links.
+
+Strong parents come from the initial selection: keyword, current-location or constant hits, rather than shared-word/meaning-only hits or recursively pulled entries. Returning unused reservation appends eligible full entries while preserving selected parents and exclusive-group winners. Those additional parents do not start another summary pass. Live retrieval removes unsafe summaries again after the Librarian; Simulate shares the same code selection and enrichment, without running the Librarian. Both views include summary tokens in their totals.
+
 When Review shows that every entry is tidied, **Recheck batch** clears Scribe & Weaver's progress for the selected Compendium and runs a fresh batch after confirmation. Applied edits stay intact.
 
 Conditional entries with secondary keys show a lock badge in the graph. Shared-word and meaning matches cannot activate conditional entries. Keyword, location and constant hits can seed graph links, as can inherited card links. Shared-word or meaning hits need a combined score of at least `3.5` to seed links.

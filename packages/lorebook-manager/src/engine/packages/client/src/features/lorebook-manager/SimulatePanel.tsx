@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, FileText, Network, RotateCcw, Sparkles } from "lucide-react";
 import { cardStateFields } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
+import { relatedSummarySettingsFromRecall } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
 import type {
   LmEntityNode,
   LmEntryNode,
@@ -208,10 +209,16 @@ export function SimulatePanel({
           ...config,
           ...(semanticInfo?.status === "used" ? { semanticScores: semanticQuery.data!.scores } : {}),
           cardStateFields: cardStateFields(effectiveSettings?.sheets),
+          ...(effectiveSettings
+            ? {
+                relatedSummaries: relatedSummarySettingsFromRecall(effectiveSettings.recall),
+                summaryPlacement: effectiveSettings.placement,
+              }
+            : {}),
         },
         managedLorebookIds,
       ),
-    [payload, config, managedLorebookIds, semanticInfo, semanticQuery.data, effectiveSettings?.sheets],
+    [payload, config, managedLorebookIds, semanticInfo, semanticQuery.data, effectiveSettings],
   );
 
   const planned = useMemo(
@@ -473,6 +480,9 @@ export function SimulatePanel({
               <span className="text-xs font-normal text-[var(--muted-foreground)]">
                 ~{result.totalTokens} / {result.tokenBudget} tokens ({budgetPercent}%) · {result.durationMs.toFixed(1)}{" "}
                 ms
+                {result.relatedSummaries?.usedTokens
+                  ? ` · ${result.relatedSummaries.parents.reduce((sum, parent) => sum + parent.lines.length, 0)} related summaries (~${result.relatedSummaries.usedTokens} tokens)`
+                  : ""}
               </span>
             </div>
             <div className="h-1.5 w-56 max-w-full overflow-hidden rounded-full bg-[var(--border)]">
@@ -584,7 +594,7 @@ export function SimulatePanel({
                     <pre className="whitespace-pre-wrap break-words text-xs">{plannedItem.content}</pre>
                   </details>
                   {item.injectedContent !== undefined ? (
-                    <p className="whitespace-pre-wrap">Sends only: {item.injectedContent ?? item.entry.content}</p>
+                    <p className="whitespace-pre-wrap">Sends: {item.injectedContent ?? item.entry.content}</p>
                   ) : null}
                   <div className="flex flex-wrap gap-1">
                     {item.reasons.map((reason, idx) => {

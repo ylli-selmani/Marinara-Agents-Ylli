@@ -87,6 +87,11 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
           <span>
             ~{run.totalTokens}/{run.tokenBudget} tok
           </span>
+          {run.relatedSummaryCount ? (
+            <span>
+              {run.relatedSummaryCount} related summaries (~{run.relatedSummaryTokens ?? 0} tok)
+            </span>
+          ) : null}
           {/* Past the Engine's 5 s contributor limit the Engine scanned the books itself, so this run's lore wasn't used. */}
           <span
             className={run.totalMs !== undefined && run.totalMs > 5000 ? "text-amber-400" : undefined}

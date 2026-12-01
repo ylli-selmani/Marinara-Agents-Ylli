@@ -12,6 +12,8 @@ import {
   resolveCompendiumSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
+import { relatedSummarySettingsFromRecall } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
+import { finalizeRelatedSummaries } from "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js";
 import type {
   LmChatRuns,
   LmCompendium,
@@ -320,6 +322,12 @@ export function toLiveRunRecord(
     durationMs: Math.round(result.durationMs * 10) / 10,
     totalTokens: result.totalTokens,
     tokenBudget: result.tokenBudget,
+    ...(result.relatedSummaries
+      ? {
+          relatedSummaryCount: result.relatedSummaries.parents.reduce((sum, parent) => sum + parent.lines.length, 0),
+          relatedSummaryTokens: result.relatedSummaries.usedTokens,
+        }
+      : {}),
     activated: (plannedItems ? plannedItems.filter((p) => !p.omitted).map((p) => p.item) : result.activated).map(
       (item) => {
         const planned = plannedItems?.find((p) => p.item === item);
@@ -548,6 +556,8 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
       bookTokenBudgets: settings.bookTokenBudgets,
       extraStopwords: settings.extraStopwords,
       bm25Strictness: settings.bm25Strictness,
+      relatedSummaries: relatedSummarySettingsFromRecall(settings),
+      summaryPlacement: packageSettings?.placement,
     },
     lorebookIds,
   );
@@ -559,7 +569,7 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
     chatConnectionId: chat?.connectionId ?? null,
     startedAt,
   });
-  const result = gate.result;
+  const result = finalizeRelatedSummaries(gate.result, payload, packageSettings?.placement);
   const planned = planLorebookPlacement(result.activated, packageSettings?.placement, request.presetOutletNames ?? []);
 
   const semanticInfo = semantic?.info ?? { ...SEMANTIC_OFF };

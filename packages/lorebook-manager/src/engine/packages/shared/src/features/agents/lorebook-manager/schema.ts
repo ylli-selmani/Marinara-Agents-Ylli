@@ -200,6 +200,37 @@ export interface LmRetrievalInput {
   extraStopwords?: readonly string[];
   /** How far a shared-word hit must stand out to count (default "normal"). */
   bm25Strictness?: LmBm25Strictness;
+  relatedSummaries?: LmRelatedSummarySettings;
+  summaryPlacement?: LmPlacementSettings;
+}
+
+export interface LmRelatedSummarySettings {
+  enabled: boolean;
+  budgetMode: "reserved" | "leftover";
+  budgetPercent: number;
+  maxPerParent: number;
+  maxChars: number;
+  relations: string[];
+}
+
+export interface LmRelatedSummaryLine {
+  childRef: string;
+  name: string;
+  categoryId: string;
+  categoryLabel: string;
+  description: string;
+}
+
+export interface LmRelatedSummaryInfo {
+  allocatedTokens: number;
+  usedTokens: number;
+  parents: Array<{
+    parentRef: string;
+    baseTokens: number;
+    baseInjectedContent?: string;
+    tokens: number;
+    lines: LmRelatedSummaryLine[];
+  }>;
 }
 
 export interface LmRetrievalResult {
@@ -213,6 +244,7 @@ export interface LmRetrievalResult {
   needsActiveRefs?: string[];
   bookTokenBudgets?: Record<string, number>;
   maxOneHop?: number;
+  relatedSummaries?: LmRelatedSummaryInfo;
 }
 
 /** Recall: what live retrieval and Simulate use. Defaults live in the Settings tab; a Compendium may override any field. */
@@ -240,6 +272,12 @@ export interface LmRecallSettings {
   extraStopwords: string[];
   /** How far a shared-word hit must stand out from the best one to count. */
   bm25Strictness: LmBm25Strictness;
+  relatedSummariesEnabled: boolean;
+  relatedSummariesBudgetMode: "reserved" | "leftover";
+  relatedSummariesBudgetPercent: number;
+  relatedSummariesMaxPerParent: number;
+  relatedSummariesMaxChars: number;
+  relatedSummariesRelations: string[];
 }
 
 export type LmBm25Strictness = "loose" | "normal" | "strict";
@@ -433,6 +471,8 @@ export interface LmLiveRunRecord {
   durationMs: number;
   totalTokens: number;
   tokenBudget: number;
+  relatedSummaryCount?: number;
+  relatedSummaryTokens?: number;
   activated: Array<{
     ref: string;
     name: string;

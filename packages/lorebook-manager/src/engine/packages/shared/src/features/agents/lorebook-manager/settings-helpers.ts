@@ -1,6 +1,11 @@
 import { normalizePlacementSettings } from "./placement.js";
 import { normalizeStopwordList } from "./retrieval.js";
 import { normalizeSheetOverrides } from "./sheets.js";
+import {
+  DEFAULT_RELATED_SUMMARIES,
+  normalizeRelatedSummarySettings,
+  relatedSummarySettingsFromRecall,
+} from "./summary-settings.js";
 import type {
   LmBm25Strictness,
   LmCompendiumOverrides,
@@ -9,12 +14,35 @@ import type {
   LmLoresmithOverride,
   LmLoresmithSettings,
   LmRecallSettings,
+  LmRelatedSummarySettings,
   LmScribeSettings,
   LmScribeTrigger,
   LmSettings,
   LmStage2Gate,
   LmWorldSettings,
 } from "./schema.js";
+
+type RelatedSummaryRecallKey =
+  | "relatedSummariesEnabled"
+  | "relatedSummariesBudgetMode"
+  | "relatedSummariesBudgetPercent"
+  | "relatedSummariesMaxPerParent"
+  | "relatedSummariesMaxChars"
+  | "relatedSummariesRelations";
+
+/** The six flat Recall fields that carry one related-summary configuration. */
+function flatRelatedSummarySettings(
+  settings: Readonly<LmRelatedSummarySettings>,
+): Pick<LmRecallSettings, RelatedSummaryRecallKey> {
+  return {
+    relatedSummariesEnabled: settings.enabled,
+    relatedSummariesBudgetMode: settings.budgetMode,
+    relatedSummariesBudgetPercent: settings.budgetPercent,
+    relatedSummariesMaxPerParent: settings.maxPerParent,
+    relatedSummariesMaxChars: settings.maxChars,
+    relatedSummariesRelations: [...settings.relations],
+  };
+}
 
 /** Factory defaults for Recall. The Settings tab's values start here, and "Reset to defaults" returns here. */
 export const DEFAULT_RECALL_SETTINGS: Readonly<LmRecallSettings> = Object.freeze({
@@ -30,6 +58,7 @@ export const DEFAULT_RECALL_SETTINGS: Readonly<LmRecallSettings> = Object.freeze
   librarianConnectionId: null,
   extraStopwords: [] as string[],
   bm25Strictness: "normal",
+  ...flatRelatedSummarySettings(DEFAULT_RELATED_SUMMARIES),
 } satisfies LmRecallSettings);
 
 /**
@@ -38,7 +67,18 @@ export const DEFAULT_RECALL_SETTINGS: Readonly<LmRecallSettings> = Object.freeze
  * reinterpret it.
  */
 const LEGACY_COMPENDIUM_DEFAULTS: Readonly<
-  Omit<LmRecallSettings, "extraStopwords" | "bm25Strictness" | "meaningIncludeReplies">
+  Pick<
+    LmRecallSettings,
+    | "tokenBudget"
+    | "queryMessageCount"
+    | "maxOneHop"
+    | "maxTextHits"
+    | "respectBookBudgets"
+    | "semanticEnabled"
+    | "semanticThreshold"
+    | "stage2Gate"
+    | "librarianConnectionId"
+  >
 > = Object.freeze({
   tokenBudget: 2000,
   queryMessageCount: 2,
@@ -133,6 +173,17 @@ export function normalizeRecallSettings(
   fallback: Readonly<LmRecallSettings> = DEFAULT_RECALL_SETTINGS,
 ): LmRecallSettings {
   const record = asRecord(raw);
+  const related = normalizeRelatedSummarySettings(
+    {
+      enabled: record.relatedSummariesEnabled,
+      budgetMode: record.relatedSummariesBudgetMode,
+      budgetPercent: record.relatedSummariesBudgetPercent,
+      maxPerParent: record.relatedSummariesMaxPerParent,
+      maxChars: record.relatedSummariesMaxChars,
+      relations: record.relatedSummariesRelations,
+    },
+    relatedSummarySettingsFromRecall(fallback),
+  );
   return {
     tokenBudget: clampInt(record.tokenBudget, fallback.tokenBudget, 100, 128000),
     queryMessageCount: clampInt(record.queryMessageCount, fallback.queryMessageCount, 1, 10),
@@ -148,6 +199,7 @@ export function normalizeRecallSettings(
       ? normalizeStopwordList(record.extraStopwords)
       : [...fallback.extraStopwords],
     bm25Strictness: oneOf(record.bm25Strictness, BM25_STRICTNESS, fallback.bm25Strictness),
+    ...flatRelatedSummarySettings(related),
   };
 }
 
@@ -309,12 +361,13 @@ export function migrateLegacyRetrievalSettings(raw: unknown): {
   bookTokenBudgets: Record<string, number>;
 } {
   const record = asRecord(raw);
-  // Fields added after the hub never were in an old Compendium: they follow the defaults.
+  // Fields added after the hub never were in an old Compendium: they follow the defaults, so the diff cannot pin them.
   const legacyBase: LmRecallSettings = {
     ...LEGACY_COMPENDIUM_DEFAULTS,
     extraStopwords: [],
     bm25Strictness: "normal",
     meaningIncludeReplies: DEFAULT_RECALL_SETTINGS.meaningIncludeReplies,
+    ...flatRelatedSummarySettings(DEFAULT_RELATED_SUMMARIES),
   };
   const legacy = normalizeRecallSettings(record, legacyBase);
   const recall = diffRecallSettings(legacyBase, legacy);

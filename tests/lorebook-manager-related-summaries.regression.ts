@@ -573,6 +573,23 @@ function reviewEdgeCases() {
     0,
     "a deferred gated stub cannot reappear through its represented card",
   );
+  const invalidSeed = entry("s", { relationships: { "char:z": "represents", absent: "needs" } });
+  const retainedInvalidSeed = {
+    ...chained,
+    cardInheritedSeedRefs: [invalidSeed.ref],
+    activated: [
+      ...chained.activated,
+      { entry: invalidSeed, tokens: 1, score: 1, tier: "direct" as const, reasons: [], viaRefs: [] },
+    ],
+  };
+  assert.equal(
+    finalizeRelatedSummaries(
+      retainedInvalidSeed,
+      payloadOf([...aliases.filter((node) => node.id !== "s"), invalidSeed]),
+    ).relatedSummaries?.usedTokens,
+    0,
+    "an invalid inherited seed is removed from the active set even if it survived as a full candidate",
+  );
 }
 
 function main() {

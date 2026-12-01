@@ -407,7 +407,7 @@ function activeRefsAfterStage2(result: LmRetrievalResult, payload: LmGraphPayloa
     for (const ref of entityRefs) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), stubRef]);
   }
   const expand = () => {
-    const active = new Set(seeds);
+    const active = new Set([...seeds].filter((ref) => !excluded.has(ref)));
     for (const ref of active) {
       for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
         if (!excluded.has(equivalent)) active.add(equivalent);

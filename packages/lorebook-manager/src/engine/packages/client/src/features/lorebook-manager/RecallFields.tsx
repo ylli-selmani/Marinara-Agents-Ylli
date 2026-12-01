@@ -160,6 +160,7 @@ function NumberField({
             if (event.target.value.trim() && Number.isFinite(next)) props.onChange(field, next);
           }}
           className={`mari-chrome-field h-8 ${width} rounded px-2 text-xs tabular-nums`}
+          style={field.startsWith("relatedSummaries") ? { minHeight: 44, fontSize: 16 } : undefined}
         />
       </label>
       <InheritMark field={field} inherit={props.inherit} disabled={props.disabled} />
@@ -348,7 +349,7 @@ export function RecallFields(props: RecallFieldsProps) {
                 onChange={(nextValue) =>
                   onChange("relatedSummariesBudgetMode", nextValue as LmRecallSettings["relatedSummariesBudgetMode"])
                 }
-                className="mari-chrome-field h-8 rounded px-2 text-xs"
+                className="mari-chrome-field min-h-11 rounded px-2 text-base"
                 options={(Object.keys(BUDGET_MODE_LABELS) as Array<keyof typeof BUDGET_MODE_LABELS>).map((mode) => ({
                   value: mode,
                   label: BUDGET_MODE_LABELS[mode],

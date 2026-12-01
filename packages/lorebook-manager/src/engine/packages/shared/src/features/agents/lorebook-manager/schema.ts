@@ -245,6 +245,9 @@ export interface LmRetrievalResult {
   bookTokenBudgets?: Record<string, number>;
   maxOneHop?: number;
   relatedSummaries?: LmRelatedSummaryInfo;
+  /** Stage 1's scoped represents closure and deferred stubs, reused by summary cleanup after Stage 2. */
+  summaryAliasGroups?: Array<{ stubRef: string; entityRefs: string[] }>;
+  summaryExcludedAliasRefs?: string[];
 }
 
 /** Recall: what live retrieval and Simulate use. Defaults live in the Settings tab; a Compendium may override any field. */

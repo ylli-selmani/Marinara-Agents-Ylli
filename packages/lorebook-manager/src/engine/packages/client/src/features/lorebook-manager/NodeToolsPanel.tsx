@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import type { LmNodeToolJob, LmNodeToolMode } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { fetchNodeTool, lmQueryKeys, planNodeTool, startNodeTool, stopNodeTool } from "./api";
+import { fetchNodeTool, lmQueryKeys, NodeToolJobMissingError, planNodeTool, startNodeTool, stopNodeTool } from "./api";
 
 // Inspector actions and LoresmithActivity's job card supply the existing chrome and progress pattern.
 const running = (job: LmNodeToolJob | undefined) => job?.status === "running" || job?.status === "queued";
@@ -44,7 +44,8 @@ export function NodeToolsPanel({
     queryKey: jobKey,
     queryFn: () => fetchNodeTool(jobId!),
     enabled: Boolean(jobId),
-    refetchInterval: (query) => (running(query.state.data) ? 1500 : false),
+    refetchInterval: (query) =>
+      query.state.error instanceof NodeToolJobMissingError ? false : running(query.state.data) ? 1500 : false,
     retry: false,
   });
   const job = jobQuery.data;
@@ -228,12 +229,27 @@ export function NodeToolsPanel({
                 className="mari-chrome-control min-h-11"
                 style={{ minHeight: 44, paddingInline: 12 }}
                 onClick={() => {
-                  rememberJob(compendiumId, null);
-                  setJobId(null);
+                  if (jobQuery.error instanceof NodeToolJobMissingError) {
+                    rememberJob(compendiumId, null);
+                    setJobId(null);
+                  } else {
+                    void jobQuery.refetch();
+                  }
                 }}
               >
-                Dismiss status
+                {jobQuery.error instanceof NodeToolJobMissingError ? "Dismiss status" : "Retry status"}
               </button>
+              {!busy && !(jobQuery.error instanceof NodeToolJobMissingError) ? (
+                <button
+                  type="button"
+                  className="mari-chrome-control"
+                  style={{ minHeight: 44, paddingInline: 12 }}
+                  disabled={changing}
+                  onClick={() => void stop()}
+                >
+                  Stop tool
+                </button>
+              ) : null}
             </div>
           ) : null}
           {error ? <p role="alert">{error}</p> : null}

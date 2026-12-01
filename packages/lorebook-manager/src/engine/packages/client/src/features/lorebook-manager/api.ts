@@ -383,8 +383,19 @@ export async function stopNodeTool(jobId: string): Promise<LmNodeToolJob> {
 }
 
 export async function fetchNodeTool(jobId: string): Promise<LmNodeToolJob> {
-  return (await readJson<{ job: LmNodeToolJob }>(`/node-tools/job?jobId=${encodeURIComponent(jobId)}`)).job;
+  const response = await fetch(`${API_ROOT}/node-tools/job?jobId=${encodeURIComponent(jobId)}`, {
+    credentials: "same-origin",
+    headers: getAdminSecretHeader(),
+  });
+  if (!response.ok) {
+    const message = await readErrorMessage(response);
+    throw response.status === 404 ? new NodeToolJobMissingError(message) : new Error(message);
+  }
+  return ((await response.json()) as { job: LmNodeToolJob }).job;
 }
+
+/** Only an expired or restarted job may be forgotten; a transient status failure must retain its Stop handle. */
+export class NodeToolJobMissingError extends Error {}
 
 /** Tidy entries: one Scribe & Weaver batch over a Compendium's books. */
 export async function runScribeApi(

@@ -5,6 +5,10 @@
  */
 import assert from "node:assert/strict";
 import {
+  fetchNodeTool,
+  NodeToolJobMissingError,
+} from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/api.js";
+import {
   CompendiumStoreError,
   LOREBOOK_MANAGER_PACKAGE_ID,
   createCompendium,
@@ -229,6 +233,19 @@ function captureRoutes() {
 }
 
 async function main() {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('{"error":"Temporary failure"}', { status: 503 });
+    await assert.rejects(
+      fetchNodeTool("running-job"),
+      (error) => error instanceof Error && !(error instanceof NodeToolJobMissingError),
+      "transient status failures must not permit forgetting the running job",
+    );
+    globalThis.fetch = async () => new Response('{"error":"Job not found"}', { status: 404 });
+    await assert.rejects(fetchNodeTool("expired-job"), NodeToolJobMissingError, "only an unknown job can be dismissed");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const documents = makeMemoryDocStore();
   const prompts: string[] = [];
   const systems: string[] = [];

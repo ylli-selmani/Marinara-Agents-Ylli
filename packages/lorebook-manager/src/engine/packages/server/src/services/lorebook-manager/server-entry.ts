@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { claimLorebooksForChat, refreshLiveClaims, resetLiveClaims } from "./live-claims.js";
 import { stopScribeWeaver } from "./scribe-weaver.js";
+import { stopNodeTools } from "./node-tools.js";
 import { resumeLoresmith, stopLoresmith } from "./loresmith.js";
 import {
   provideLiveLore,
@@ -53,6 +54,7 @@ export async function activate({ api }: ActivationContext) {
   resumeLoresmith();
   releases.push(() => void stopLoresmith());
   releases.push(stopScribeWeaver);
+  releases.push(stopNodeTools);
   releases.push(resetLiveClaims);
   try {
     try {

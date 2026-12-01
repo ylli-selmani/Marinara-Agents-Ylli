@@ -52,6 +52,7 @@ import {
 } from "./scribe-weaver.js";
 import { refreshLiveClaimsSafely } from "./live-claims.js";
 import { clearLiveRuns, listLiveRuns } from "./live-retrieval.js";
+import { getNodeToolJob, planNodeTool, startNodeToolJob, stopNodeToolJob } from "./node-tools.js";
 import { applyProposal, dismissProposal, listProposals, undoProposal } from "./proposals-store.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { getSettings, resetSettings, saveSettings, type SaveSettingsInput } from "./settings-store.js";
@@ -400,6 +401,18 @@ function parseExpectedRevision(value: unknown): number | undefined {
     throw new CompendiumStoreError("expectedRevision must be a whole number", 400);
   }
   return value;
+}
+
+function nodeToolInput(body: Record<string, unknown>) {
+  const compendiumId = asString(body.compendiumId).trim();
+  const rootRef = asString(body.rootRef).trim();
+  const mode = body.mode;
+  if (!compendiumId) throw new CompendiumStoreError("compendiumId is required", 400);
+  if (!rootRef) throw new CompendiumStoreError("rootRef is required", 400);
+  if (mode !== "weaver" && mode !== "duo") {
+    throw new CompendiumStoreError('mode must be "weaver" or "duo"', 400);
+  }
+  return { compendiumId, rootRef, mode, includeNeighbors: body.includeNeighbors === true };
 }
 
 function sendRouteError(reply: FastifyReply, error: unknown) {
@@ -808,6 +821,45 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
       return { remaining: await countUntidied(compendiumId) };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  // Node tools: plan a selected root (and optionally its frozen one-hop neighbourhood), then run it in the queue.
+  app.post("/node-tools/plan", async (request, reply) => {
+    try {
+      return { plan: await planNodeTool(nodeToolInput(asRecord(request.body))) };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/node-tools/start", async (request, reply) => {
+    try {
+      return { job: await startNodeToolJob(nodeToolInput(asRecord(request.body))) };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.get("/node-tools/job", async (request, reply) => {
+    try {
+      const jobId = asString((request.query as { jobId?: unknown } | undefined)?.jobId).trim();
+      if (!jobId) throw new CompendiumStoreError("jobId is required", 400);
+      const job = getNodeToolJob(jobId);
+      if (!job) throw new CompendiumStoreError("Node tools job not found", 404);
+      return { job };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/node-tools/stop", async (request, reply) => {
+    try {
+      const jobId = asString(asRecord(request.body).jobId).trim();
+      if (!jobId) throw new CompendiumStoreError("jobId is required", 400);
+      return { job: stopNodeToolJob(jobId) };
     } catch (error) {
       return sendRouteError(reply, error);
     }

@@ -3,6 +3,7 @@ import { buildUnifiedMentionGroups } from "./inspector-mentions";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { LinkedEntryModal } from "./LinkedEntryModal";
 import { LmSelect } from "./LmSelect";
+import { NodeToolsPanel } from "./NodeToolsPanel";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
@@ -1172,6 +1173,14 @@ export function GraphInspector({
           onClose={() => setStubCard(null)}
           onCreated={onNavigate}
           onLorebooksChanged={onLorebooksChanged}
+        />
+      ) : null}
+      {compendium && effectiveOwner && compendium.lorebookIds.includes(effectiveOwner.lorebookId) ? (
+        <NodeToolsPanel
+          key={compendium.id}
+          compendiumId={compendium.id}
+          rootRef={effectiveOwner.ref}
+          locked={effectiveOwner.locked}
         />
       ) : null}
       <div className="flex flex-wrap gap-1.5">

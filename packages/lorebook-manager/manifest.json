@@ -44,13 +44,13 @@
     },
     {
       "path": "server.mjs",
-      "sha256": "8ddb7c1807cd4d46fd6bb1cbdaa7a53824c294049d356a5a4e5d485646053127",
-      "bytes": 168766
+      "sha256": "f965b887cc78807fa1c7730e6e93a17442caa04f4a394cd0bdea9914e038bc96",
+      "bytes": 176072
     },
     {
       "path": "client.js",
-      "sha256": "775cf850c7187ea934e9ac7a18f3761b5c4d1be0f134ebbd5cc2b34aa6871519",
-      "bytes": 398600
+      "sha256": "750770ec2acafc8d46a78e994d7c1b026e0a41a08ba513d371158e914f62ef7e",
+      "bytes": 404667
     }
   ],
   "permissions": [

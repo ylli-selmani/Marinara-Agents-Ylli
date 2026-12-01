@@ -1,0 +1,615 @@
+/**
+ * Node tools: plan a selected, already-tidied root and optionally its frozen one-hop neighbourhood, then run
+ * Weaver-only or Scribe + Weaver on it. A fake model host answers; no model is called for real.
+ * Run: npx tsx --tsconfig tests/tsconfig.regressions.json tests/lorebook-manager-node-tools.regression.ts
+ */
+import assert from "node:assert/strict";
+import {
+  CompendiumStoreError,
+  LOREBOOK_MANAGER_PACKAGE_ID,
+  createCompendium,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
+import {
+  WEAVER_SYSTEM,
+  listScribeRuns,
+  redoLastScribe,
+  runScribeWeaver,
+  scribeHash,
+  stopScribeWeaver,
+  untidiedEntryIds,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/scribe-weaver.js";
+import {
+  getNodeToolJob,
+  planNodeTool,
+  startNodeToolJob,
+  stopNodeToolJob,
+  stopNodeTools,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/node-tools.js";
+import { lorebookManagerRoutes } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
+import {
+  createProposal,
+  listProposals,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
+import {
+  configureLorebookManagerRuntime,
+  type LorebookManagerDocumentRecord,
+  type LorebookManagerDocumentStore,
+  type LorebookManagerRuntimeHost,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
+import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
+import type {
+  LmNodeToolJob,
+  LmNodeToolPlan,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+
+function makeMemoryDocStore(): LorebookManagerDocumentStore {
+  const docs = new Map<string, LorebookManagerDocumentRecord>();
+  return {
+    async list(packageId, kind) {
+      return [...docs.values()].filter((doc) => doc.packageId === packageId && doc.kind === kind);
+    },
+    async getById(packageId, id) {
+      const doc = docs.get(id);
+      return doc && doc.packageId === packageId ? { ...doc } : null;
+    },
+    async create(input) {
+      const record: LorebookManagerDocumentRecord = { ...input, revision: 1 };
+      docs.set(record.id, record);
+      return { ...record };
+    },
+    async update(input) {
+      const existing = docs.get(input.id);
+      if (!existing || existing.revision !== input.expectedRevision) return null;
+      const next = { ...existing, ...input, revision: existing.revision + 1 };
+      docs.set(next.id, next);
+      return { ...next };
+    },
+    async remove(_packageId, id) {
+      return docs.delete(id);
+    },
+  };
+}
+
+interface FakeBook {
+  id: string;
+  data: Record<string, unknown>;
+  entries: Array<Record<string, unknown>>;
+}
+
+const books: FakeBook[] = [
+  {
+    id: "court",
+    data: { name: "Ashen Court", category: "world", enabled: true },
+    entries: [
+      {
+        id: "root",
+        name: "Ashen Crown",
+        keys: ["Ashen Crown"],
+        tag: "item",
+        description: "An old crown.",
+        content: "The Ashen Crown waits in the vault. Hollow Knight guards the hall.",
+        relationships: {
+          "vault-keeper": "owns",
+          guard: "owns",
+          scribe: "owns",
+          witness: "owns",
+          sealed: "located_in",
+        },
+      },
+      {
+        id: "vault-keeper",
+        name: "Vault Keeper",
+        keys: ["Vault Keeper"],
+        tag: "character",
+        description: "Keeps the vault.",
+        content: "The Vault Keeper guards the door.",
+      },
+      {
+        id: "chronicler",
+        name: "Chronicler",
+        keys: ["Chronicler"],
+        description: "",
+        content: "The Chronicler writes about the Ashen Crown every night.",
+      },
+      {
+        id: "ledger",
+        name: "Ledger",
+        keys: ["Ledger"],
+        description: "A record of debts.",
+        content: "Names and amounts fill the ledger.",
+        relationships: { root: "related_to" },
+      },
+      {
+        id: "hollow-knight",
+        name: "Hollow Knight",
+        keys: ["Hollow Knight"],
+        description: "A silent knight.",
+        content: "The Hollow Knight serves the crown's bearer.",
+      },
+      {
+        id: "guard",
+        name: "Wall Guard",
+        keys: ["Wall Guard"],
+        description: "A guard.",
+        content: "The Wall Guard stands watch.",
+      },
+      {
+        id: "scribe",
+        name: "Court Scribe",
+        keys: ["Court Scribe"],
+        description: "Writes the court's letters.",
+        content: "The Court Scribe keeps the rolls.",
+      },
+      {
+        id: "witness",
+        name: "Witness",
+        keys: ["Witness"],
+        description: "Saw the vault open.",
+        content: "The Witness says little.",
+      },
+      {
+        id: "sealed",
+        name: "Sealed Door",
+        keys: ["Sealed Door"],
+        locked: true,
+        description: "A locked door.",
+        content: "The Sealed Door never opens.",
+      },
+      {
+        id: "far",
+        name: "Distant Star",
+        keys: ["Distant Star"],
+        description: "Far away.",
+        content: "Nothing near the court.",
+      },
+    ],
+  },
+];
+
+const entry = (id: string) => books[0]!.entries.find((item) => item.id === id)!;
+const isLinksPrompt = (prompt: string) => prompt.includes("\ntargets:\n");
+const shortFor = (prompt: string, name: string) => new RegExp(`\\[(e\\d+)\\] ${name}\\n`).exec(prompt)?.[1] ?? "e?";
+const linkAnswer = (prompt: string) =>
+  JSON.stringify({
+    entries: prompt.split("\n\n").flatMap((block) => {
+      const id = /\[(e\d+)\]/.exec(block)?.[1];
+      if (!id) return [];
+      const target = /- (t\d+) /.exec(block)?.[1];
+      return [{ id, links: target ? [{ to: target, relation: "ally_of" }] : [] }];
+    }),
+  });
+
+async function waitForJob(jobId: string, matches: (job: LmNodeToolJob) => boolean): Promise<LmNodeToolJob> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const job = getNodeToolJob(jobId);
+    if (job && matches(job)) return job;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`Timed out waiting for node tools job ${jobId}`);
+}
+
+function captureRoutes() {
+  type FakeHandler = (request: { body?: unknown; query?: unknown }, reply: unknown) => Promise<unknown>;
+  interface FakeReply {
+    statusCode: number;
+    code(status: number): FakeReply;
+    send(payload: unknown): { statusCode: number; body: unknown };
+  }
+  const handlers = new Map<string, FakeHandler>();
+  const app: Record<string, unknown> = {};
+  for (const method of ["get", "post", "put", "patch", "delete"] as const) {
+    app[method] = (path: string, handler: FakeHandler) => {
+      handlers.set(`${method.toUpperCase()} ${path}`, handler);
+    };
+  }
+  const makeReply = (): FakeReply => {
+    const reply: FakeReply = {
+      statusCode: 200,
+      code(status: number) {
+        reply.statusCode = status;
+        return reply;
+      },
+      send(payload: unknown) {
+        return { statusCode: reply.statusCode, body: payload };
+      },
+    };
+    return reply;
+  };
+  const call = async (
+    method: string,
+    path: string,
+    request: { body?: unknown; query?: unknown } = {},
+  ): Promise<unknown> => {
+    const handler = handlers.get(`${method} ${path}`);
+    if (!handler) throw new Error(`No fake route ${method} ${path}`);
+    return await handler(request, makeReply() as never);
+  };
+  return { app, call };
+}
+
+async function main() {
+  const documents = makeMemoryDocStore();
+  const prompts: string[] = [];
+  const systems: string[] = [];
+  let answer: (prompt: string) => string = () => '{"entries": []}';
+  let blockNext = false;
+  const characters = [{ id: "hero", data: { name: "Hero", description: "The card." }, comment: "" }];
+  const runtime: LorebookManagerRuntimeHost = {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    persistence: { documents },
+    languageModels: {
+      async resolveForRequest() {
+        return {
+          connectionId: "fake-connection",
+          model: "fake-model",
+          async chatComplete(chat, options) {
+            const prompt = chat.find((message) => message.role === "user")?.content ?? "";
+            prompts.push(prompt);
+            systems.push(chat.find((message) => message.role === "system")?.content ?? "");
+            if (blockNext) {
+              blockNext = false;
+              await new Promise<void>((_resolve, reject) => {
+                const signal = options?.signal;
+                if (signal?.aborted) {
+                  reject(new Error("aborted"));
+                  return;
+                }
+                signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+              });
+            }
+            return { content: answer(prompt), finishReason: "stop" };
+          },
+        };
+      },
+    },
+    resources: {
+      async listLorebooks(ids) {
+        return ids ? books.filter((book) => ids.includes(book.id)) : books;
+      },
+      async listCharacters() {
+        return characters;
+      },
+      async listPersonas() {
+        return [];
+      },
+    },
+  };
+  const release = configureLorebookManagerRuntime(runtime);
+  try {
+    await saveSettings(documents, { scribe: { batchSize: 5 } });
+    const compendium = await createCompendium(documents, { name: "Ashen Court", lorebookIds: ["court"] });
+
+    // Tidy the root first with an ordinary run, so Node tools are acting on an already-tidied entry.
+    answer = (prompt) => {
+      const id = shortFor(prompt, "Ashen Crown");
+      return isLinksPrompt(prompt)
+        ? JSON.stringify({ entries: id === "e?" ? [] : [{ id, links: [] }] })
+        : JSON.stringify({ entries: id === "e?" ? [] : [{ id }] });
+    };
+    assert.equal((await runScribeWeaver(compendium.id, { entryIds: ["root"] })).status, "done");
+    assert.equal((await untidiedEntryIds(["court"], compendium.id)).includes("root"), false, "the root is tidied");
+    const stateDocId = `scribe_state:${compendium.id}`;
+    const stateBefore = structuredClone((await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, stateDocId))!.data);
+    const oldPending = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "root",
+      entryName: "Ashen Crown",
+      patch: { description: "An earlier suggestion." },
+      source: "scribe_weaver",
+      compendiumId: compendium.id,
+    });
+    const hashBefore = scribeHash({
+      id: "root",
+      name: "Ashen Crown",
+      content: String(entry("root").content),
+      description: String(entry("root").description),
+      tag: String(entry("root").tag),
+      keys: entry("root").keys as string[],
+      relationships: entry("root").relationships as Record<string, string>,
+    });
+
+    // Plan: no model call, root first, one-hop explicit + mention neighbours both ways, locked and far entries out.
+    const callsBeforePlan = prompts.length;
+    const plan = await planNodeTool({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "weaver",
+      includeNeighbors: true,
+    });
+    assert.equal(prompts.length, callsBeforePlan, "building a plan never calls a model");
+    assert.equal(plan.entries[0]!.id, "root", "the root is first");
+    assert.deepEqual(
+      plan.entries.map((item) => item.id),
+      ["root", "vault-keeper", "chronicler", "ledger", "hollow-knight", "guard", "scribe", "witness"],
+      "explicit neighbours either way and non-roster incoming/outgoing mentions; locked and unrelated entries are out",
+    );
+    assert.equal(plan.batchSize, 5);
+    assert.equal(plan.estimatedCalls, 3, "root gets its own call, then two neighbour batches of five");
+    assert.equal(plan.truncated, false);
+    const rootOnly = await planNodeTool({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "weaver",
+      includeNeighbors: false,
+    });
+    assert.deepEqual(
+      rootOnly.entries.map((item) => item.id),
+      ["root"],
+    );
+    assert.equal(rootOnly.estimatedCalls, 1);
+
+    // Start freezes the frontier: a neighbour added after start never joins this job.
+    answer = linkAnswer;
+    const promptStart = prompts.length;
+    const started = await startNodeToolJob({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "weaver",
+      includeNeighbors: true,
+    });
+    const frozenIds = started.entries.map((item) => item.id);
+    books[0]!.entries.push({
+      id: "late-neighbour",
+      name: "Late Neighbour",
+      keys: ["Late Neighbour"],
+      description: "Arrived after start.",
+      content: "Late to the party.",
+    });
+    (entry("root").relationships as Record<string, string>)["late-neighbour"] = "ally_of";
+    assert.deepEqual(
+      started.entries.map((item) => item.id),
+      frozenIds,
+      "the start snapshot is frozen",
+    );
+    const done = await waitForJob(started.id, (job) => job.status === "done");
+    books[0]!.entries.pop();
+    delete (entry("root").relationships as Record<string, string>)["late-neighbour"];
+    assert.equal(done.completedEntries, 8);
+    assert.equal(done.proposalCount, 7, "links suggestions for the entries that had an unlinked target");
+    assert.equal(done.currentEntryNames.length, 0);
+    assert.ok(done.finishedAt);
+    assert.equal(
+      done.entries.some((item) => item.id === "late-neighbour"),
+      false,
+      "a late neighbour is not a source",
+    );
+    assert.equal(
+      done.entries.some((item) => item.id === "sealed"),
+      false,
+      "a locked entry is not a source",
+    );
+
+    const jobPrompts = prompts.slice(promptStart).filter(isLinksPrompt);
+    const jobSystems = systems.slice(promptStart);
+    assert.equal(jobPrompts.length, 3, "Weaver-only makes one call per batch, no Scribe call");
+    assert.ok(
+      jobSystems.every((system) => system === WEAVER_SYSTEM),
+      "only the Weaver prompt is sent",
+    );
+    assert.match(jobPrompts[0]!, /\[e1\] Ashen Crown/, "the root is alone in its first call");
+    assert.ok(!jobPrompts[0]!.includes("[e2]"), "neighbours wait for their own batches");
+    assert.match(
+      jobPrompts[0]!,
+      /- t\d+ Chronicler: \(excerpt\) The Chronicler writes about the Ashen Crown/,
+      "an incoming mention with no summary gets a bounded content excerpt",
+    );
+    assert.match(jobPrompts[0]!, /- t\d+ Ledger: A record of debts\./, "an existing summary is reused");
+    assert.match(jobPrompts[1]!, /\[e1\] Vault Keeper/, "the first neighbour batch follows the root");
+
+    assert.deepEqual(
+      structuredClone((await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, stateDocId))!.data),
+      stateBefore,
+      "Weaver-only never changes Scribe's fingerprints",
+    );
+    assert.equal(
+      scribeHash({
+        id: "root",
+        name: "Ashen Crown",
+        content: String(entry("root").content),
+        description: String(entry("root").description),
+        tag: String(entry("root").tag),
+        keys: entry("root").keys as string[],
+        relationships: entry("root").relationships as Record<string, string>,
+      }),
+      hashBefore,
+    );
+    const pendingAfterWeaver = await listProposals(documents, "pending");
+    assert.equal(
+      pendingAfterWeaver.find((proposal) => proposal.id === oldPending.id)?.status,
+      "pending",
+      "the old suggestion survives the new mode",
+    );
+    const weaverRuns = (await listScribeRuns()).filter((run) => run.tool === "weaver");
+    assert.equal(weaverRuns.length, 3);
+    assert.ok(weaverRuns.every((run) => run.status === "done" && run.model === "fake-model"));
+
+    // A failed Weaver call leaves every waiting suggestion untouched and records the tool mode.
+    answer = () => {
+      throw new Error("weaver down");
+    };
+    const pendingBeforeFailure = (await listProposals(documents, "pending")).length;
+    const failed = await runScribeWeaver(compendium.id, {
+      entryIds: ["root"],
+      targeted: true,
+      mode: "weaver",
+    });
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.run?.tool, "weaver");
+    assert.equal((await listProposals(documents, "pending")).length, pendingBeforeFailure, "nothing was dismissed");
+    assert.equal(
+      (await listProposals(documents, "pending")).find((proposal) => proposal.id === oldPending.id)?.status,
+      "pending",
+    );
+
+    // Stop while a model call is in flight: status stays running with the stop request visible, then settles cancelled.
+    answer = linkAnswer;
+    blockNext = true;
+    const running = await startNodeToolJob({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "duo",
+      includeNeighbors: false,
+    });
+    await waitForJob(running.id, (job) => job.currentEntryNames.length === 1);
+    await assert.rejects(
+      startNodeToolJob({
+        compendiumId: compendium.id,
+        rootRef: "lore:root",
+        mode: "weaver",
+        includeNeighbors: false,
+      }),
+      (error: unknown) => error instanceof CompendiumStoreError && error.statusCode === 409,
+      "one active job per package",
+    );
+    const stopRequested = stopNodeToolJob(running.id);
+    assert.ok(stopRequested.status === "running" || stopRequested.status === "queued");
+    assert.match(stopRequested.detail ?? "", /Stop requested/);
+    const cancelled = await waitForJob(running.id, (job) => job.status === "cancelled");
+    assert.equal(cancelled.currentEntryNames.length, 0);
+    const stoppedAgain = stopNodeToolJob(running.id);
+    assert.equal(stoppedAgain.status, "cancelled", "stop is idempotent on a terminal job");
+    assert.equal(stoppedAgain.finishedAt, cancelled.finishedAt);
+    assert.equal(
+      (await listProposals(documents, "pending")).find((proposal) => proposal.id === oldPending.id)?.status,
+      "pending",
+      "a stopped run does not dismiss the old suggestion",
+    );
+    blockNext = false;
+
+    // Routes validate and return snapshots; the terminal stop route is a no-op.
+    const harness = captureRoutes();
+    await lorebookManagerRoutes(harness.app as never);
+    const planResponse = (await harness.call("POST", "/node-tools/plan", {
+      body: { compendiumId: compendium.id, rootRef: "lore:root", mode: "weaver", includeNeighbors: false },
+    })) as { plan: LmNodeToolPlan };
+    assert.equal(planResponse.plan.entries.length, 1);
+    const badMode = (await harness.call("POST", "/node-tools/plan", {
+      body: { compendiumId: compendium.id, rootRef: "lore:root", mode: "scribe", includeNeighbors: false },
+    })) as { statusCode: number; body: { error: string } };
+    assert.equal(badMode.statusCode, 400);
+    assert.match(badMode.body.error, /mode/);
+    const unknownJob = (await harness.call("GET", "/node-tools/job", {
+      query: { jobId: "missing" },
+    })) as { statusCode: number };
+    assert.equal(unknownJob.statusCode, 404);
+    const startedRoute = (await harness.call("POST", "/node-tools/start", {
+      body: { compendiumId: compendium.id, rootRef: "lore:root", mode: "weaver", includeNeighbors: false },
+    })) as { job: LmNodeToolJob };
+    const routeDone = await waitForJob(startedRoute.job.id, (job) => job.status === "done");
+    const readRoute = (await harness.call("GET", "/node-tools/job", {
+      query: { jobId: routeDone.id },
+    })) as { job: LmNodeToolJob };
+    assert.equal(readRoute.job.status, "done");
+    const stopRoute = (await harness.call("POST", "/node-tools/stop", {
+      body: { jobId: routeDone.id },
+    })) as { job: LmNodeToolJob };
+    assert.equal(stopRoute.job.status, "done");
+
+    // A Character Card root resolves through its representing lore entry; a missing link tells the user what to do.
+    books.push({
+      id: "cast",
+      data: { name: "Cast", category: "world", enabled: true },
+      entries: [
+        {
+          id: "linked-hero",
+          name: "Linked Hero",
+          keys: ["Linked Hero"],
+          description: "The card's entry.",
+          content: "Hero stands ready.",
+          relationships: { "char:hero": "represents" },
+        },
+      ],
+    });
+    const castCompendium = await createCompendium(documents, {
+      name: "Cast",
+      lorebookIds: ["cast"],
+      characterIds: ["hero"],
+    });
+    const cardPlan = await planNodeTool({
+      compendiumId: castCompendium.id,
+      rootRef: "char:hero",
+      mode: "duo",
+      includeNeighbors: false,
+    });
+    assert.equal(cardPlan.rootRef, "lore:linked-hero");
+    await assert.rejects(
+      planNodeTool({
+        compendiumId: castCompendium.id,
+        rootRef: "char:missing",
+        mode: "weaver",
+        includeNeighbors: false,
+      }),
+      /Create a linked entry first/,
+    );
+    await assert.rejects(
+      planNodeTool({
+        compendiumId: compendium.id,
+        rootRef: "lore:sealed",
+        mode: "weaver",
+        includeNeighbors: false,
+      }),
+      /locked/,
+    );
+
+    // The cap is 20 neighbours beside the root; truncated says more existed, and the plan stays model-free.
+    const leaves = Array.from({ length: 25 }, (_, index) => ({
+      id: `hub-leaf-${index}`,
+      name: `Hub Leaf ${index}`,
+      keys: [`Hub Leaf ${index}`],
+      description: `Leaf ${index}.`,
+      content: `Leaf ${index} hangs from the hub.`,
+    }));
+    books.push({
+      id: "hub",
+      data: { name: "Hub", category: "world", enabled: true },
+      entries: [
+        {
+          id: "hub-root",
+          name: "Hub Root",
+          keys: ["Hub Root"],
+          description: "The hub.",
+          content: "Everything connects here.",
+          relationships: Object.fromEntries(leaves.map((leaf) => [leaf.id, "related_to"])),
+        },
+        ...leaves,
+      ],
+    });
+    const hubCompendium = await createCompendium(documents, { name: "Hub", lorebookIds: ["hub"] });
+    const callsBeforeHub = prompts.length;
+    const hubPlan = await planNodeTool({
+      compendiumId: hubCompendium.id,
+      rootRef: "lore:hub-root",
+      mode: "weaver",
+      includeNeighbors: true,
+    });
+    assert.equal(hubPlan.entries.length, 21, "root plus the twenty-neighbour cap");
+    assert.equal(hubPlan.entries.filter((item) => item.id.startsWith("hub-leaf-")).length, 20);
+    assert.equal(hubPlan.truncated, true);
+    assert.equal(hubPlan.estimatedCalls, 5);
+    assert.equal(prompts.length, callsBeforeHub, "the capped plan still calls no model");
+
+    const hubJob = await startNodeToolJob({
+      compendiumId: hubCompendium.id,
+      rootRef: "lore:hub-root",
+      mode: "weaver",
+      includeNeighbors: false,
+    });
+    await waitForJob(hubJob.id, (job) => job.status === "done");
+    const redo = await redoLastScribe(hubCompendium.id);
+    assert.equal(redo.status, "nothing_to_do");
+    assert.equal(redo.detail, "No batch to redo yet", "ordinary Redo never converts a node tool into a full tidy run");
+    console.log("lorebook-manager node tools regression: ok");
+  } finally {
+    blockNext = false;
+    stopNodeTools();
+    stopScribeWeaver();
+    release();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

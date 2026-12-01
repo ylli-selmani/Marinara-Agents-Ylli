@@ -551,6 +551,38 @@ export interface LmScribeRunRecord {
   model: string | null;
   ms: number;
   detail?: string;
+  /** Set when the run came from Node tools: Weaver-only or Scribe + Weaver on selected entries. */
+  tool?: LmNodeToolMode;
+}
+
+export type LmNodeToolMode = "weaver" | "duo";
+
+/** What Node tools would do, built without a model call; the server rebuilds it fresh on start. */
+export interface LmNodeToolPlan {
+  compendiumId: string;
+  rootRef: string;
+  mode: LmNodeToolMode;
+  includeNeighbors: boolean;
+  entries: Array<{ id: string; ref: string; name: string }>;
+  estimatedCalls: number;
+  batchSize: number;
+  truncated: boolean;
+}
+
+/** An in-memory Node tools run. Terminal jobs are capped; jobs never persist across a restart. */
+export interface LmNodeToolJob {
+  id: string;
+  compendiumId: string;
+  rootRef: string;
+  mode: LmNodeToolMode;
+  status: "queued" | "running" | "done" | "cancelled" | "failed";
+  entries: Array<{ id: string; ref: string; name: string }>;
+  completedEntries: number;
+  proposalCount: number;
+  currentEntryNames: string[];
+  detail: string | null;
+  startedAt: string;
+  finishedAt: string | null;
 }
 
 export interface LmLoresmithRunRecord {

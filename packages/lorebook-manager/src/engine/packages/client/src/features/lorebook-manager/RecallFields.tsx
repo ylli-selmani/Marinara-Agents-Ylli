@@ -216,6 +216,7 @@ export function RecallFields(props: RecallFieldsProps) {
 
   return (
     <div className="space-y-2.5">
+      <style>{`[data-lm-summary-budget] [role="combobox"], [data-lm-summary-budget] select { min-height: 44px !important; font-size: 16px !important; }`}</style>
       <div className="flex flex-wrap items-start gap-3">
         <NumberField
           field="tokenBudget"
@@ -339,7 +340,7 @@ export function RecallFields(props: RecallFieldsProps) {
         )}
 
         <div className="flex flex-wrap items-start gap-3">
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1" data-lm-summary-budget>
             <label className="flex min-h-11 items-center gap-1.5 text-[var(--muted-foreground)] sm:min-h-0">
               <span>Budget mode</span>
               <LmSelect

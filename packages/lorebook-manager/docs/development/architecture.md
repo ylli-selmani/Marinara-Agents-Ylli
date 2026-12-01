@@ -77,6 +77,10 @@ Live retrieval (`live-claims.ts`, `live-retrieval.ts`, `retrieval.ts`, `stage2-g
 
 ### Scribe & Weaver
 
+`node-tools.ts` supplies explicit inspector jobs through `POST /node-tools/plan`, `POST /node-tools/start`, `GET /node-tools/job?jobId=…` and `POST /node-tools/stop`. Planning makes no model call. Starting freezes an enabled, unlocked in-scope root and optionally up to 20 immediate neighbors from existing ID and mention edges. The root runs alone before neighbor batches through the package background queue. Jobs have cloned status snapshots, one active slot, an AbortController and at most 20 retained terminal records in memory. Package deactivation aborts them.
+
+Targeted Scribe & Weaver bypasses ordinary tidy fingerprints and pending filters only for the selected IDs, then checks source eligibility again per batch. Weaver-only seeds link patches without a Scribe call or fingerprint write. Target candidates include both directions of mentions and explicit edges, with saved descriptions or bounded excerpts. Existing relation validation and ordinary-run limits remain intact. Outputs stay in Review and never replace older pending proposals. Tool records are excluded from ordinary Redo last batch, preserving that action's original scope. The inspector remembers the current job ID in tab session storage; server restarts do not resume jobs.
+
 `scribe-weaver.ts` queues background tidy (Scribe) and link (Weaver) jobs per Compendium (`AFTER_LORESMITH_WAIT_MS = 20_000`, waiting up to `AFTER_LORESMITH_MAX_WAITS = 3` cycles after Loresmith applies). It produces keyword, summary, grounded sheet-fill (`groundedSheetValue()` verifies numbers and source vocabulary), and relationship proposals, avoiding redundant `LADDER_RELATIONS` (`is_a`, `member_of`, `located_in`) shortcuts when an intermediate rung already connects them.
 
 ### Proposals and undo

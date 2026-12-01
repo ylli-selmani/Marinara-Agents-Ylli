@@ -691,7 +691,11 @@ function TidyEntries({ compendium }: { compendium: LmCompendium }) {
   const remaining = pendingQuery.data;
   // Redo asks again about the newest finished batch.
   const lastBatch = (runsQuery.data ?? []).find(
-    (record) => record.compendiumId === compendium.id && record.status === "done" && (record.entryIds?.length ?? 0) > 0,
+    (record) =>
+      !record.tool &&
+      record.compendiumId === compendium.id &&
+      record.status === "done" &&
+      (record.entryIds?.length ?? 0) > 0,
   );
   const run = async (kind: "tidy" | "redo" | "force") => {
     if (running !== null) return;

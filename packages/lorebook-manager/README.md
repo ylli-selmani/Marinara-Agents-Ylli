@@ -21,9 +21,19 @@ To open the workbench, go to **Agents → Lorebook Manager**. It renders inside 
 3. Under **ID links** and **Add ID link**, pick a target and relation to create a manual link, or click the edit icon on an existing link to change its relation, toggle **Both ways**, or click **Flip**.
 4. Use the relation and direction controls under **Add ID link** for both manual links and **Promote** actions under **Detected mentions**. Cards and personas without a linked lore entry show these controls under **Detected mentions**. Choose **This → Other**, **Other → This** or **Both ↔**, then click **Promote** on a row to save its link. The dashed mention disappears from **Detected mentions** and turns into a solid link under **ID links** with directional or double-headed arrows that highlight by relation type when hovered or selected.
 
-Use **Entry** beside the graph's category filters to create an entry, and **Refresh graph** in the canvas controls to refresh the graph and suggestions. The top bar opens **Graph**, **Activity**, **Review**, and **Settings**. From Activity, Review, or Settings, the top-left **Graph** button returns to the graph; from Graph, **Compendiums** opens the library.
+Use **Entry** on the graph canvas to create an entry, and **Refresh graph** in the canvas controls to refresh the graph and suggestions. The top bar opens **Graph**, **Activity**, **Review**, and **Settings**. From Activity, Review, or Settings, the top-left **Graph** button returns to the graph; from Graph, **Compendiums** opens the library.
 
 Open **Settings** from the Compendiums library to edit global defaults. Inside a workbench, **Settings → Simulate** tests the selected Compendium or library scene. **Highlight on Graph** shows the simulation results on the graph; the highlight banner's **Simulate** button returns to the simulation.
+
+## Revisit one entry
+
+Select an entry on the Graph and open **Scribe & Weaver** in its inspector. Choose **Find links** for Weaver alone or **Tidy & link** to run Scribe first. Both work on entries that ordinary tidying has already finished. Cards and personas use their linked lore entry; create one first if needed.
+
+The default is this entry only. **Include linked and mentioned neighbors** adds up to 20 immediate neighbors, using existing ID links and detected mentions in either direction. The plan lists the entries and an upper estimate of model calls before **Start tool**. The selected entry runs first, followed by neighbor batches. New proposed links do not add more sources to the job.
+
+Targets use saved descriptions or short content excerpts when descriptions are missing. Suggestions go to **Review** and existing waiting suggestions remain intact. Weaver alone does not mark entries as tidied by Scribe. Locked or disabled sources are excluded.
+
+The panel shows progress and **Stop tool** while work runs. Stopping aborts the current request and prevents later batches; suggestions from completed batches remain in Review. Only one node job runs at a time. Jobs are held in memory: a server restart ends them, while already saved suggestions remain available.
 
 ## Settings for each world
 

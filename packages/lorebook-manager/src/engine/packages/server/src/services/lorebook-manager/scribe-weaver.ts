@@ -17,6 +17,7 @@ import type {
   LmGraphPayload,
   LmPlacementSettings,
   LmProposal,
+  LmNodeToolMode,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveEntryPlacementGroup } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
@@ -353,7 +354,7 @@ export async function listScribeRuns(): Promise<LmScribeRunRecord[]> {
 
 // ── Selection ──
 
-async function compendiumGraph(
+export async function compendiumGraph(
   compendium: LmCompendium,
   withMentions: boolean,
   vectorSources?: EntryVectorSource[],
@@ -620,6 +621,13 @@ export interface ScribeWeaverRunOptions {
   replacing?: readonly string[];
   /** Recheck batch: allow entries with pending Scribe & Weaver suggestions to join this batch and replace their old card on finish. */
   force?: boolean;
+  /**
+   * Node tools: the exact entryIds are the source, whether or not they are tidied or already have a suggestion waiting.
+   * Every other guard still applies when the batch runs.
+   */
+  targeted?: boolean;
+  /** Node tools' model calls: weaver skips Scribe, duo runs both. */
+  mode?: LmNodeToolMode;
 }
 
 /**
@@ -675,6 +683,9 @@ export async function runScribeWeaver(
   const runtime = getLorebookManagerRuntime();
   const documents = runtime.persistence.documents;
   const trigger = options.trigger ?? "manual";
+  const targeted = options.targeted === true;
+  const mode: LmNodeToolMode = targeted ? (options.mode ?? "duo") : "duo";
+  const weaverOnly = targeted && mode === "weaver";
   const compendium = await getCompendium(documents, compendiumId);
   const base = (status: LmScribeRunStatus, detail?: string): LmScribeRunRecord => ({
     at: new Date().toISOString(),
@@ -689,6 +700,7 @@ export async function runScribeWeaver(
     proposalIds: [],
     model: null,
     ms: Date.now() - startedAt,
+    ...(targeted ? { tool: mode } : {}),
     ...(detail ? { detail } : {}),
   });
   if (!compendium) return { status: "not_found", run: null };
@@ -707,32 +719,60 @@ export async function runScribeWeaver(
     listProposals(documents, "pending"),
   ]);
   const compendiumBooks = new Set(compendium.lorebookIds);
-  const forceReplaced = options.force
-    ? everyPending.filter(
-        (proposal) =>
-          proposal.source === "scribe_weaver" &&
-          proposal.kind === "update_entry" &&
-          proposal.targetEntryId &&
-          compendiumBooks.has(proposal.lorebookId),
-      )
-    : [];
-  const replacing = new Set([...(options.replacing ?? []), ...forceReplaced.map((proposal) => proposal.id)]);
+  const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
+  const forceReplaced =
+    options.force && !targeted
+      ? everyPending.filter(
+          (proposal) =>
+            proposal.source === "scribe_weaver" &&
+            proposal.kind === "update_entry" &&
+            proposal.targetEntryId &&
+            compendiumBooks.has(proposal.lorebookId),
+        )
+      : [];
+  const replacing = new Set([
+    ...(targeted ? [] : (options.replacing ?? [])),
+    ...forceReplaced.map((proposal) => proposal.id),
+  ]);
   const pending = everyPending.filter((proposal) => !replacing.has(proposal.id));
   // Redo asks again from scratch: its entries are untidied and their tries cleared (saved with the run).
-  const redoIds = trigger === "redo" ? (options.entryIds ?? []) : [];
+  const redoIds = !targeted && trigger === "redo" ? (options.entryIds ?? []) : [];
   const state = withoutEntries(stored, redoIds);
-  const everyUntidied = untidied(payload, compendium, state, pending, settings.sheets, settings.placement);
+  const everyUntidied = targeted
+    ? []
+    : untidied(payload, compendium, state, pending, settings.sheets, settings.placement);
   let candidates = everyUntidied;
-  if (options.entryIds) {
+  if (targeted) {
+    const wanted = new Set(options.entryIds ?? []);
+    const order = new Map([...wanted].map((id, index) => [id, index] as const));
+    // The selected ids are taken as they are now: unlocked, enabled and still in this Compendium's books.
+    candidates = payload.nodes
+      .filter(
+        (node): node is LmEntryNode =>
+          node.nodeType === "lore" &&
+          wanted.has(node.id) &&
+          compendiumBooks.has(node.lorebookId) &&
+          enabledBooks.has(node.lorebookId) &&
+          node.enabled &&
+          !node.locked,
+      )
+      .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  } else if (options.entryIds) {
     const wanted = new Set(options.entryIds);
     candidates = candidates.filter((entry) => wanted.has(entry.id));
   }
-  const batch = options.entryIds
-    ? candidates.slice(0, scribe.batchSize)
-    : neighbourhoodBatch(candidates, payload, scribe.batchSize, (entry) =>
-        triesOf(state, entry, settings.sheets, settings.placement),
-      );
-  let remainingAfter = trigger === "after_loresmith" ? 0 : Math.max(0, everyUntidied.length - batch.length);
+  const batch = targeted
+    ? candidates
+    : options.entryIds
+      ? candidates.slice(0, scribe.batchSize)
+      : neighbourhoodBatch(candidates, payload, scribe.batchSize, (entry) =>
+          triesOf(state, entry, settings.sheets, settings.placement),
+        );
+  let remainingAfter = targeted
+    ? 0
+    : trigger === "after_loresmith"
+      ? 0
+      : Math.max(0, everyUntidied.length - batch.length);
   if (batch.length === 0) {
     // After a Loresmith change there's nothing to say when the entry is already tidy: record only Scribe & Weaver runs with work.
     if (trigger === "after_loresmith") return { status: "nothing_to_do", run: null };
@@ -805,14 +845,22 @@ export async function runScribeWeaver(
     }
   };
   const failed = (detail: string) =>
-    finish({ ...base("failed", detail), entryCount: batch.length, model: modelName, remaining: candidates.length });
+    finish({
+      ...base("failed", detail),
+      entryCount: batch.length,
+      model: modelName,
+      remaining: targeted ? 0 : candidates.length,
+    });
 
   // ── Call 1 (Scribe): summary, tag, keys, always on, placeholder renames. ──
-  const tidyAnswer = await ask(
-    composePrompt("scribe", settings.prompts),
-    scribeUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement),
-  );
-  if (!tidyAnswer.ok) return tidyAnswer.aborted ? { status: "failed", run: null } : failed(tidyAnswer.detail);
+  const tidyAnswer = weaverOnly
+    ? null
+    : await ask(
+        composePrompt("scribe", settings.prompts),
+        scribeUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement),
+      );
+  if (tidyAnswer && !tidyAnswer.ok)
+    return tidyAnswer.aborted ? { status: "failed", run: null } : failed(tidyAnswer.detail);
 
   const usedNamesByBook = new Map<string, Set<string>>();
   for (const node of payload.nodes) {
@@ -829,7 +877,15 @@ export async function runScribeWeaver(
   const tidied: LmEntryNode[] = [];
   const tried: LmEntryNode[] = [];
   const patches = new Map<string, Record<string, unknown>>();
-  for (const raw of tidyAnswer.parsed.entries as unknown[]) {
+  if (weaverOnly) {
+    // Weaver alone: every selected entry is "answered" with an empty patch, so links can be added without Scribe.
+    for (const entry of batch) {
+      answered.add(entry.id);
+      patches.set(entry.id, {});
+    }
+  }
+  const tidyEntries = tidyAnswer ? (tidyAnswer.parsed.entries as unknown[]) : [];
+  for (const raw of tidyEntries) {
     const item = asRecord(raw);
     const shortId = cleanText(item.id, 12);
     const entry = byEntryId.get(shortId);
@@ -982,6 +1038,8 @@ export async function runScribeWeaver(
     const linked = new Set(Object.keys(entry.relationships).map((key) => parseEntityRef(key)?.ref ?? key));
     const seen = new Set<string>();
     const targets: WeaverLinkTarget[] = [];
+    // Node tools ground a selected entry in every explicit and mention neighbour up to the batch-wide target budget.
+    const targetCap = targeted ? MAX_TARGETS : MAX_LINK_TARGETS;
     const offer = (rawRef: string) => {
       const rawNode = nodesByRef.get(rawRef);
       if (!rawNode || rawNode.nodeType === "lorebook") return;
@@ -995,24 +1053,41 @@ export async function runScribeWeaver(
       seen.add(ref);
       targets.push(target);
     };
-    // Outgoing mentions, place/faction rosters mentioning this entry, entries named by its keys, and semantic neighbors.
-    for (const edge of payload.mentionEdges) {
-      if (edge.sourceRef === entry.ref && seen.size < MAX_LINK_TARGETS) offer(edge.targetRef);
-    }
-    if (entry.family !== "location" && entry.family !== "faction") {
+    if (targeted) {
+      // Node tools: every explicit neighbour either way, then all outgoing and incoming mentions (not only rosters).
+      for (const edge of payload.explicitEdges) {
+        if (seen.size >= targetCap) break;
+        if (edge.sourceRef === entry.ref) offer(edge.targetRef);
+        if (edge.targetRef === entry.ref) offer(edge.sourceRef);
+      }
       for (const edge of payload.mentionEdges) {
-        if (edge.targetRef !== entry.ref || seen.size >= MAX_LINK_TARGETS) continue;
-        const source = nodesByRef.get(edge.sourceRef);
-        if (source?.nodeType === "lore" && (source.family === "location" || source.family === "faction")) {
-          offer(edge.sourceRef);
+        if (seen.size >= targetCap) break;
+        if (edge.sourceRef === entry.ref) offer(edge.targetRef);
+      }
+      for (const edge of payload.mentionEdges) {
+        if (seen.size >= targetCap) break;
+        if (edge.targetRef === entry.ref) offer(edge.sourceRef);
+      }
+    } else {
+      // Outgoing mentions, place/faction rosters mentioning this entry, entries named by its keys, and semantic neighbors.
+      for (const edge of payload.mentionEdges) {
+        if (edge.sourceRef === entry.ref && seen.size < targetCap) offer(edge.targetRef);
+      }
+      if (entry.family !== "location" && entry.family !== "faction") {
+        for (const edge of payload.mentionEdges) {
+          if (edge.targetRef !== entry.ref || seen.size >= targetCap) continue;
+          const source = nodesByRef.get(edge.sourceRef);
+          if (source?.nodeType === "lore" && (source.family === "location" || source.family === "faction")) {
+            offer(edge.sourceRef);
+          }
         }
       }
     }
     for (const key of entry.keys) {
-      if (seen.size >= MAX_LINK_TARGETS) break;
+      if (seen.size >= targetCap) break;
       const matches = loreByName.get(comparableFact(key)) ?? [];
       for (const match of matches) {
-        if (seen.size >= MAX_LINK_TARGETS) break;
+        if (seen.size >= targetCap) break;
         offer(match.ref);
       }
     }
@@ -1033,6 +1108,9 @@ export async function runScribeWeaver(
       collectLinks(linksAnswer.parsed.entries as unknown[]);
     } else if (linksAnswer.aborted) {
       return { status: "failed", run: null };
+    } else if (weaverOnly) {
+      // Weaver alone has no Scribe work to keep: without links the run made no suggestion.
+      return failed(`Links: ${linksAnswer.detail}`);
     } else if (trigger === "redo") {
       // Redo replaces suggestions that may carry links: without new ones it keeps the old (nothing saved or dismissed).
       return failed(`Links: ${linksAnswer.detail}`);
@@ -1138,30 +1216,35 @@ export async function runScribeWeaver(
   // it left out stays untidied and counts a try, so it moves behind the entries not tried yet.
   const leftOut = batch.filter((entry) => !answered.has(entry.id));
   tried.push(...leftOut);
-  await saveScribeState(
-    documents,
-    compendiumId,
-    { untidy: redoIds, tidied, tried },
-    settings.sheets,
-    settings.placement,
-  );
+  // Weaver-only never writes Scribe's fingerprint; duo saves the selected entries like an ordinary run.
+  if (!weaverOnly) {
+    await saveScribeState(
+      documents,
+      compendiumId,
+      { untidy: redoIds, tidied, tried },
+      settings.sheets,
+      settings.placement,
+    );
+  }
   // Replaced suggestions go only now so a failed model call keeps existing cards intact; force only dismisses batched entries.
   const batchIds = new Set(batch.map((entry) => entry.id));
   const dismissIds = new Set([
     ...(options.replacing ?? []),
     ...forceReplaced.filter((proposal) => batchIds.has(proposal.targetEntryId!)).map((proposal) => proposal.id),
   ]);
-  for (const id of dismissIds) {
-    try {
-      await dismissProposal(documents, id);
-    } catch {
-      // Already applied or dismissed.
+  if (!targeted) {
+    for (const id of dismissIds) {
+      try {
+        await dismissProposal(documents, id);
+      } catch {
+        // Already applied or dismissed.
+      }
     }
   }
   if (leftOut.length > 0) {
     skipped.push({ name: `${leftOut.length} entries`, why: "not answered, left for the next run" });
   }
-  remainingAfter += batch.length - tidied.length;
+  if (!targeted) remainingAfter += batch.length - tidied.length;
   const run: LmScribeRunRecord = {
     ...base("done"),
     entryCount: batch.length,
@@ -1197,7 +1280,7 @@ export async function redoLastScribe(
   const documents = getLorebookManagerRuntime().persistence.documents;
   if (!(await getCompendium(documents, compendiumId))) return { status: "not_found", run: null };
   const last = (await listScribeRuns()).find(
-    (run) => run.compendiumId === compendiumId && run.status === "done" && (run.entryIds?.length ?? 0) > 0,
+    (run) => !run.tool && run.compendiumId === compendiumId && run.status === "done" && (run.entryIds?.length ?? 0) > 0,
   );
   if (!last) return { status: "nothing_to_do", run: null, detail: "No batch to redo yet" };
   const fromRun = new Set(last.proposalIds);

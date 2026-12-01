@@ -7,6 +7,9 @@ import type {
   LmChatRuns,
   LmScribeRunRecord,
   LmScribeSettings,
+  LmNodeToolMode,
+  LmNodeToolPlan,
+  LmNodeToolJob,
   LmLiveStatus,
   LmProposal,
   LmProposalStatus,
@@ -347,6 +350,40 @@ export async function changeLoresmithBackfill(
 export async function fetchScribeRuns(): Promise<LmScribeRunRecord[]> {
   const payload = await readJson<{ runs?: LmScribeRunRecord[] }>("/scribe/runs");
   return Array.isArray(payload.runs) ? payload.runs : [];
+}
+
+export interface NodeToolInput {
+  compendiumId: string;
+  rootRef: string;
+  mode: LmNodeToolMode;
+  includeNeighbors: boolean;
+}
+
+async function nodeToolWrite<T>(path: string, input: unknown): Promise<T> {
+  const response = await fetch(`${API_ROOT}/node-tools/${path}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return (await response.json()) as T;
+}
+
+export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan> {
+  return (await nodeToolWrite<{ plan: LmNodeToolPlan }>("plan", input)).plan;
+}
+
+export async function startNodeTool(input: NodeToolInput): Promise<LmNodeToolJob> {
+  return (await nodeToolWrite<{ job: LmNodeToolJob }>("start", input)).job;
+}
+
+export async function stopNodeTool(jobId: string): Promise<LmNodeToolJob> {
+  return (await nodeToolWrite<{ job: LmNodeToolJob }>("stop", { jobId })).job;
+}
+
+export async function fetchNodeTool(jobId: string): Promise<LmNodeToolJob> {
+  return (await readJson<{ job: LmNodeToolJob }>(`/node-tools/job?jobId=${encodeURIComponent(jobId)}`)).job;
 }
 
 /** Tidy entries: one Scribe & Weaver batch over a Compendium's books. */

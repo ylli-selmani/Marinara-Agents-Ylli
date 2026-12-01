@@ -354,13 +354,27 @@ function withoutRejected(
     .filter((item) => item.reason === "group_excluded" && item.candidate)
     .map((item) => item.candidate!)
     .sort(compareMutexCandidates);
-  let retained = finalize({
-    ...result,
-    activated,
-    ...(result.relatedSummaries
-      ? { summaryRejectedRefs: [...new Set([...(result.summaryRejectedRefs ?? []), ...gone])] }
-      : {}),
-  });
+  const plannedParents = new Set(result.relatedSummaries?.parents.map((parent) => parent.parentRef) ?? []);
+  const originalParents = new Map(
+    result.activated.filter((item) => plannedParents.has(item.entry.ref)).map((item) => [item.entry.ref, item]),
+  );
+  // Every preview starts from the original bounded plan. A fallback may make an existing line valid again.
+  const preview = (items: LmRetrievalActivatedItem[]) =>
+    finalize({
+      ...result,
+      activated: items.map((item) => {
+        const original = originalParents.get(item.entry.ref);
+        if (!original) return item;
+        const restored = { ...item, tokens: original.tokens };
+        if (original.injectedContent !== undefined) restored.injectedContent = original.injectedContent;
+        else delete restored.injectedContent;
+        return restored;
+      }),
+      ...(result.relatedSummaries
+        ? { summaryRejectedRefs: [...new Set([...(result.summaryRejectedRefs ?? []), ...gone])] }
+        : {}),
+    });
+  let retained = preview(activated);
   activated = retained.activated;
   for (const fallback of fallbacks) {
     const group = groupKey(fallback);
@@ -371,16 +385,12 @@ function withoutRejected(
       activated.some((item) => groupKey(item) === group)
     )
       continue;
-    const withFallback = finalize({ ...retained, activated: [...activated, fallback] });
+    const withFallback = preview([...activated, fallback]);
     if (withFallback.activated.reduce((sum, item) => sum + item.tokens, 0) > result.tokenBudget) continue;
-    const bookCap = result.bookTokenBudgets?.[fallback.entry.lorebookId];
-    if (
-      bookCap !== undefined &&
-      withFallback.activated
-        .filter((item) => item.entry.lorebookId === fallback.entry.lorebookId)
-        .reduce((sum, item) => sum + item.tokens, 0) > bookCap
-    )
-      continue;
+    const bookUsed = new Map<string, number>();
+    for (const item of withFallback.activated)
+      bookUsed.set(item.entry.lorebookId, (bookUsed.get(item.entry.lorebookId) ?? 0) + item.tokens);
+    if (Object.entries(result.bookTokenBudgets ?? {}).some(([id, cap]) => (bookUsed.get(id) ?? 0) > cap)) continue;
     if (
       fallback.tier === "graph_1hop" &&
       result.maxOneHop !== undefined &&

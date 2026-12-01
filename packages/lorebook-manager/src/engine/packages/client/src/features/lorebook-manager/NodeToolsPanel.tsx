@@ -64,7 +64,10 @@ export function NodeToolsPanel({
       query.state.error instanceof NodeToolJobMissingError ? false : running(query.state.data) ? 1500 : false,
     retry: false,
   });
-  const job = activeQuery.data ?? jobQuery.data;
+  const job =
+    activeQuery.data && activeQuery.data.id !== jobQuery.data?.id
+      ? activeQuery.data
+      : (jobQuery.data ?? activeQuery.data ?? undefined);
   useEffect(() => {
     const active = activeQuery.data;
     if (!active || active.id === jobId) return;

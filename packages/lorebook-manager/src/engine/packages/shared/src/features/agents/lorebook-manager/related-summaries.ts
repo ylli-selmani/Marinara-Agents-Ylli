@@ -395,6 +395,7 @@ function activeRefsAfterStage2(result: LmRetrievalResult, payload: LmGraphPayloa
   const stubToEntities = new Map<string, string[]>();
   const entityToStubs = new Map<string, string[]>();
   const excluded = new Set([...(result.summaryExcludedAliasRefs ?? []), ...(result.summaryRejectedRefs ?? [])]);
+  const rejected = new Set(result.summaryRejectedRefs ?? []);
   const aliases =
     result.summaryAliasGroups ??
     payload.nodes.flatMap((node) => {
@@ -407,7 +408,7 @@ function activeRefsAfterStage2(result: LmRetrievalResult, payload: LmGraphPayloa
     for (const ref of entityRefs) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), stubRef]);
   }
   const expand = () => {
-    const active = new Set([...seeds].filter((ref) => !excluded.has(ref)));
+    const active = new Set([...seeds].filter((ref) => !rejected.has(ref)));
     for (const ref of active) {
       for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
         if (!excluded.has(equivalent)) active.add(equivalent);

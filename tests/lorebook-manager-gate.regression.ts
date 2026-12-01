@@ -641,7 +641,7 @@ async function summaryRefundFallbackCase() {
     baseRuntime({
       decisions: {
         async evaluate() {
-          return { model: "fake", answers: { e1: 0 }, choices: {}, threshold: 0.6 };
+          return { model: "fake", answers: { e1: 0, e2: 0 }, choices: {}, threshold: 0.6 };
         },
       },
     }),
@@ -723,6 +723,61 @@ async function summaryRefundFallbackCase() {
       0,
       "a retained sibling alias cannot resurrect a prerequisite explicitly rejected by the Librarian",
     );
+    child.relationships = { "char:hero": "needs" };
+    fallback.entry.relationships = { "char:hero": "represents" };
+    const restoredResult = {
+      ...result,
+      tokenBudget: 200,
+      bookTokenBudgets: { book: 200 },
+      summaryAliasGroups: [
+        { stubRef: winner.entry.ref, entityRefs: ["char:hero"] },
+        { stubRef: fallback.entry.ref, entityRefs: ["char:hero"] },
+      ],
+    };
+    const restored = await runStage2Gate(
+      decision,
+      restoredResult,
+      context({ chatId: "summary-fallback-restores" }),
+      (value) => finalizeRelatedSummaries(value, payload),
+    );
+    assert.equal(
+      restored.result.relatedSummaries?.usedTokens,
+      20,
+      "a selected fallback can retain an originally planned line whose card prerequisite is valid again",
+    );
+    assert.match(restored.result.activated[0]!.injectedContent ?? "", /hidden child/u);
+    assert.equal(restored.result.totalTokens, 115);
+    fallback.entry.relationships = {};
+    fallback.score = 10;
+    const trigger = item("trigger", "Trigger", ["semantic"], 20);
+    trigger.entry.group = "unlock";
+    trigger.entry.lorebookId = "other";
+    const unlock = item("unlock", "Unlock", ["keyword"], 5);
+    unlock.entry.group = "unlock";
+    unlock.entry.lorebookId = "other";
+    unlock.entry.relationships = { "char:hero": "represents" };
+    const crossBook = {
+      ...result,
+      activated: [parent, winner, trigger],
+      tokenBudget: 200,
+      bookTokenBudgets: { book: 100, other: 100 },
+      summaryAliasGroups: [
+        { stubRef: winner.entry.ref, entityRefs: ["char:hero"] },
+        { stubRef: unlock.entry.ref, entityRefs: ["char:hero"] },
+      ],
+      suppressed: [
+        ...result.suppressed,
+        { entry: unlock.entry, tokens: 5, reason: "group_excluded" as const, detail: "trigger", candidate: unlock },
+      ],
+    };
+    const capped = await runStage2Gate(decision, crossBook, context({ chatId: "summary-fallback-book-cap" }), (value) =>
+      finalizeRelatedSummaries(value, { ...payload, nodes: [...payload.nodes, trigger.entry, unlock.entry] }),
+    );
+    assert.ok(
+      !capped.result.activated.some((row) => row.entry.id === "unlock"),
+      "restoring a summary in another book must recheck that book's cap too",
+    );
+    assert.equal(capped.result.totalTokens, 95);
   } finally {
     release();
     resetGateVerdicts();

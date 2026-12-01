@@ -386,13 +386,13 @@ export function RecallFields(props: RecallFieldsProps) {
           />
         </div>
 
-        <div className="flex flex-col gap-1">
-          <span
+        <fieldset className="flex flex-col gap-1">
+          <legend
             className="text-[var(--muted-foreground)]"
             title="Which links pull a child's summary under its parent. Located in, Part of and Member of point from the child; Owns, Uses and Has point from the owner."
           >
             Relations to follow
-          </span>
+          </legend>
           <div className="flex flex-wrap gap-x-3 gap-y-1">
             {SUMMARY_RELATIONS.map((relation) => (
               <label
@@ -415,7 +415,7 @@ export function RecallFields(props: RecallFieldsProps) {
             ))}
           </div>
           <InheritMark field="relatedSummariesRelations" inherit={inherit} disabled={disabled} />
-        </div>
+        </fieldset>
 
         <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
           Reserved sets the share aside inside the total token budget; whatever it leaves unused returns to full

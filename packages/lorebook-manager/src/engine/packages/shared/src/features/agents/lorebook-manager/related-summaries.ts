@@ -56,7 +56,7 @@ export interface RelatedSummaryPlanInput {
   entriesByRef: ReadonlyMap<string, LmEntryNode>;
   /** Expanded card/persona context plus every retained full entry. Summary refs are deliberately absent. */
   activeRefs: ReadonlySet<string>;
-  directCandidateRefs: ReadonlySet<string>;
+  keywordCandidateRefs: ReadonlySet<string>;
   relevanceOf: (ref: string) => number;
   settings: LmRelatedSummarySettings;
   placement?: LmPlacementSettings;
@@ -95,7 +95,14 @@ function needsSatisfied(entry: LmEntryNode, active: ReadonlySet<string>): boolea
 function descriptionText(raw: string, maxChars: number): string | null {
   const collapsed = raw.replace(/\s+/gu, " ").trim();
   if (!collapsed) return null;
-  return collapsed.length > maxChars ? collapsed.slice(0, maxChars).trimEnd() : collapsed;
+  let end = maxChars;
+  if (
+    end < collapsed.length &&
+    /[\uD800-\uDBFF]/u.test(collapsed[end - 1] ?? "") &&
+    /[\uDC00-\uDFFF]/u.test(collapsed[end] ?? "")
+  )
+    end -= 1;
+  return collapsed.length > end ? collapsed.slice(0, end).trimEnd() : collapsed;
 }
 
 function categoryRank(placement: LmPlacementSettings, categoryId: string): number {
@@ -236,7 +243,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
       // Full entries are already in the prompt; grouped children would spoil a mutex alternative.
       if (input.activeRefs.has(child.ref) || child.group?.trim()) continue;
       // A selective entry only belongs in the prompt when its secondary condition actually hit.
-      if (child.selective && child.secondaryKeys.length > 0 && !input.directCandidateRefs.has(child.ref)) continue;
+      if (child.selective && child.secondaryKeys.length > 0 && !input.keywordCandidateRefs.has(child.ref)) continue;
       if (!needsSatisfied(child, input.activeRefs)) continue;
       const description = descriptionText(child.description, maxChars);
       const name = child.name.trim();
@@ -380,21 +387,47 @@ export function dropRelatedSummaryChild(info: LmRelatedSummaryInfo, childRef: st
 }
 
 function activeRefsAfterStage2(result: LmRetrievalResult, payload: LmGraphPayload): Set<string> {
-  const active = new Set(result.needsActiveRefs ?? []);
-  for (const item of result.activated) active.add(item.entry.ref);
+  const seeds = new Set(
+    (result.needsActiveRefs ?? []).filter((ref) => !result.summaryAliasGroups || !ref.startsWith("lore:")),
+  );
+  for (const item of result.activated) seeds.add(item.entry.ref);
   const disabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled === false).map((book) => book.id));
   const stubToEntities = new Map<string, string[]>();
   const entityToStubs = new Map<string, string[]>();
-  for (const node of payload.nodes) {
-    if (node.nodeType !== "lore" || !node.enabled || disabledBooks.has(node.lorebookId)) continue;
-    const entities = representedEntityRefs(node.relationships).map((entity) => entity.ref);
-    stubToEntities.set(node.ref, entities);
-    for (const ref of entities) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), node.ref]);
+  const excluded = new Set(result.summaryExcludedAliasRefs ?? []);
+  const aliases =
+    result.summaryAliasGroups ??
+    payload.nodes.flatMap((node) => {
+      if (node.nodeType !== "lore" || !node.enabled || disabledBooks.has(node.lorebookId)) return [];
+      return [{ stubRef: node.ref, entityRefs: representedEntityRefs(node.relationships).map((entity) => entity.ref) }];
+    });
+  for (const { stubRef, entityRefs } of aliases) {
+    if (excluded.has(stubRef)) continue;
+    stubToEntities.set(stubRef, entityRefs);
+    for (const ref of entityRefs) entityToStubs.set(ref, [...(entityToStubs.get(ref) ?? []), stubRef]);
   }
-  for (const ref of [...active]) {
-    for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
-      active.add(equivalent);
+  const expand = () => {
+    const active = new Set(seeds);
+    for (const ref of active) {
+      for (const equivalent of [...(stubToEntities.get(ref) ?? []), ...(entityToStubs.get(ref) ?? [])]) {
+        if (!excluded.has(equivalent)) active.add(equivalent);
+      }
     }
+    return active;
+  };
+  // A card seed unblocked by a loose pick during Stage 1 may lose that prerequisite at the gate.
+  let active = expand();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const ref of result.cardInheritedSeedRefs) {
+      const stub = payload.nodes.find((node): node is LmEntryNode => node.nodeType === "lore" && node.ref === ref);
+      if (!excluded.has(ref) && stub && !needsSatisfied(stub, active)) {
+        excluded.add(ref);
+        changed = true;
+      }
+    }
+    if (changed) active = expand();
   }
   return active;
 }

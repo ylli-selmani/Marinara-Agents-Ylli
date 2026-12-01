@@ -562,14 +562,20 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
     lorebookIds,
   );
   // Stage 2 checks only the loose picks (shared words or meaning), and keeps them whenever it can't answer.
-  const gate = await runStage2Gate(settings, stage1, {
-    chatId: chatId,
-    mode,
-    queryMessages,
-    chatConnectionId: chat?.connectionId ?? null,
-    startedAt,
-  });
-  const result = finalizeRelatedSummaries(gate.result, payload, packageSettings?.placement);
+  const finalize = (value: LmRetrievalResult) => finalizeRelatedSummaries(value, payload, packageSettings?.placement);
+  const gate = await runStage2Gate(
+    settings,
+    stage1,
+    {
+      chatId: chatId,
+      mode,
+      queryMessages,
+      chatConnectionId: chat?.connectionId ?? null,
+      startedAt,
+    },
+    finalize,
+  );
+  const result = finalize(gate.result);
   const planned = planLorebookPlacement(result.activated, packageSettings?.placement, request.presetOutletNames ?? []);
 
   const semanticInfo = semantic?.info ?? { ...SEMANTIC_OFF };

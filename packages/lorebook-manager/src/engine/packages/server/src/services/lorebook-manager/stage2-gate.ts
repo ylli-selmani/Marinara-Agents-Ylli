@@ -320,10 +320,14 @@ function safeParse(raw: string): unknown {
  * something that isn't in the prompt (for example, "member_of → Harbor Watch" after the
  * gate dropped it).
  */
-function withoutRejected(result: LmRetrievalResult, rejected: ReadonlySet<string>): LmRetrievalResult {
+function withoutRejected(
+  result: LmRetrievalResult,
+  rejected: ReadonlySet<string>,
+  finalize: (result: LmRetrievalResult) => LmRetrievalResult,
+): LmRetrievalResult {
   if (rejected.size === 0) return result;
   const gone = new Set([...rejected, ...orphanedByRejection(result, rejected)]);
-  const activated = result.activated
+  let activated = result.activated
     .filter((item) => !gone.has(item.entry.ref))
     .map((item) =>
       item.viaRefs.some((ref) => gone.has(ref)) ||
@@ -350,6 +354,8 @@ function withoutRejected(result: LmRetrievalResult, rejected: ReadonlySet<string
     .filter((item) => item.reason === "group_excluded" && item.candidate)
     .map((item) => item.candidate!)
     .sort(compareMutexCandidates);
+  let retained = finalize({ ...result, activated });
+  activated = retained.activated;
   for (const fallback of fallbacks) {
     const group = groupKey(fallback);
     if (
@@ -359,15 +365,14 @@ function withoutRejected(result: LmRetrievalResult, rejected: ReadonlySet<string
       activated.some((item) => groupKey(item) === group)
     )
       continue;
-    if (activated.reduce((sum, item) => sum + item.tokens, 0) + fallback.tokens > result.tokenBudget) continue;
+    const withFallback = finalize({ ...retained, activated: [...activated, fallback] });
+    if (withFallback.activated.reduce((sum, item) => sum + item.tokens, 0) > result.tokenBudget) continue;
     const bookCap = result.bookTokenBudgets?.[fallback.entry.lorebookId];
     if (
       bookCap !== undefined &&
-      activated
+      withFallback.activated
         .filter((item) => item.entry.lorebookId === fallback.entry.lorebookId)
-        .reduce((sum, item) => sum + item.tokens, 0) +
-        fallback.tokens >
-        bookCap
+        .reduce((sum, item) => sum + item.tokens, 0) > bookCap
     )
       continue;
     if (
@@ -376,13 +381,13 @@ function withoutRejected(result: LmRetrievalResult, rejected: ReadonlySet<string
       activated.filter((item) => item.tier === "graph_1hop").length >= result.maxOneHop
     )
       continue;
-    const withFallback = { ...result, activated: [...activated, fallback] };
     if (orphanedByRejection(withFallback, gone).includes(fallback.entry.ref)) continue;
-    activated.push(fallback);
+    retained = withFallback;
+    activated = retained.activated;
   }
   const activeRefs = new Set(activated.map((item) => item.entry.ref));
   return {
-    ...result,
+    ...retained,
     activated,
     suppressed: result.suppressed
       .filter((item) => !activeRefs.has(item.entry.ref))
@@ -405,6 +410,7 @@ export async function runStage2Gate(
   settings: Pick<LmCompendiumRetrievalSettings, "stage2Gate" | "librarianConnectionId">,
   result: LmRetrievalResult,
   context: GateContext,
+  finalize: (result: LmRetrievalResult) => LmRetrievalResult = (value) => value,
 ): Promise<GateOutcome> {
   const mode = settings.stage2Gate;
   if (mode === "instant") return { result, info: null };
@@ -426,7 +432,7 @@ export async function runStage2Gate(
     const rejected = new Set(rejectedRefs);
     const orphans = new Set(orphanedByRejection(result, rejected));
     return {
-      result: withoutRejected(result, rejected),
+      result: withoutRejected(result, rejected, finalize),
       info: {
         ...base,
         status,

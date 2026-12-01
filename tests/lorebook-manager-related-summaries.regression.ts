@@ -507,7 +507,76 @@ function weakGraphParentsStayOut() {
   assert.equal(result.relatedSummaries?.usedTokens, 0);
 }
 
+function reviewEdgeCases() {
+  const entries = [
+    entry("anchor", { constant: true }),
+    entry("child", {
+      description: "a".repeat(39) + "😀 trailing text",
+      relationships: { anchor: "located_in" },
+    }),
+  ];
+  assert.deepEqual(
+    withoutDuration(run(entries, { relatedSummaries: summarySettings({ relations: [] }) })),
+    withoutDuration(run(entries)),
+    "an empty relation list preserves ordinary packing exactly",
+  );
+  const unicode = run(entries, { relatedSummaries: summarySettings({ maxChars: 40, budgetPercent: 50 }) });
+  assert.equal(
+    unicode.relatedSummaries?.parents[0]?.lines[0]?.description,
+    "a".repeat(39),
+    "a character limit never emits half an emoji",
+  );
+
+  for (const child of [entry("child", { constant: true }), entry("child", { family: "location" })]) {
+    Object.assign(child, {
+      selective: true,
+      secondaryKeys: ["secret"],
+      description: "Hidden description",
+      content: "x".repeat(4000),
+      relationships: { anchor: "located_in" },
+    });
+    const result = run([entries[0]!, child], {
+      activeLocationText: "child",
+      tokenBudget: 200,
+      maxOneHop: 0,
+      relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    });
+    assert.equal(
+      result.relatedSummaries?.usedTokens,
+      0,
+      "constant/location alone cannot satisfy a selective child's secondary condition",
+    );
+  }
+
+  const aliases = [
+    entry("anchor", { constant: true }),
+    entry("a", { relationships: { "char:x": "represents", "persona:y": "represents" } }),
+    entry("b", { relationships: { "persona:y": "represents", "char:z": "represents" } }),
+    entry("s", { relationships: { "char:z": "represents" } }),
+    entry("child", { description: "Safe child", relationships: { anchor: "located_in", s: "needs" } }),
+  ];
+  const chained = run(aliases, {
+    activeCharacterIds: ["x"],
+    maxOneHop: 0,
+    tokenBudget: 400,
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  });
+  assert.equal(chained.relatedSummaries?.parents[0]?.lines.length, 1);
+  assert.equal(
+    finalizeRelatedSummaries(JSON.parse(JSON.stringify(chained)), payloadOf(aliases)).relatedSummaries?.usedTokens,
+    chained.relatedSummaries?.usedTokens,
+    "late cleanup follows the same transitive alias closure",
+  );
+  const excluded = { ...chained, needsActiveRefs: ["char:x"], summaryExcludedAliasRefs: ["lore:s"] };
+  assert.equal(
+    finalizeRelatedSummaries(excluded, payloadOf(aliases)).relatedSummaries?.usedTokens,
+    0,
+    "a deferred gated stub cannot reappear through its represented card",
+  );
+}
+
 function main() {
+  reviewEdgeCases();
   offIsExact();
   unusedReserveIsRefunded();
   refundPreservesGroupPriority();

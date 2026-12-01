@@ -1284,7 +1284,7 @@ export function simulateLorebookRetrieval(
   const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
   const summarySettings = input.relatedSummaries ? normalizeRelatedSummarySettings(input.relatedSummaries) : null;
-  const summariesEnabled = summarySettings?.enabled === true;
+  const summariesEnabled = summarySettings?.enabled === true && summarySettings.relations.length > 0;
   const summaryShare =
     summariesEnabled && summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
   const baseBudget =
@@ -1414,7 +1414,11 @@ export function simulateLorebookRetrieval(
       eligibleRefs: eligibleSet,
       entriesByRef,
       activeRefs: expandActiveRefs([...baseActiveRefs, ...activated.map((item) => item.entry.ref)]),
-      directCandidateRefs: new Set(directCandidates.keys()),
+      keywordCandidateRefs: new Set(
+        [...directCandidates]
+          .filter(([, candidate]) => candidate.reasons.some((reason) => reason.kind === "keyword"))
+          .map(([ref]) => ref),
+      ),
       relevanceOf: (ref) =>
         directCandidates.get(ref)?.score ??
         oneHopByRef.get(ref)?.score ??
@@ -1440,9 +1444,13 @@ export function simulateLorebookRetrieval(
     );
     let oneHopCount = activated.filter((item) => item.tier === "graph_1hop").length;
     const refillGroups = new Map<string, typeof orderedPool>();
-    for (const candidate of orderedPool) {
+    for (const candidate of summarySettings.budgetMode === "reserved" ? orderedPool : []) {
       const group = candidate.entry.group?.trim().toLowerCase();
-      if (group) refillGroups.set(group, [...(refillGroups.get(group) ?? []), candidate]);
+      if (group) {
+        let members = refillGroups.get(group);
+        if (!members) refillGroups.set(group, (members = []));
+        members.push(candidate);
+      }
     }
     for (const candidates of refillGroups.values()) candidates.sort(compareMutexCandidates);
     let addedInRefill = summarySettings.budgetMode === "reserved";
@@ -1520,5 +1528,11 @@ export function simulateLorebookRetrieval(
     bookTokenBudgets: Object.fromEntries(bookBudgetsById),
     maxOneHop,
     ...(summaryInfo ? { relatedSummaries: summaryInfo } : {}),
+    ...(summaryInfo
+      ? {
+          summaryAliasGroups: [...stubToEntities].map(([stubRef, entityRefs]) => ({ stubRef, entityRefs })),
+          summaryExcludedAliasRefs: [...deferredCardSeeds.keys()],
+        }
+      : {}),
   };
 }

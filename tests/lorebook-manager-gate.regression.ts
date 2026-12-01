@@ -4,6 +4,7 @@
  * (`CapabilityDecisionResult`, `CapabilityLanguageModelCompletion`), the 3a lesson.
  */
 import assert from "node:assert/strict";
+import { finalizeRelatedSummaries } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
 import type {
   LmEntryNode,
   LmRetrievalActivatedItem,
@@ -634,7 +635,77 @@ async function liveCase() {
   }
 }
 
+async function summaryRefundFallbackCase() {
+  resetGateVerdicts();
+  const release = configureLorebookManagerRuntime(
+    baseRuntime({
+      decisions: {
+        async evaluate() {
+          return { model: "fake", answers: { e1: 0 }, choices: {}, threshold: 0.6 };
+        },
+      },
+    }),
+  );
+  try {
+    const parent = item("parent", "Parent", ["constant"], 60);
+    parent.injectedContent = parent.entry.content + "\nRelated entries: hidden child";
+    const winner = item("winner", "Winner", ["semantic"], 30);
+    winner.entry.group = "choice";
+    const fallback = item("fallback", "Fallback", ["keyword"], 55);
+    fallback.entry.group = "choice";
+    const child = entry("child", "Child", "Hidden child");
+    child.relationships = { winner: "needs" };
+    const result = stage1([parent, winner]);
+    result.tokenBudget = 100;
+    result.bookTokenBudgets = { book: 100 };
+    result.relatedSummaries = {
+      allocatedTokens: 20,
+      usedTokens: 20,
+      parents: [
+        {
+          parentRef: parent.entry.ref,
+          baseTokens: 40,
+          tokens: 60,
+          lines: [
+            {
+              childRef: child.ref,
+              name: child.name,
+              categoryId: "lore",
+              categoryLabel: "Lore",
+              description: child.description,
+            },
+          ],
+        },
+      ],
+    };
+    result.suppressed = [
+      { entry: fallback.entry, tokens: 55, reason: "group_excluded", detail: "winner", candidate: fallback },
+    ];
+    const payload = {
+      nodes: [parent.entry, winner.entry, fallback.entry, child],
+      lorebooks: [],
+      explicitEdges: [],
+      mentionEdges: [],
+      danglingRelationshipCount: 0,
+    };
+    const outcome = await runStage2Gate(decision, result, context({ chatId: "summary-refund" }), (value) =>
+      finalizeRelatedSummaries(value, payload),
+    );
+    assert.deepEqual(
+      outcome.result.activated.map((row) => row.entry.id),
+      ["parent", "fallback"],
+      "invalid summaries release total and book space before group fallback selection",
+    );
+    assert.equal(outcome.result.totalTokens, 95);
+    assert.equal(outcome.result.relatedSummaries?.usedTokens, 0);
+  } finally {
+    release();
+    resetGateVerdicts();
+  }
+}
+
 async function main() {
+  await summaryRefundFallbackCase();
   await unitCases();
   await liveCase();
   console.log("lorebook-manager gate regression passed");

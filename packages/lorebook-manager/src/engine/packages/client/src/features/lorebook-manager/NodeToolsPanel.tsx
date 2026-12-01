@@ -167,7 +167,8 @@ export function NodeToolsPanel({
               {planQuery.data ? (
                 <div className="space-y-1">
                   <p>
-                    {planQuery.data.entries.length} entries · up to {planQuery.data.estimatedCalls} model calls
+                    {planQuery.data.entries.length} {planQuery.data.entries.length === 1 ? "entry" : "entries"} · up to{" "}
+                    {planQuery.data.estimatedCalls} model {planQuery.data.estimatedCalls === 1 ? "call" : "calls"}
                     {planQuery.data.truncated ? " · neighborhood capped" : ""}
                   </p>
                   <details>

@@ -234,6 +234,7 @@ async function main() {
   const systems: string[] = [];
   let answer: (prompt: string) => string = () => '{"entries": []}';
   let blockNext = false;
+  let beforeAnswer: (() => Promise<void>) | null = null;
   const characters = [{ id: "hero", data: { name: "Hero", description: "The card." }, comment: "" }];
   const runtime: LorebookManagerRuntimeHost = {
     logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -244,6 +245,9 @@ async function main() {
           connectionId: "fake-connection",
           model: "fake-model",
           async chatComplete(chat, options) {
+            const before = beforeAnswer;
+            beforeAnswer = null;
+            await before?.();
             const prompt = chat.find((message) => message.role === "user")?.content ?? "";
             prompts.push(prompt);
             systems.push(chat.find((message) => message.role === "system")?.content ?? "");
@@ -600,6 +604,29 @@ async function main() {
     const redo = await redoLastScribe(hubCompendium.id);
     assert.equal(redo.status, "nothing_to_do");
     assert.equal(redo.detail, "No batch to redo yet", "ordinary Redo never converts a node tool into a full tidy run");
+    await saveSettings(documents, { scribe: { batchSize: 20 } });
+    beforeAnswer = () => saveSettings(documents, { scribe: { batchSize: 5 } }).then(() => undefined);
+    const frozenStart = prompts.length;
+    answer = linkAnswer;
+    const frozenBatch = await startNodeToolJob({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "weaver",
+      includeNeighbors: true,
+    });
+    await waitForJob(frozenBatch.id, (job) => job.status === "done");
+    const frozenPrompts = prompts.slice(frozenStart).filter(isLinksPrompt);
+    assert.equal(frozenPrompts.length, 2);
+    assert.equal(
+      [...frozenPrompts[1]!.matchAll(/\[e\d+\]/gu)].length,
+      6,
+      "changing ordinary batch size mid-job never drops planned neighbors",
+    );
+    assert.match(
+      frozenPrompts[1]!,
+      /\[e7\] Witness/u,
+      "the final neighbor is still processed; a source with no unlinked targets needs no model block",
+    );
     console.log("lorebook-manager node tools regression: ok");
   } finally {
     blockNext = false;

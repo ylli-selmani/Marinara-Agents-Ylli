@@ -24,12 +24,14 @@ import {
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/scribe-weaver.js";
 import {
   getNodeToolJob,
+  getActiveNodeToolJob,
   planNodeTool,
   startNodeToolJob,
   stopNodeToolJob,
   stopNodeTools,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/node-tools.js";
 import { lorebookManagerRoutes } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
+import { runInBackgroundQueue } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/loresmith.js";
 import {
   createProposal,
   listProposals,
@@ -474,6 +476,15 @@ async function main() {
       includeNeighbors: false,
     });
     await waitForJob(running.id, (job) => job.currentEntryNames.length === 1);
+    assert.equal(
+      getActiveNodeToolJob()?.id,
+      running.id,
+      "the active job is discoverable without its Compendium or tab storage",
+    );
+    const liveRoutes = captureRoutes();
+    await lorebookManagerRoutes(liveRoutes.app as never);
+    const discovered = (await liveRoutes.call("GET", "/node-tools/active")) as { job: LmNodeToolJob };
+    assert.equal(discovered.job.id, running.id);
     await assert.rejects(
       startNodeToolJob({
         compendiumId: compendium.id,
@@ -492,6 +503,7 @@ async function main() {
     const stoppedAgain = stopNodeToolJob(running.id);
     assert.equal(stoppedAgain.status, "cancelled", "stop is idempotent on a terminal job");
     assert.equal(stoppedAgain.finishedAt, cancelled.finishedAt);
+    assert.equal(getActiveNodeToolJob(), null);
     assert.equal(
       (await listProposals(documents, "pending")).find((proposal) => proposal.id === oldPending.id)?.status,
       "pending",
@@ -541,6 +553,14 @@ async function main() {
           content: "Hero stands ready.",
           relationships: { "char:hero": "represents" },
         },
+        {
+          id: "friend",
+          name: "Friend",
+          keys: ["Friend"],
+          description: "An ally",
+          content: "An ally.",
+          relationships: { "char:hero": "ally_of" },
+        },
       ],
     });
     const castCompendium = await createCompendium(documents, {
@@ -555,6 +575,28 @@ async function main() {
       includeNeighbors: false,
     });
     assert.equal(cardPlan.rootRef, "lore:linked-hero");
+    const cardRootNeighbors = await planNodeTool({
+      compendiumId: castCompendium.id,
+      rootRef: "char:hero",
+      mode: "weaver",
+      includeNeighbors: true,
+    });
+    assert.deepEqual(
+      cardRootNeighbors.entries.map((item) => item.id),
+      ["linked-hero", "friend"],
+      "card roots retain edges incident to the represented card",
+    );
+    const cardNeighborPlan = await planNodeTool({
+      compendiumId: castCompendium.id,
+      rootRef: "lore:friend",
+      mode: "weaver",
+      includeNeighbors: true,
+    });
+    assert.deepEqual(
+      cardNeighborPlan.entries.map((item) => item.id),
+      ["friend", "linked-hero"],
+      "card neighbors resolve to their in-scope linked lore entries",
+    );
     await assert.rejects(
       planNodeTool({
         compendiumId: castCompendium.id,
@@ -621,6 +663,49 @@ async function main() {
     const redo = await redoLastScribe(hubCompendium.id);
     assert.equal(redo.status, "nothing_to_do");
     assert.equal(redo.detail, "No batch to redo yet", "ordinary Redo never converts a node tool into a full tidy run");
+    let releaseQueue!: () => void;
+    const heldQueue = runInBackgroundQueue(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseQueue = resolve;
+        }),
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const lockedAfterPlan = await startNodeToolJob({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "weaver",
+      includeNeighbors: false,
+    });
+    entry("root").locked = true;
+    releaseQueue();
+    await heldQueue;
+    const skippedJob = await waitForJob(lockedAfterPlan.id, (job) => job.status === "done");
+    entry("root").locked = false;
+    assert.equal(skippedJob.completedEntries, 0, "a source locked after planning is not reported as processed");
+    assert.equal(skippedJob.skippedEntries, 1);
+    assert.match(skippedJob.detail ?? "", /Skipped 1/u);
+    const savedCreate = documents.create;
+    let stopAfterSaving = true;
+    documents.create = async (input) => {
+      const created = await savedCreate(input);
+      if (stopAfterSaving && input.kind === "proposal") {
+        stopAfterSaving = false;
+        stopNodeToolJob(getActiveNodeToolJob()!.id);
+      }
+      return created;
+    };
+    answer = linkAnswer;
+    const saveRace = await startNodeToolJob({
+      compendiumId: compendium.id,
+      rootRef: "lore:root",
+      mode: "weaver",
+      includeNeighbors: false,
+    });
+    const savedThenStopped = await waitForJob(saveRace.id, (job) => job.status === "cancelled");
+    documents.create = savedCreate;
+    assert.equal(savedThenStopped.proposalCount, 1, "Stop during persistence still reports saved suggestions");
+    assert.equal(savedThenStopped.completedEntries, 1);
     await saveSettings(documents, { scribe: { batchSize: 20 } });
     beforeAnswer = () => saveSettings(documents, { scribe: { batchSize: 5 } }).then(() => undefined);
     const frozenStart = prompts.length;

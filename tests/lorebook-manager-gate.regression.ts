@@ -698,6 +698,31 @@ async function summaryRefundFallbackCase() {
     );
     assert.equal(outcome.result.totalTokens, 95);
     assert.equal(outcome.result.relatedSummaries?.usedTokens, 0);
+    winner.entry.relationships = { "char:hero": "represents" };
+    const sibling = item("sibling", "Sibling", ["keyword"], 5);
+    sibling.entry.relationships = { "char:hero": "represents" };
+    const aliasResult = {
+      ...result,
+      activated: [parent, winner, sibling],
+      suppressed: [],
+      tokenBudget: 200,
+      totalTokens: 95,
+      summaryAliasGroups: [
+        { stubRef: winner.entry.ref, entityRefs: ["char:hero"] },
+        { stubRef: sibling.entry.ref, entityRefs: ["char:hero"] },
+      ],
+    };
+    const aliasOutcome = await runStage2Gate(
+      decision,
+      aliasResult,
+      context({ chatId: "summary-alias-drop" }),
+      (value) => finalizeRelatedSummaries(value, { ...payload, nodes: [...payload.nodes, sibling.entry] }),
+    );
+    assert.equal(
+      aliasOutcome.result.relatedSummaries?.usedTokens,
+      0,
+      "a retained sibling alias cannot resurrect a prerequisite explicitly rejected by the Librarian",
+    );
   } finally {
     release();
     resetGateVerdicts();

@@ -2,7 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import type { LmNodeToolJob, LmNodeToolMode } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { fetchNodeTool, lmQueryKeys, NodeToolJobMissingError, planNodeTool, startNodeTool, stopNodeTool } from "./api";
+import {
+  fetchActiveNodeTool,
+  fetchNodeTool,
+  lmQueryKeys,
+  NodeToolJobMissingError,
+  planNodeTool,
+  startNodeTool,
+  stopNodeTool,
+} from "./api";
 
 // Inspector actions and LoresmithActivity's job card supply the existing chrome and progress pattern.
 const running = (job: LmNodeToolJob | undefined) => job?.status === "running" || job?.status === "queued";
@@ -40,6 +48,14 @@ export function NodeToolsPanel({
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const jobKey = ["lorebook-manager", "node-tool-job", jobId] as const;
+  const activeKey = ["lorebook-manager", "node-tool-active"] as const;
+  const activeQuery = useQuery({
+    queryKey: activeKey,
+    queryFn: fetchActiveNodeTool,
+    enabled: open,
+    refetchInterval: open ? 2500 : false,
+    retry: false,
+  });
   const jobQuery = useQuery({
     queryKey: jobKey,
     queryFn: () => fetchNodeTool(jobId!),
@@ -48,7 +64,14 @@ export function NodeToolsPanel({
       query.state.error instanceof NodeToolJobMissingError ? false : running(query.state.data) ? 1500 : false,
     retry: false,
   });
-  const job = jobQuery.data;
+  const job = activeQuery.data ?? jobQuery.data;
+  useEffect(() => {
+    const active = activeQuery.data;
+    if (!active || active.id === jobId) return;
+    rememberJob(active.compendiumId, active.id);
+    queryClient.setQueryData(["lorebook-manager", "node-tool-job", active.id], active);
+    setJobId(active.id);
+  }, [activeQuery.data, jobId, queryClient]);
   const busy = running(job);
   const input = { compendiumId, rootRef, mode, includeNeighbors };
   const planQuery = useQuery({
@@ -74,20 +97,25 @@ export function NodeToolsPanel({
     try {
       const next = await startNodeTool(input);
       queryClient.setQueryData(["lorebook-manager", "node-tool-job", next.id], next);
+      queryClient.setQueryData(activeKey, next);
       rememberJob(compendiumId, next.id);
       setJobId(next.id);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not start this tool");
+      void activeQuery.refetch();
     } finally {
       setChanging(false);
     }
   };
   const stop = async () => {
-    if (!jobId) return;
+    const stopId = job?.id ?? jobId;
+    if (!stopId) return;
     setChanging(true);
     setError(null);
     try {
-      queryClient.setQueryData(jobKey, await stopNodeTool(jobId));
+      const next = await stopNodeTool(stopId);
+      queryClient.setQueryData(["lorebook-manager", "node-tool-job", stopId], next);
+      queryClient.setQueryData(activeKey, running(next) ? next : null);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not stop this tool");
     } finally {
@@ -112,6 +140,25 @@ export function NodeToolsPanel({
             Revisit this entry even after tidying. Suggestions go to Review; existing suggestions stay there.
           </p>
           {locked ? <p>This entry is locked. Unlock it in the lorebook editor to run these tools.</p> : null}
+          {job ? (
+            <p className="break-words font-medium">
+              {job.mode === "weaver" ? "Find links" : "Tidy & link"} for {job.entries[0]?.name ?? "the selected entry"}
+              {job.compendiumId !== compendiumId ? " (another Compendium)" : ""}
+            </p>
+          ) : null}
+          {activeQuery.isError ? (
+            <div role="alert">
+              <p>Could not check running jobs: {activeQuery.error.message}</p>
+              <button
+                type="button"
+                className="mari-chrome-control"
+                style={{ minHeight: 44, paddingInline: 12 }}
+                onClick={() => void activeQuery.refetch()}
+              >
+                Find running job
+              </button>
+            </div>
+          ) : null}
           {busy && job ? (
             <div className="space-y-2" role="status" aria-live="polite">
               <p>
@@ -206,7 +253,9 @@ export function NodeToolsPanel({
                   !planQuery.data ||
                   planQuery.isError ||
                   planQuery.isFetching ||
-                  Boolean(jobId && (jobQuery.isPending || jobQuery.isError))
+                  Boolean(jobId && (jobQuery.isPending || jobQuery.isError)) ||
+                  activeQuery.isPending ||
+                  activeQuery.isError
                 }
                 onClick={() => void start()}
               >

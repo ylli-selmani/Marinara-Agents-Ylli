@@ -1054,19 +1054,23 @@ export async function runScribeWeaver(
       targets.push(target);
     };
     if (targeted) {
+      const sourceRefs = new Set([
+        entry.ref,
+        ...representedEntityRefs(entry.relationships).map((entity) => entity.ref),
+      ]);
       // Node tools: every explicit neighbour either way, then all outgoing and incoming mentions (not only rosters).
       for (const edge of payload.explicitEdges) {
         if (seen.size >= targetCap) break;
-        if (edge.sourceRef === entry.ref) offer(edge.targetRef);
-        if (edge.targetRef === entry.ref) offer(edge.sourceRef);
+        if (sourceRefs.has(edge.sourceRef)) offer(edge.targetRef);
+        if (sourceRefs.has(edge.targetRef)) offer(edge.sourceRef);
       }
       for (const edge of payload.mentionEdges) {
         if (seen.size >= targetCap) break;
-        if (edge.sourceRef === entry.ref) offer(edge.targetRef);
+        if (sourceRefs.has(edge.sourceRef)) offer(edge.targetRef);
       }
       for (const edge of payload.mentionEdges) {
         if (seen.size >= targetCap) break;
-        if (edge.targetRef === entry.ref) offer(edge.sourceRef);
+        if (sourceRefs.has(edge.targetRef)) offer(edge.sourceRef);
       }
     } else {
       // Outgoing mentions, place/faction rosters mentioning this entry, entries named by its keys, and semantic neighbors.

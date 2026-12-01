@@ -394,7 +394,7 @@ function activeRefsAfterStage2(result: LmRetrievalResult, payload: LmGraphPayloa
   const disabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled === false).map((book) => book.id));
   const stubToEntities = new Map<string, string[]>();
   const entityToStubs = new Map<string, string[]>();
-  const excluded = new Set(result.summaryExcludedAliasRefs ?? []);
+  const excluded = new Set([...(result.summaryExcludedAliasRefs ?? []), ...(result.summaryRejectedRefs ?? [])]);
   const aliases =
     result.summaryAliasGroups ??
     payload.nodes.flatMap((node) => {
@@ -463,6 +463,7 @@ export function finalizeRelatedSummaries(
     const lines = parent.lines.filter((line) => {
       const child = entriesByRef.get(line.childRef);
       if (!child) return false;
+      if (result.summaryRejectedRefs?.includes(child.ref)) return false;
       if (activatedByRef.has(child.ref)) return false;
       if (child.group?.trim()) return false;
       return needsSatisfied(child, active);

@@ -354,7 +354,13 @@ function withoutRejected(
     .filter((item) => item.reason === "group_excluded" && item.candidate)
     .map((item) => item.candidate!)
     .sort(compareMutexCandidates);
-  let retained = finalize({ ...result, activated });
+  let retained = finalize({
+    ...result,
+    activated,
+    ...(result.relatedSummaries
+      ? { summaryRejectedRefs: [...new Set([...(result.summaryRejectedRefs ?? []), ...gone])] }
+      : {}),
+  });
   activated = retained.activated;
   for (const fallback of fallbacks) {
     const group = groupKey(fallback);

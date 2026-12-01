@@ -52,7 +52,7 @@ import {
 } from "./scribe-weaver.js";
 import { refreshLiveClaimsSafely } from "./live-claims.js";
 import { clearLiveRuns, listLiveRuns } from "./live-retrieval.js";
-import { getNodeToolJob, planNodeTool, startNodeToolJob, stopNodeToolJob } from "./node-tools.js";
+import { getActiveNodeToolJob, getNodeToolJob, planNodeTool, startNodeToolJob, stopNodeToolJob } from "./node-tools.js";
 import { applyProposal, dismissProposal, listProposals, undoProposal } from "./proposals-store.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { getSettings, resetSettings, saveSettings, type SaveSettingsInput } from "./settings-store.js";
@@ -850,6 +850,14 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const job = getNodeToolJob(jobId);
       if (!job) throw new CompendiumStoreError("Node tools job not found", 404);
       return { job };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.get("/node-tools/active", async (_request, reply) => {
+    try {
+      return { job: getActiveNodeToolJob() };
     } catch (error) {
       return sendRouteError(reply, error);
     }

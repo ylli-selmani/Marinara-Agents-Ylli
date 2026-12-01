@@ -397,6 +397,10 @@ export async function fetchNodeTool(jobId: string): Promise<LmNodeToolJob> {
 /** Only an expired or restarted job may be forgotten; a transient status failure must retain its Stop handle. */
 export class NodeToolJobMissingError extends Error {}
 
+export async function fetchActiveNodeTool(): Promise<LmNodeToolJob | null> {
+  return (await readJson<{ job: LmNodeToolJob | null }>("/node-tools/active")).job;
+}
+
 /** Tidy entries: one Scribe & Weaver batch over a Compendium's books. */
 export async function runScribeApi(
   compendiumId: string,

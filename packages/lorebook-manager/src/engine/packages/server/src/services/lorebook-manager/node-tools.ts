@@ -133,13 +133,22 @@ function neighbourEntries(
   enabledBooks: ReadonlySet<string>,
 ): LmEntryNode[] {
   const connected = new Set<string>();
+  const rootRefs = new Set([root.ref, ...representedEntityRefs(root.relationships).map((entity) => entity.ref)]);
   for (const edge of [...payload.explicitEdges, ...payload.mentionEdges]) {
-    if (edge.sourceRef === root.ref && edge.targetRef !== root.ref) connected.add(edge.targetRef);
-    if (edge.targetRef === root.ref && edge.sourceRef !== root.ref) connected.add(edge.sourceRef);
+    if (rootRefs.has(edge.sourceRef) && !rootRefs.has(edge.targetRef)) connected.add(edge.targetRef);
+    if (rootRefs.has(edge.targetRef) && !rootRefs.has(edge.sourceRef)) connected.add(edge.sourceRef);
+  }
+  // A card/persona neighbor is processed through its linked lore entry, just like a card/persona root.
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore" || !eligibleSource(node, compendiumBooks, enabledBooks)) continue;
+    if (representedEntityRefs(node.relationships).some((entity) => connected.has(entity.ref))) connected.add(node.ref);
   }
   return payload.nodes.filter(
     (node): node is LmEntryNode =>
-      node.nodeType === "lore" && connected.has(node.ref) && eligibleSource(node, compendiumBooks, enabledBooks),
+      node.nodeType === "lore" &&
+      node.ref !== root.ref &&
+      connected.has(node.ref) &&
+      eligibleSource(node, compendiumBooks, enabledBooks),
   );
 }
 
@@ -213,6 +222,13 @@ async function executeJob(state: NodeToolJobState, plan: LmNodeToolPlan): Promis
       mode: job.mode,
       signal: state.controller.signal,
     });
+    // A Stop arriving during persistence must still report the batch whose suggestions were saved.
+    if (outcome.status === "done" || outcome.status === "nothing_to_do") {
+      const processed = outcome.run?.entryCount ?? 0;
+      job.completedEntries += processed;
+      job.skippedEntries += Math.max(0, batch.length - processed);
+      job.proposalCount += outcome.run?.proposals ?? 0;
+    }
     if (state.stopRequested || state.controller.signal.aborted) {
       settle(state, "cancelled", "Stopped");
       return;
@@ -221,10 +237,12 @@ async function executeJob(state: NodeToolJobState, plan: LmNodeToolPlan): Promis
       settle(state, "failed", outcome.run?.detail ?? `The run ended ${outcome.status}`);
       return;
     }
-    job.completedEntries += batch.length;
-    job.proposalCount += outcome.run?.proposals ?? 0;
   }
-  settle(state, "done", null);
+  settle(
+    state,
+    "done",
+    job.skippedEntries > 0 ? `Skipped ${job.skippedEntries} entries that became unavailable` : null,
+  );
 }
 
 /** Freeze a fresh plan as a job and return its first snapshot immediately; the queue does the model work. */
@@ -243,6 +261,7 @@ export async function startNodeToolJob(input: NodeToolInput): Promise<LmNodeTool
     status: "queued",
     entries: plan.entries,
     completedEntries: 0,
+    skippedEntries: 0,
     proposalCount: 0,
     currentEntryNames: [],
     detail: null,
@@ -264,6 +283,12 @@ export async function startNodeToolJob(input: NodeToolInput): Promise<LmNodeTool
 /** One job snapshot, or null for an id this process does not know (or already pruned). */
 export function getNodeToolJob(jobId: string): LmNodeToolJob | null {
   const state = jobs.get(jobId.trim());
+  return state ? cloneJob(state.job) : null;
+}
+
+/** Global discovery keeps the single active job stoppable across tabs and Compendiums. */
+export function getActiveNodeToolJob(): LmNodeToolJob | null {
+  const state = activeJob();
   return state ? cloneJob(state.job) : null;
 }
 

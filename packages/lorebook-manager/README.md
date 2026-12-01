@@ -33,7 +33,7 @@ The default is this entry only. **Include linked and mentioned neighbors** adds 
 
 Targets use saved descriptions or short content excerpts when descriptions are missing. Suggestions go to **Review** and existing waiting suggestions remain intact. Weaver alone does not mark entries as tidied by Scribe. Locked or disabled sources are excluded.
 
-The panel shows progress and **Stop tool** while work runs. Stopping aborts the current request and prevents later batches; suggestions from completed batches remain in Review. Only one node job runs at a time. Jobs are held in memory: a server restart ends them, while already saved suggestions remain available.
+The panel shows progress and **Stop tool** while work runs. Open it from any eligible entry to find the running job, including one started in another tab or Compendium; its original entry is named in the status. Entries that become unavailable are reported separately as skipped. Stopping aborts the current request and prevents later batches; suggestions from completed batches remain in Review. Only one node job runs at a time. Jobs are held in memory: a server restart ends them, while already saved suggestions remain available.
 
 ## Settings for each world
 

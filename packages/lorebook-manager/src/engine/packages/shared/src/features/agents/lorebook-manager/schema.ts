@@ -248,6 +248,7 @@ export interface LmRetrievalResult {
   /** Stage 1's scoped represents closure and deferred stubs, reused by summary cleanup after Stage 2. */
   summaryAliasGroups?: Array<{ stubRef: string; entityRefs: string[] }>;
   summaryExcludedAliasRefs?: string[];
+  summaryRejectedRefs?: string[];
 }
 
 /** Recall: what live retrieval and Simulate use. Defaults live in the Settings tab; a Compendium may override any field. */
@@ -578,6 +579,7 @@ export interface LmNodeToolJob {
   status: "queued" | "running" | "done" | "cancelled" | "failed";
   entries: Array<{ id: string; ref: string; name: string }>;
   completedEntries: number;
+  skippedEntries: number;
   proposalCount: number;
   currentEntryNames: string[];
   detail: string | null;

@@ -570,6 +570,17 @@ export interface LmFillOptions {
   model: boolean;
   /** Also suggest better values for lines that already have one (each applies only while it still reads the old value). */
   replaceFilled: boolean;
+  /** Create & fill (D3b-3): the new entry as typed in New entry. Its card waits in Review; nothing is written before Apply. */
+  create?: LmFillCreate | null;
+}
+
+/** A new entry for Create & fill: name, category (tag) and book, plus typed keys and summary kept as typed. */
+export interface LmFillCreate {
+  lorebookId: string;
+  name: string;
+  tag: string;
+  keys: string[];
+  description: string;
 }
 
 export interface LmFillSourceState {

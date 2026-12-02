@@ -290,8 +290,10 @@ async function main() {
       async listPersonas() {
         return [];
       },
-      async createLorebookEntry() {
-        throw new Error("Fill entry never creates an entry");
+      async createLorebookEntry(lorebookId, data) {
+        const id = `created${entries.length}`;
+        entries.push({ id, ...data });
+        return { id, lorebookId, data: { id, ...data } };
       },
       async updateLorebookEntry(entryId, patch) {
         const target = entries.find((candidate) => candidate.id === entryId);
@@ -675,6 +677,192 @@ async function main() {
         ["c3", "2026-12-02T11:00:00.000Z"],
         ["c1", null],
       ],
+    );
+
+    // ── Create & fill (D3b-3): a new entry from the chat or the model, as one create card. ──
+    chatMessages.c1!.splice(
+      3,
+      0,
+      message("m4", "user", "The Ferry Inn by the river is run by Ilsa; it has three rooms."),
+    );
+    const create = (name: string, extra: Partial<NonNullable<LmFillOptions["create"]>> = {}) => ({
+      lorebookId: "vale",
+      name,
+      tag: "location",
+      keys: [] as string[],
+      description: "",
+      ...extra,
+    });
+    const createPlan = (fill: LmFillOptions) =>
+      planNodeTool({ compendiumId: compendium.id, rootRef: "new", mode: "fill", includeNeighbors: false, fill });
+    const createJob = async (fill: LmFillOptions) =>
+      waitForJob(
+        (
+          await startNodeToolJob({
+            compendiumId: compendium.id,
+            rootRef: "new",
+            mode: "fill",
+            includeNeighbors: false,
+            fill,
+          })
+        ).id,
+      );
+    const pendingCreates = async () =>
+      (await listProposals(documents, "pending")).filter((proposal) => proposal.kind === "create_entry");
+
+    const inn = await createPlan(options({ chatId: "c1", create: create("Ferry Inn", { keys: ["Inn"] }) }));
+    assert.equal(inn.rootRef, "new");
+    assert.deepEqual(inn.entries, [{ id: "", ref: "lore:", name: "Ferry Inn" }]);
+    const innFill = inn.fill!;
+    assert.equal(innFill.blocked, null);
+    assert.equal(innFill.sheet, "sheet", "a location gets its sheet");
+    const template = innFill.missingFields;
+    assert.ok(template.length >= 3, "a new entry misses its whole sheet");
+    assert.deepEqual(
+      innFill.sources.map((item) => item.detail),
+      ["A new entry has no card", "1 message mentions it in “Harvest chat”", "A new entry has no links yet", "Off"],
+    );
+    // The same name as an entry, a key of one, or a typed key naming one stops it before any call.
+    const callsBeforeCreate = prompts.length;
+    assert.match(
+      (await createPlan(options({ model: true, create: create("old mill") }))).fill!.blocked ?? "",
+      /“Old Mill” already exists in Lowvale: use Fill entry on it instead/u,
+    );
+    assert.match(
+      (await createPlan(options({ model: true, create: create("Mill House", { keys: ["Old Mill"] }) }))).fill!
+        .blocked ?? "",
+      /“Old Mill” already exists/u,
+    );
+    await assert.rejects(
+      createPlan(options({ model: true, create: create("Ferry Inn", { lorebookId: "elsewhere" }) })),
+      /isn't in this Compendium/u,
+    );
+    await assert.rejects(
+      planNodeTool({
+        compendiumId: compendium.id,
+        rootRef: "new",
+        mode: "fill",
+        includeNeighbors: false,
+        fill: options(),
+      }),
+      /needs a name and a lorebook/u,
+    );
+    await assert.rejects(
+      planNodeTool({ compendiumId: compendium.id, rootRef: "new", mode: "duo", includeNeighbors: false }),
+      /Only Fill entry can create an entry/u,
+    );
+    assert.equal(
+      (await createPlan(options({ create: create("Ferry Inn") }))).fill!.blocked,
+      "Nothing to fill from: A new entry has no links yet",
+      "no chat and no outside knowledge: nothing to fill from",
+    );
+    assert.equal(prompts.length, callsBeforeCreate, "plans never call the model");
+
+    // The card: grounded lines in template order, typed keys first, the summary from the fill.
+    fillAnswer = () => ({
+      description: "An inn by the river, run by Ilsa.",
+      fields: [
+        { field: template[2], value: "Dragons" },
+        { field: template[1], value: "Ilsa" },
+        { field: template[0], value: "Inn" },
+      ],
+      addKeys: ["Ferry Inn", "Riverside Inn"],
+    });
+    const innJob = await createJob(options({ chatId: "c1", create: create("Ferry Inn", { keys: ["Inn"] }) }));
+    assert.equal(innJob.status, "done", innJob.detail ?? "");
+    assert.equal(innJob.proposalCount, 1);
+    assert.match(innJob.detail ?? "", new RegExp(`left out ${template[2]} \\(not in the sources\\)`, "u"));
+    const innPrompt = prompts.at(-1)!;
+    assert.match(innPrompt, /name: Ferry Inn\ndescription: \(none\)\nkeys: Ferry Inn, Inn/u);
+    assert.match(innPrompt, /<chat>[\s\S]*The Ferry Inn by the river is run by Ilsa/u);
+    assert.equal(/<card>|<linked>/u.test(innPrompt), false, "a new entry sends no card and no links");
+    const [innCard] = await pendingCreates();
+    assert.ok(innCard);
+    assert.deepEqual(
+      [innCard.kind, innCard.source, innCard.fill, innCard.lorebookId, innCard.entryName, innCard.targetEntryId],
+      ["create_entry", "scribe_weaver", true, "vale", "Ferry Inn", null],
+    );
+    assert.deepEqual(innCard.patch, {
+      content: `${template[0]}: Inn\n${template[1]}: Ilsa`,
+      keys: ["Ferry Inn", "Inn"],
+      tag: "location",
+      description: "An inn by the river, run by Ilsa.",
+    });
+    assert.equal(innCard.reason, "Create & fill, from the chat “Harvest chat”");
+    assert.deepEqual((await listScribeRuns())[0]!.entryIds, [], "no entry id until Apply");
+    assert.equal(
+      entries.some((item) => item.name === "Ferry Inn"),
+      false,
+      "nothing is written before Apply",
+    );
+    // A create waiting in Review stops a second one of the same name.
+    assert.equal(
+      (await createPlan(options({ model: true, create: create("The Ferry Inn") }))).fill!.blocked,
+      "A suggestion to create “Ferry Inn” is already waiting in Review",
+    );
+
+    // Typed keys and summary stay as typed; nothing grounded makes no card.
+    fillAnswer = () => ({ description: "Something else.", fields: [{ field: template[0], value: "Cave" }] });
+    await createJob(
+      options({ model: true, create: create("Smugglers Cave", { keys: ["Cave"], description: "Typed summary." }) }),
+    );
+    const cave = (await pendingCreates()).find((proposal) => proposal.entryName === "Smugglers Cave")!;
+    assert.deepEqual([cave.patch.description, cave.patch.keys], ["Typed summary.", ["Smugglers Cave", "Cave"]]);
+    assert.equal(cave.reason, "Create & fill, from what the model knows");
+    fillAnswer = () => ({ fields: [{ field: template[0], value: "Unknown" }] });
+    const empty = await createJob(options({ model: true, create: create("Hidden Grotto") }));
+    assert.deepEqual([empty.status, empty.proposalCount], ["done", 0]);
+    assert.match(empty.detail ?? "", /^Nothing to write for “Hidden Grotto” from the sources; no card made/u);
+
+    // A same-name create that appears while the job waits in the queue stops it before the call.
+    let releaseCreate!: () => void;
+    const heldCreate = runInBackgroundQueue(() => new Promise<void>((resolve) => (releaseCreate = resolve)));
+    const bell = await startNodeToolJob({
+      compendiumId: compendium.id,
+      rootRef: "new",
+      mode: "fill",
+      includeNeighbors: false,
+      fill: options({ model: true, create: create("Bell Tower") }),
+    });
+    await createProposal(documents, {
+      kind: "create_entry",
+      lorebookId: "vale",
+      entryName: "Bell Tower",
+      patch: { content: "Type: Tower", keys: ["Bell Tower"] },
+      source: "loresmith",
+      compendiumId: compendium.id,
+    });
+    const callsBell = prompts.length;
+    releaseCreate();
+    await heldCreate;
+    const bellJob = await waitForJob(bell.id);
+    assert.deepEqual([bellJob.status, prompts.length], ["failed", callsBell]);
+    assert.match(bellJob.detail ?? "", /already waiting in Review/u);
+
+    // Free text: one rewrite as the content; a key the fill adds joins the typed ones.
+    fillAnswer = () => ({ content: "Crossing costs three coppers; Ilsa keeps the purse.", addKeys: ["Toll"] });
+    const toll = await createJob(options({ model: true, create: create("Ferry Toll", { tag: "lore" }) }));
+    assert.equal(toll.proposalCount, 1, toll.detail ?? "");
+    const tollCard = (await pendingCreates()).find((proposal) => proposal.entryName === "Ferry Toll")!;
+    assert.deepEqual(tollCard.patch, {
+      content: "Crossing costs three coppers; Ilsa keeps the purse.",
+      keys: ["Ferry Toll", "Toll"],
+      tag: "lore",
+    });
+    // A waiting create named by a typed key also stops it.
+    assert.match(
+      (await createPlan(options({ model: true, create: create("Bridge Fee", { keys: ["Ferry Toll"] }) }))).fill!
+        .blocked ?? "",
+      /“Ferry Toll” is already waiting/u,
+    );
+
+    // Apply writes the entry.
+    const created = await applyProposal(runtime, innCard.id);
+    assert.equal(created.status, "applied");
+    const innEntry = entries.find((item) => item.name === "Ferry Inn")!;
+    assert.deepEqual(
+      [innEntry.content, innEntry.tag, innEntry.keys],
+      [innCard.patch.content, "location", ["Ferry Inn", "Inn"]],
     );
 
     const allPending: LmProposal[] = await listProposals(documents, "pending");

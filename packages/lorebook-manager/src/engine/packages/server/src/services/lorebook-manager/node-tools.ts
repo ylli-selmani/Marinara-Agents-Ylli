@@ -5,6 +5,7 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import type {
   LmEntryNode,
+  LmFillCreate,
   LmFillOptions,
   LmNodeToolJob,
   LmNodeToolMode,
@@ -12,7 +13,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { CompendiumStoreError, getCompendium } from "./compendiums-store.js";
-import { gatherFill, normalizeFillOptions, runFill, type FillContext } from "./fill-entry.js";
+import { createFillRoot, gatherFill, normalizeFillOptions, runFill, type FillContext } from "./fill-entry.js";
 import { runInBackgroundQueue } from "./loresmith.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { compendiumGraph, runScribeWeaver } from "./scribe-weaver.js";
@@ -28,6 +29,8 @@ const MAX_NEIGHBOURS = 20;
 /** Neighbours per model call when the job doesn't say: small batches keep each call's links focused. */
 export const DEFAULT_NEIGHBOURS_PER_CALL = 5;
 const MAX_NEIGHBOURS_PER_CALL = MAX_NEIGHBOURS;
+/** Create & fill's root: the entry doesn't exist yet. */
+export const CREATE_ROOT_REF = "new";
 /** Terminal jobs kept for GET /job; the active one is never pruned. */
 const MAX_TERMINAL_JOBS = 20;
 
@@ -172,7 +175,12 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
   }
   if (input.mode === "fill") {
     // One entry, one call: neighbours never join a fill.
-    return { compendiumId, rootRef, mode: "fill", includeNeighbors: false, fill: normalizeFillOptions(input.fill) };
+    const fill = normalizeFillOptions(input.fill);
+    if (rootRef === CREATE_ROOT_REF && !fill.create) {
+      throw new CompendiumStoreError("Create & fill needs a name and a lorebook", 400);
+    }
+    if (rootRef !== CREATE_ROOT_REF) delete fill.create;
+    return { compendiumId, rootRef, mode: "fill", includeNeighbors: false, fill };
   }
   const perCall = Number(input.neighboursPerCall ?? DEFAULT_NEIGHBOURS_PER_CALL);
   const neighboursPerCall = Number.isFinite(perCall)
@@ -182,7 +190,7 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
 }
 
 /** The fresh graph, the Compendium's settings and the checked entry: lock, existence and enabled state as they are now. */
-async function fillContext(compendiumId: string, rootRef: string): Promise<FillContext> {
+async function fillContext(compendiumId: string, rootRef: string, create?: LmFillCreate | null): Promise<FillContext> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
   if (!compendium) throw new CompendiumStoreError("Compendium not found", 404);
@@ -192,19 +200,28 @@ async function fillContext(compendiumId: string, rootRef: string): Promise<FillC
   const [payload, globalSettings] = await Promise.all([compendiumGraph(compendium, true), getSettings(documents)]);
   const compendiumBooks = new Set(compendium.lorebookIds);
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
+  const settings = resolveCompendiumSettings(globalSettings, compendium.overrides);
+  if (rootRef === CREATE_ROOT_REF && create) {
+    const book = payload.lorebooks.find((candidate) => candidate.id === create.lorebookId);
+    if (!book || !compendiumBooks.has(book.id)) {
+      throw new CompendiumStoreError("That lorebook isn't in this Compendium", 400);
+    }
+    if (!enabledBooks.has(book.id)) throw new CompendiumStoreError(`The lorebook "${book.name}" is disabled`, 400);
+    return { compendium, payload, root: createFillRoot(create, book), settings, create };
+  }
   const root = resolveRoot(payload, compendiumBooks, enabledBooks, rootRef);
-  return { compendium, payload, root, settings: resolveCompendiumSettings(globalSettings, compendium.overrides) };
+  return { compendium, payload, root, settings };
 }
 
 /** What a job would do, from the compendium graph as it is now; no model call. */
 export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan> {
   const { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall, fill } = checkedInput(input);
   if (mode === "fill") {
-    const ctx = await fillContext(compendiumId, rootRef);
+    const ctx = await fillContext(compendiumId, rootRef, fill!.create);
     const { plan } = await gatherFill(ctx, fill!);
     return {
       compendiumId: ctx.compendium.id,
-      rootRef: ctx.root.ref,
+      rootRef: ctx.create ? CREATE_ROOT_REF : ctx.root.ref,
       mode,
       includeNeighbors: false,
       entries: planEntries([ctx.root]),
@@ -214,6 +231,7 @@ export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan
       fill: plan,
     };
   }
+  if (rootRef === CREATE_ROOT_REF) throw new CompendiumStoreError("Only Fill entry can create an entry", 400);
   const { compendium, payload, root } = await fillContext(compendiumId, rootRef);
   const compendiumBooks = new Set(compendium.lorebookIds);
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
@@ -250,7 +268,7 @@ async function executeFill(state: NodeToolJobState, rootRef: string, options: Lm
   let ctx: FillContext;
   let gathered: Awaited<ReturnType<typeof gatherFill>>;
   try {
-    ctx = await fillContext(job.compendiumId, rootRef);
+    ctx = await fillContext(job.compendiumId, rootRef, options.create);
     gathered = await gatherFill(ctx, options);
   } catch (error) {
     if (stopped()) {

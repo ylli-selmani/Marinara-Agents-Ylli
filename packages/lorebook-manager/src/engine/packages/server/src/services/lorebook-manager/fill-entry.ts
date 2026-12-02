@@ -4,10 +4,12 @@ import {
   representedEntityRefs,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { composePrompt } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
+import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmCompendium,
   LmEntryNode,
   LmFillChatChoice,
+  LmFillCreate,
   LmFillOptions,
   LmFillPlan,
   LmFillSourceState,
@@ -22,7 +24,7 @@ import {
   sheetFieldEdits,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
-import { backgroundModelSignal, listLoresmithRuns, settledMessages, visibleMessages } from "./loresmith.js";
+import { backgroundModelSignal, listLoresmithRuns, sameName, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
 import { comparableFact, createProposal, fillContentHash, listProposals } from "./proposals-store.js";
 import { groundedSheetValue, NO_WORD_GAPS, recordRun, scribeSheetFields, summaryText } from "./scribe-weaver.js";
@@ -58,6 +60,8 @@ export interface FillContext {
   /** The entry being filled, resolved and checked (unlocked, enabled) by the caller just now. */
   root: LmEntryNode;
   settings: CompendiumSettings;
+  /** Create & fill: `root` is the new entry as typed (no id, no text, no links) and the card creates it. */
+  create?: LmFillCreate;
 }
 
 /** What the model is told about the entry: plain data, so Create & fill (D3b-3) can pass a new entry the same way. */
@@ -98,12 +102,69 @@ export interface FillOutcome {
 export function normalizeFillOptions(raw: unknown): LmFillOptions {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const chatId = typeof record.chatId === "string" ? record.chatId.trim() : "";
+  const create = normalizeFillCreate(record.create);
   return {
     card: record.card === true,
     chatId: chatId || null,
     model: record.model === true,
     replaceFilled: record.replaceFilled === true,
+    ...(create ? { create } : {}),
   };
+}
+
+/** Create & fill's new entry; null when there is none (no name or no book). */
+function normalizeFillCreate(raw: unknown): LmFillCreate | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const name = cleanText(record.name, 80);
+  const lorebookId = typeof record.lorebookId === "string" ? record.lorebookId.trim() : "";
+  if (!name || !lorebookId) return null;
+  const keys = (Array.isArray(record.keys) ? record.keys : [])
+    .map((key) => cleanText(key, 60))
+    .filter(
+      (key, index, all) => key && all.findIndex((other) => comparableFact(other) === comparableFact(key)) === index,
+    )
+    .slice(0, MAX_KEYS_TOTAL - 1);
+  // The same limits as an edited card in Review (`narrowPatch`), so a later edit there never cuts what was typed.
+  return {
+    lorebookId,
+    name,
+    tag: cleanText(record.tag, 40).toLowerCase(),
+    keys,
+    description: cleanText(record.description, 400),
+  };
+}
+
+/**
+ * The new entry of a Create & fill as an entry node: its sheet comes from the same placement rules Tidy uses later, so
+ * the created entry isn't "missing" lines Tidy would then add.
+ */
+export function createFillRoot(create: LmFillCreate, book: { name: string; category?: string | null }): LmEntryNode {
+  const classification = classifyEntryWithFallback(create.tag, book.category ?? "");
+  const keys = [create.name, ...create.keys.filter((key) => comparableFact(key) !== comparableFact(create.name))];
+  return {
+    nodeType: "lore",
+    ref: "lore:",
+    id: "",
+    lorebookId: create.lorebookId,
+    lorebookName: book.name,
+    lorebookCategory: book.category ?? "",
+    name: create.name,
+    description: create.description,
+    content: "",
+    keys,
+    secondaryKeys: [],
+    tag: create.tag,
+    family: classification.family,
+    secondaryFamilies: classification.secondaryFamilies,
+    inferredFamily: classification.inferredFamily,
+    enabled: true,
+    constant: false,
+    locked: false,
+    characterFilterMode: "exclude",
+    characterFilterIds: [],
+    relationships: {},
+  } as unknown as LmEntryNode;
 }
 
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -275,6 +336,42 @@ function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string;
   return { text: lines.join("\n"), count: lines.length };
 }
 
+/**
+ * Why a Create & fill can't make this entry: the name (or a typed key) is already an entry of the Compendium, a create
+ * waiting in Review, or a card or persona (which gets a linked entry instead). Loresmith's same-name rule.
+ */
+async function createConflict(ctx: FillContext, create: LmFillCreate): Promise<string | null> {
+  const books = new Set(ctx.compendium.lorebookIds);
+  const terms = [create.name, ...create.keys];
+  for (const node of ctx.payload.nodes) {
+    if (node.nodeType === "lore") {
+      if (!books.has(node.lorebookId)) continue;
+      if (
+        sameName(node.name, create.name) ||
+        node.keys.some((key) => sameName(key, create.name)) ||
+        terms.some((term) => sameName(term, node.name))
+      ) {
+        return `“${node.name}” already exists in ${node.lorebookName}: use Fill entry on it instead`;
+      }
+    } else if (
+      (node.nodeType === "character" || node.nodeType === "persona") &&
+      terms.some((term) => sameName(node.name, term))
+    ) {
+      return `“${node.name}” is a ${node.nodeType === "persona" ? "persona" : "card"}: give it a linked lore entry (or use Fill entry on its linked one)`;
+    }
+  }
+  const waiting = (await listProposals(getLorebookManagerRuntime().persistence.documents, "pending")).find(
+    (proposal) =>
+      proposal.kind === "create_entry" &&
+      books.has(proposal.lorebookId) &&
+      (terms.some((term) => sameName(proposal.entryName, term)) ||
+        (Array.isArray(proposal.patch.keys) ? proposal.patch.keys : []).some(
+          (key) => typeof key === "string" && sameName(key, create.name),
+        )),
+  );
+  return waiting ? `A suggestion to create “${waiting.entryName}” is already waiting in Review` : null;
+}
+
 /** Template lines with no value yet (absent, or "Age:" left blank). */
 export function fillMissingFields(content: string, template: readonly string[]): string[] {
   const present = new Set(
@@ -295,6 +392,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   const storedContent = root.content;
   const template = scribeSheetFields(root, settings.sheets, settings.placement);
   const isStub = isStubRelationships(root.relationships);
+  const createBlock = ctx.create ? await createConflict(ctx, ctx.create) : null;
 
   // Waiting suggestions for this entry are laid over its text, so the model doesn't suggest them twice.
   const waitingCards = (await listProposals(runtime.persistence.documents, "pending")).filter(
@@ -373,8 +471,9 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       key: "card",
       selected: options.card,
       empty: !card,
-      detail:
-        represented.length === 0
+      detail: ctx.create
+        ? "A new entry has no card"
+        : represented.length === 0
           ? "Not linked to a card or persona"
           : card
             ? `From ${cardNames.join(", ")}`
@@ -399,7 +498,11 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       key: "linked",
       selected: true,
       empty: linked.count === 0,
-      detail: linked.count === 0 ? "No linked entries" : plural(linked.count, "linked entry", "linked entries"),
+      detail: ctx.create
+        ? "A new entry has no links yet"
+        : linked.count === 0
+          ? "No linked entries"
+          : plural(linked.count, "linked entry", "linked entries"),
     },
     {
       key: "model",
@@ -412,9 +515,10 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   ];
   const selected = sources.filter((source) => source.selected);
   const blocked =
-    !options.model && selected.every((source) => source.empty)
+    createBlock ??
+    (!options.model && selected.every((source) => source.empty)
       ? `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}`
-      : null;
+      : null);
   const missingFields = fillMissingFields(overlay, template);
 
   const usedLabels = [
@@ -581,6 +685,69 @@ function parseAnswer(raw: string): Record<string, unknown> | null {
   }
 }
 
+type RecordRun = (
+  status: LmScribeRunRecord["status"],
+  detail: string | null,
+  proposalIds: string[],
+  skipped: LmScribeRunRecord["skipped"],
+) => Promise<void>;
+
+/**
+ * Create & fill's card: the grounded sheet lines in template order (or the free text), the typed keys and summary as
+ * typed plus what the fill adds. No grounded text means no card: Apply refuses a new entry without content.
+ */
+async function createFromFill(
+  ctx: FillContext,
+  create: LmFillCreate,
+  gathered: FillGathered,
+  patch: Record<string, unknown>,
+  skipped: LmScribeRunRecord["skipped"],
+  left: string,
+  record: RecordRun,
+  signal: AbortSignal,
+  startedAt: number,
+): Promise<FillOutcome> {
+  const runtime = getLorebookManagerRuntime();
+  const content =
+    gathered.subject.template.length === 0
+      ? typeof patch.content === "string"
+        ? patch.content
+        : ""
+      : applyFieldEdits("", normalizeFieldEdits(patch.fieldEdits));
+  if (!content.trim()) {
+    const detail = `Nothing to write for “${create.name}” from the sources; no card made${left}`;
+    await record("nothing_to_do", detail, [], skipped);
+    return { status: "done", proposalId: null, detail };
+  }
+  const keys = [...gathered.subject.keys, ...(Array.isArray(patch.addKeys) ? (patch.addKeys as string[]) : [])];
+  const description = create.description || (typeof patch.description === "string" ? patch.description : "");
+  if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
+  const proposal = await createProposal(runtime.persistence.documents, {
+    kind: "create_entry",
+    lorebookId: create.lorebookId,
+    entryName: create.name,
+    patch: {
+      content,
+      keys,
+      ...(create.tag ? { tag: create.tag } : {}),
+      ...(description ? { description } : {}),
+    },
+    reason: `Create & fill, from ${gathered.usedLabels.join(", ")}`,
+    source: "scribe_weaver",
+    fill: true,
+    compendiumId: ctx.compendium.id,
+    chatId: null,
+  });
+  await record("done", left ? left.slice(2) : null, [proposal.id], skipped);
+  runtime.logger.debug(
+    "[lorebook-manager] Create & fill %s: 1 suggestion, %d left out, %d ms",
+    create.name,
+    skipped.length,
+    Date.now() - startedAt,
+  );
+  return { status: "done", proposalId: proposal.id, detail: left ? `Made one suggestion${left}` : null };
+}
+
 /**
  * One fill call on the Scribe's connection (falling back to the Loresmith's) and its pending card. The run is recorded
  * with Scribe & Weaver's runs (`tool: "fill"`), lines left out included; Redo last batch skips it.
@@ -609,7 +776,7 @@ export async function runFill(
       status,
       trigger: "manual",
       entryCount: 1,
-      entryIds: [root.id],
+      entryIds: root.id ? [root.id] : [],
       proposals: proposalIds.length,
       remaining: 0,
       skipped,
@@ -682,6 +849,7 @@ export async function runFill(
     groundText,
   });
   const left = skipped.length > 0 ? `; left out ${leftOutText(skipped)}` : "";
+  if (ctx.create) return createFromFill(ctx, ctx.create, gathered, patch, skipped, left, record, signal, startedAt);
   if (Object.keys(patch).length === 0) {
     const detail = `Nothing new to suggest for “${root.name}”${left}`;
     await record("nothing_to_do", detail, [], skipped);

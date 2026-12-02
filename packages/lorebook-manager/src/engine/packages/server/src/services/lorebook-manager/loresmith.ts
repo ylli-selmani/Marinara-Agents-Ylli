@@ -1069,7 +1069,7 @@ export async function runLoresmith(
       skipped.push({ name: name || "?", why: "empty" });
       continue;
     }
-    if (suggestedBefore(name, loresmithPending)) {
+    if (suggestedBefore(name, pendingProposals) || suggestedBefore(name, loresmithPending)) {
       skipped.push({ name, why: "already suggested" });
       continue;
     }

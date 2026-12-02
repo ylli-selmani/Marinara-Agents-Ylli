@@ -27,6 +27,7 @@ import {
 import { parseRelationshipValue } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { toast } from "sonner";
 import { getHostComponents } from "./host-components";
+import { CreateFillSection } from "./CreateFillSection";
 
 const SELECTIVE_LOGIC_OPTIONS = [
   { value: "and", label: "AND ANY — primary + at least one secondary" },
@@ -809,10 +810,13 @@ export function CreateEntryModal({
   defaultLorebookId,
   placementGroups,
   sheetOverrides,
+  compendiumId = null,
   onClose,
   onCreated,
 }: {
   open: boolean;
+  /** Inside a Compendium: offers Create & fill (D3b-3) beside Create entry. */
+  compendiumId?: string | null;
   lorebooks: readonly LmLorebookSummary[];
   defaultLorebookId?: string | null;
   placementGroups?: readonly LmPlacementGroupConfig[];
@@ -834,6 +838,7 @@ export function CreateEntryModal({
   const [placement, setPlacement] = useState<EntryPlacement>(() => entryPlacement());
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fillBusy, setFillBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -854,6 +859,7 @@ export function CreateEntryModal({
     setConstant(false);
     setPlacement(entryPlacement());
     setErrorMsg(null);
+    setFillBusy(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -872,14 +878,14 @@ export function CreateEntryModal({
   useEffect(() => {
     if (!open || HostModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) {
+      if (event.key === "Escape" && !saving && !fillBusy) {
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [HostModal, onClose, open, saving]);
+  }, [HostModal, onClose, open, saving, fillBusy]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -1076,6 +1082,21 @@ export function CreateEntryModal({
         />
       </label>
 
+      {compendiumId ? (
+        <CreateFillSection
+          compendiumId={compendiumId}
+          create={{
+            lorebookId,
+            name: name.trim(),
+            tag: tag.trim(),
+            keys: parseCommaSeparatedList(keysText),
+            description: description.trim(),
+          }}
+          contentTyped={content.trim().length > 0}
+          onBusyChange={setFillBusy}
+        />
+      ) : null}
+
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="flex items-center gap-4">
           <label className="flex items-center gap-1.5">
@@ -1100,7 +1121,7 @@ export function CreateEntryModal({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || fillBusy}
             className="mari-chrome-control mari-chrome-control--small"
             onClick={onClose}
           >
@@ -1108,7 +1129,7 @@ export function CreateEntryModal({
           </button>
           <button
             type="button"
-            disabled={saving || !lorebookId || !name.trim()}
+            disabled={saving || fillBusy || !lorebookId || !name.trim()}
             className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
             onClick={() => void handleCreate()}
           >
@@ -1123,7 +1144,7 @@ export function CreateEntryModal({
     return (
       <HostModal
         open
-        onClose={() => !saving && onClose()}
+        onClose={() => !saving && !fillBusy && onClose()}
         title="New Lorebook Entry"
         width="max-w-2xl"
         mobileFullscreen
@@ -1137,7 +1158,7 @@ export function CreateEntryModal({
       style={{ zIndex: 1100 }}
       className="fixed inset-0 flex items-center justify-center bg-black/60 p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
+        if (event.target === event.currentTarget && !saving && !fillBusy) onClose();
       }}
     >
       <div
@@ -1152,7 +1173,7 @@ export function CreateEntryModal({
             type="button"
             aria-label="Close"
             className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-            onClick={() => !saving && onClose()}
+            onClick={() => !saving && !fillBusy && onClose()}
           >
             <X size="0.875rem" />
           </button>

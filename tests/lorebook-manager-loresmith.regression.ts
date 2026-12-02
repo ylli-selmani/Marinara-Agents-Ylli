@@ -416,21 +416,42 @@ async function main() {
         ],
         creates: [
           { name: "Brannoc the Smith", category: "character", fields: [{ field: "Role", value: "Smith" }], keys: [] },
+          { name: "Lantern Market", category: "location", fields: [{ field: "Type", value: "Market" }], keys: [] },
+          // The same place twice in one answer: one card.
+          { name: "Ivory Gate", category: "location", fields: [{ field: "Type", value: "Gate" }], keys: [] },
+          { name: "The Ivory Gate", category: "location", fields: [{ field: "Type", value: "Gate" }], keys: [] },
         ],
       });
+    // A Create & fill card waiting in Review counts like a Loresmith create of the same name.
+    const createAndFill = await createProposal(documents, {
+      kind: "create_entry",
+      lorebookId: "court",
+      entryName: "Lantern Market",
+      patch: { content: "Type: Market", keys: ["Lantern Market"] },
+      source: "scribe_weaver",
+      fill: true,
+      compendiumId: compendium.id,
+    });
     const second = await runLoresmith("chat-1");
     assert.equal(second.status, "done");
     assert.ok(modelCalls[1]!.prompt.includes("The night deepens"), "the window starts after the watermark");
     assert.ok(!modelCalls[1]!.prompt.includes("Brannoc the Smith forged"), "...and not before it");
     const afterSecond = await listProposals(documents, "pending");
-    assert.equal(afterSecond.length, 3, "folded, not a fourth suggestion");
+    assert.equal(afterSecond.length, 5, "folded, not another suggestion (plus the Create & fill card and Ivory Gate)");
+    const ivoryGate = afterSecond.find((p) => p.entryName === "Ivory Gate")!;
     const folded = afterSecond.find((p) => p.id === update.id)!;
     assert.deepEqual(folded.patch.fieldEdits, [
       { field: "Rank", from: "Genin", to: "Jōnin" },
       { field: "Currently", from: null, to: "Carries a silver knife" },
     ]);
     assert.ok(folded.sourceMessageRefs.some((ref) => ref.messageId === "a8"));
-    assert.deepEqual(second.run!.skipped, [{ name: "Brannoc the Smith", why: "already suggested" }]);
+    assert.deepEqual(second.run!.skipped, [
+      { name: "Brannoc the Smith", why: "already suggested" },
+      { name: "Lantern Market", why: "already suggested" },
+      { name: "The Ivory Gate", why: "already suggested" },
+    ]);
+    await dismissProposal(documents, createAndFill.id);
+    await dismissProposal(documents, ivoryGate.id);
 
     // ── Apply merges the facts into the entry as it is now; a dismissed create is never suggested again. ──
     books[0]!.entries[1]!.content = "Syliveera greets {{user}} coldly. She hates iron.\r\nRank: Genin";

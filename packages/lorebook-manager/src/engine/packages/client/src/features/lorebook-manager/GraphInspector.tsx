@@ -1175,14 +1175,6 @@ export function GraphInspector({
           onLorebooksChanged={onLorebooksChanged}
         />
       ) : null}
-      {compendium && effectiveOwner && compendium.lorebookIds.includes(effectiveOwner.lorebookId) ? (
-        <NodeToolsPanel
-          key={compendium.id}
-          compendiumId={compendium.id}
-          rootRef={effectiveOwner.ref}
-          locked={effectiveOwner.locked}
-        />
-      ) : null}
       <div className="flex flex-wrap gap-1.5">
         {activeNode.nodeType === "lore" || activeNode.description ? (
           <button
@@ -1218,16 +1210,6 @@ export function GraphInspector({
             {activeNode.nodeType === "lore" ? "Open in editor" : "Open lorebook"}
           </button>
         ) : null}
-        {canCreateStub && (activeNode.nodeType === "character" || activeNode.nodeType === "persona") ? (
-          <button
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small"
-            onClick={() => setStubCard(activeNode)}
-          >
-            <FileText size="0.75rem" />
-            Create linked lore entry
-          </button>
-        ) : null}
         {onOpenCharacter && activeNode.nodeType === "character" ? (
           <button
             type="button"
@@ -1259,6 +1241,15 @@ export function GraphInspector({
           </button>
         ) : null}
       </div>
+      {compendium && effectiveOwner && compendium.lorebookIds.includes(effectiveOwner.lorebookId) ? (
+        <NodeToolsPanel
+          key={compendium.id}
+          compendiumId={compendium.id}
+          rootRef={effectiveOwner.ref}
+          locked={effectiveOwner.locked}
+          linkedEntryName={effectiveOwner.ref !== activeNode.ref ? effectiveOwner.name : null}
+        />
+      ) : null}
 
       {activeNode.nodeType === "lore" && relatedCardsForDedup.length > 0 ? (
         <div className="space-y-1.5 rounded border border-[var(--border)] bg-[var(--background)]/30 p-2">

@@ -96,10 +96,13 @@ export function NodeToolsPanel({
   compendiumId,
   rootRef,
   locked,
+  linkedEntryName = null,
 }: {
   compendiumId: string;
   rootRef: string;
   locked: boolean;
+  /** Set when the node is a card or persona: the tools run on its linked entry. */
+  linkedEntryName?: string | null;
 }) {
   const queryClient = useQueryClient();
   const [jobId, setJobId] = useState(() => savedJob(compendiumId));
@@ -249,7 +252,10 @@ export function NodeToolsPanel({
             Revisit this entry even after tidying. Suggestions go to Review; existing suggestions stay there.
           </p>
           {locked ? <p>This entry is locked. Unlock it in the lorebook editor to run these tools.</p> : null}
-          {job ? (
+          {linkedEntryName ? (
+            <p className="break-words">These tools work on the linked entry “{linkedEntryName}”.</p>
+          ) : null}
+          {busy && job ? (
             <p className="break-words font-medium">
               {TOOL_LABELS[job.mode]} for {job.entries[0]?.name ?? "the selected entry"}
               {job.compendiumId !== compendiumId ? " (another Compendium)" : ""}
@@ -338,7 +344,9 @@ export function NodeToolsPanel({
                         </label>
                         {state ? (
                           <p className="break-words pl-6 text-[var(--muted-foreground)]">
-                            {key === "model" && !checked ? "Off: only the entry and the sources above" : state.detail}
+                            {key === "model" && !checked
+                              ? "Off: the model uses only the entry and the sources above"
+                              : state.detail}
                           </p>
                         ) : null}
                         {key === "chat" && chatId !== null && chats.length > 1 ? (
@@ -473,6 +481,8 @@ export function NodeToolsPanel({
           )}
           {job && !busy ? (
             <p role="status">
+              Last run, {TOOL_LABELS[job.mode]} for {job.entries[0]?.name ?? "the selected entry"}
+              {job.compendiumId !== compendiumId ? " (another Compendium)" : ""}.{" "}
               {job.status === "done" ? "Finished" : job.status === "cancelled" ? "Stopped" : "Failed"}:{" "}
               {job.completedEntries} of {job.entries.length} entries · {job.proposalCount} suggestions in Review
               {job.detail ? `. ${job.detail}` : ""}

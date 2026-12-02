@@ -405,7 +405,9 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       key: "model",
       selected: options.model,
       empty: false,
-      detail: options.model ? "Outside knowledge allowed; the sources come first" : "Off",
+      detail: options.model
+        ? "The model may add what it already knows about this name, e.g. a canon character or a real place. It can be wrong; the sources above win"
+        : "Off",
     },
   ];
   const selected = sources.filter((source) => source.selected);

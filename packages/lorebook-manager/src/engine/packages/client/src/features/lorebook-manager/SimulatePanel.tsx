@@ -593,8 +593,11 @@ export function SimulatePanel({
                     </summary>
                     <pre className="whitespace-pre-wrap break-words text-xs">{plannedItem.content}</pre>
                   </details>
-                  {item.injectedContent !== undefined ? (
-                    <p className="whitespace-pre-wrap">Sends: {item.injectedContent ?? item.entry.content}</p>
+                  {/* Card/persona state replaces the entry text: show it without opening the preview. Related summaries
+                      only append to the entry, and the preview above already holds them. */}
+                  {item.injectedContent !== undefined &&
+                  (!item.entry.content || !item.injectedContent.startsWith(item.entry.content)) ? (
+                    <p className="whitespace-pre-wrap">Sends: {item.injectedContent}</p>
                   ) : null}
                   <div className="flex flex-wrap gap-1">
                     {item.reasons.map((reason, idx) => {

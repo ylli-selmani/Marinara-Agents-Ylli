@@ -179,7 +179,10 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
     if (rootRef === CREATE_ROOT_REF && !fill.create) {
       throw new CompendiumStoreError("Create & fill needs a name and a lorebook", 400);
     }
-    if (rootRef !== CREATE_ROOT_REF) delete fill.create;
+    if (rootRef !== CREATE_ROOT_REF) {
+      delete fill.create;
+      delete fill.draft;
+    }
     return { compendiumId, rootRef, mode: "fill", includeNeighbors: false, fill };
   }
   const perCall = Number(input.neighboursPerCall ?? DEFAULT_NEIGHBOURS_PER_CALL);
@@ -190,7 +193,12 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
 }
 
 /** The fresh graph, the Compendium's settings and the checked entry: lock, existence and enabled state as they are now. */
-async function fillContext(compendiumId: string, rootRef: string, create?: LmFillCreate | null): Promise<FillContext> {
+async function fillContext(
+  compendiumId: string,
+  rootRef: string,
+  create?: LmFillCreate | null,
+  draft = "",
+): Promise<FillContext> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
   if (!compendium) throw new CompendiumStoreError("Compendium not found", 404);
@@ -207,7 +215,7 @@ async function fillContext(compendiumId: string, rootRef: string, create?: LmFil
       throw new CompendiumStoreError("That lorebook isn't in this Compendium", 400);
     }
     if (!enabledBooks.has(book.id)) throw new CompendiumStoreError(`The lorebook "${book.name}" is disabled`, 400);
-    return { compendium, payload, root: createFillRoot(create, book), settings, create };
+    return { compendium, payload, root: createFillRoot(create, book, draft), settings, create };
   }
   const root = resolveRoot(payload, compendiumBooks, enabledBooks, rootRef);
   return { compendium, payload, root, settings };
@@ -217,7 +225,7 @@ async function fillContext(compendiumId: string, rootRef: string, create?: LmFil
 export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan> {
   const { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall, fill } = checkedInput(input);
   if (mode === "fill") {
-    const ctx = await fillContext(compendiumId, rootRef, fill!.create);
+    const ctx = await fillContext(compendiumId, rootRef, fill!.create, fill!.draft);
     const { plan } = await gatherFill(ctx, fill!);
     return {
       compendiumId: ctx.compendium.id,
@@ -268,7 +276,7 @@ async function executeFill(state: NodeToolJobState, rootRef: string, options: Lm
   let ctx: FillContext;
   let gathered: Awaited<ReturnType<typeof gatherFill>>;
   try {
-    ctx = await fillContext(job.compendiumId, rootRef, options.create);
+    ctx = await fillContext(job.compendiumId, rootRef, options.create, options.draft);
     gathered = await gatherFill(ctx, options);
   } catch (error) {
     if (stopped()) {
@@ -290,7 +298,10 @@ async function executeFill(state: NodeToolJobState, rootRef: string, options: Lm
   }
   job.currentEntryNames = [ctx.root.name];
   const outcome = await runFill(ctx, gathered, options, state.controller.signal);
-  if (outcome.proposalId) job.proposalCount = 1;
+  if (outcome.proposalId) {
+    job.proposalCount = 1;
+    job.proposalId = outcome.proposalId;
+  }
   if (outcome.status === "stopped" || (stopped() && !outcome.proposalId)) {
     settle(state, "cancelled", "Stopped");
     return;

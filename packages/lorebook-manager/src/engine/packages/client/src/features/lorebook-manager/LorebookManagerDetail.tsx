@@ -1304,6 +1304,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         <CreateEntryModal
           open={createEntryOpen}
           compendiumId={activeCompendium?.id ?? null}
+          graphNodes={payload?.nodes ?? []}
           lorebooks={visibleLorebooks.length > 0 ? visibleLorebooks : (payload?.lorebooks ?? [])}
           defaultLorebookId={visibleLorebooks[0]?.id ?? payload?.lorebooks[0]?.id ?? null}
           placementGroups={effectiveSettings.placement.groups}

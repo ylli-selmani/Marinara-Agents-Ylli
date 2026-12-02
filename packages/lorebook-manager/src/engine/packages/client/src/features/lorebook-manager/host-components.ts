@@ -81,6 +81,37 @@ export interface HostHelpTooltipProps {
   icon?: "help" | "info";
 }
 
+/** A row of the host's several-items picker (`PickerListField`). */
+export interface HostPickerListItem {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  subtitle?: string | null;
+  disabledReason?: string;
+  searchText?: string;
+  badge?: ReactNode;
+  group?: string;
+  smallIcon?: ReactNode;
+}
+
+export interface HostPickerListFieldProps {
+  items: readonly HostPickerListItem[];
+  selectedIds: readonly string[];
+  onToggle: (id: string) => void;
+  onAdd: (ids: string[]) => void;
+  title: string;
+  triggerLabel: string;
+  triggerIcon?: ReactNode;
+  triggerClassName: string;
+  ariaLabel?: string;
+  removeLabel: (name: string) => string;
+  keepMissing?: boolean;
+  disabled?: boolean;
+  searchLabel: string;
+  emptyLabel: string;
+  noMatchesLabel: string;
+}
+
 type HostComponentsRecord = {
   Modal?: ComponentType<HostModalProps>;
   /** Capability API 1.841. */
@@ -88,6 +119,7 @@ type HostComponentsRecord = {
   Select?: <T extends string>(props: HostSelectProps<T>) => ReactNode;
   CharacterSelect?: ComponentType<HostCharacterSelectMultiProps>;
   LorebookListField?: ComponentType<HostLorebookListFieldProps>;
+  PickerListField?: ComponentType<HostPickerListFieldProps>;
   showConfirmDialog?: HostShowConfirmDialog;
 };
 

@@ -27,7 +27,7 @@ import {
 import { parseRelationshipValue } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { toast } from "sonner";
 import { getHostComponents } from "./host-components";
-import { CreateFillSection } from "./CreateFillSection";
+import { ScribeFillSection } from "./ScribeFillSection";
 
 const SELECTIVE_LOGIC_OPTIONS = [
   { value: "and", label: "AND ANY — primary + at least one secondary" },
@@ -117,6 +117,9 @@ export interface EntryReaderModalProps {
   onOpenCharacter?: (characterId: string) => void;
   onOpenPersona?: (personaId: string) => void;
   onUpdateEntry: (entry: LmEntryNode, patch: LmEntryPatch) => Promise<void>;
+  /** Inside a Compendium: Edit entry offers the Scribe on the saved entry (D3b-4). */
+  compendiumId?: string | null;
+  graphNodes?: readonly LmGraphNode[];
 }
 
 export function EntryReaderModal({
@@ -133,10 +136,14 @@ export function EntryReaderModal({
   onOpenCharacter,
   onOpenPersona,
   onUpdateEntry,
+  compendiumId = null,
+  graphNodes = [],
 }: EntryReaderModalProps) {
   const [transferTargetLorebookId, setTransferTargetLorebookId] = useState("");
   const [transferring, setTransferring] = useState(false);
-  const busy = saving || transferring;
+  const [scribeBusy, setScribeBusy] = useState(false);
+  const [scribeOpen, setScribeOpen] = useState(false);
+  const busy = saving || transferring || scribeBusy;
   const destinationBooks = [...(lorebooks ?? [])].sort(
     (a, b) =>
       Number(compendiumLorebookIds?.includes(b.id) ?? false) - Number(compendiumLorebookIds?.includes(a.id) ?? false) ||
@@ -206,6 +213,7 @@ export function EntryReaderModal({
     }
     if (lastNodeRef.current !== node.ref) {
       lastNodeRef.current = node.ref;
+      setScribeOpen(false);
       setMode(node.nodeType === "lore" ? initialMode : "read");
       resetDraftFromNode(node);
     } else if (modeRef.current === "read") {
@@ -574,6 +582,30 @@ export function EntryReaderModal({
           />
         </label>
 
+        {compendiumId && compendiumLorebookIds?.includes(node.lorebookId) ? (
+          <details
+            key={node.ref}
+            className="rounded border border-[var(--border)]"
+            onToggle={(event) => setScribeOpen(event.currentTarget.open)}
+          >
+            <summary className="flex min-h-11 cursor-pointer items-center px-3 font-medium">
+              Scribe &amp; Weaver
+            </summary>
+            {scribeOpen ? (
+              <div className="p-2">
+                <ScribeFillSection
+                  key={node.ref}
+                  compendiumId={compendiumId}
+                  target={{ mode: "edit", rootRef: node.ref, formDirty: hasUnsavedChanges }}
+                  graphNodes={graphNodes}
+                  onBusyChange={setScribeBusy}
+                  onAccepted={() => setMode("read")}
+                />
+              </div>
+            ) : null}
+          </details>
+        ) : null}
+
         <div className="space-y-3 pt-1">
           <div className="flex items-center gap-4">
             <label className="flex items-center gap-1.5">
@@ -811,12 +843,15 @@ export function CreateEntryModal({
   placementGroups,
   sheetOverrides,
   compendiumId = null,
+  graphNodes = [],
   onClose,
   onCreated,
 }: {
   open: boolean;
-  /** Inside a Compendium: offers Create & fill (D3b-3) beside Create entry. */
+  /** Inside a Compendium: offers Write with the Scribe (D3b-3/D3b-4) beside Create entry. */
   compendiumId?: string | null;
+  /** The Compendium's graph nodes, for the Scribe's references picker. */
+  graphNodes?: readonly LmGraphNode[];
   lorebooks: readonly LmLorebookSummary[];
   defaultLorebookId?: string | null;
   placementGroups?: readonly LmPlacementGroupConfig[];
@@ -839,6 +874,7 @@ export function CreateEntryModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
+  const [fillResult, setFillResult] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -1083,17 +1119,26 @@ export function CreateEntryModal({
       </label>
 
       {compendiumId ? (
-        <CreateFillSection
+        <ScribeFillSection
           compendiumId={compendiumId}
-          create={{
-            lorebookId,
-            name: name.trim(),
-            tag: tag.trim(),
-            keys: parseCommaSeparatedList(keysText),
-            description: description.trim(),
+          target={{
+            mode: "create",
+            create: {
+              lorebookId,
+              name: name.trim(),
+              tag: tag.trim(),
+              keys: parseCommaSeparatedList(keysText),
+              description: description.trim(),
+            },
+            draft: content,
           }}
-          contentTyped={content.trim().length > 0}
+          graphNodes={graphNodes}
           onBusyChange={setFillBusy}
+          onResultChange={setFillResult}
+          onAccepted={(proposal) => {
+            if (proposal.appliedEntryId) onCreated(proposal.appliedEntryId);
+            onClose();
+          }}
         />
       ) : null}
 
@@ -1129,7 +1174,7 @@ export function CreateEntryModal({
           </button>
           <button
             type="button"
-            disabled={saving || fillBusy || !lorebookId || !name.trim()}
+            disabled={saving || fillBusy || fillResult || !lorebookId || !name.trim()}
             className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
             onClick={() => void handleCreate()}
           >

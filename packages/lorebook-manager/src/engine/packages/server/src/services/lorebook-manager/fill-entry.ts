@@ -7,11 +7,13 @@ import { composePrompt } from "../../../../shared/src/features/agents/lorebook-m
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmCompendium,
+  LmEntityNode,
   LmEntryNode,
   LmFillChatChoice,
   LmFillCreate,
   LmFillOptions,
   LmFillPlan,
+  LmFillReference,
   LmFillSourceState,
   LmGraphPayload,
   LmScribeRunRecord,
@@ -53,6 +55,15 @@ const MAX_KEYS_ADDED = 2;
 const LEFT_OUT_SHOWN = 4;
 const MAX_KEYS_TOTAL = 12;
 const VAGUE_VALUE = /^(?:unknown|none|n\/a|unspecified|unstated|-|—|\?)$/iu;
+const INSTRUCTIONS_CHARS = 1_200;
+const DRAFT_CHARS = 8_000;
+const MAX_PICKED_REFERENCES = 12;
+const MAX_AUTO_REFERENCES = 8;
+const REFERENCE_SUMMARY_CHARS = 300;
+const MAX_WORLD_LINES = 8;
+const WORLD_CHARS = 1_600;
+const WORLD_LINE_CHARS = 200;
+const MAX_SIMILAR = 3;
 
 export interface FillContext {
   compendium: LmCompendium;
@@ -73,6 +84,8 @@ export interface FillSubject {
   keys: readonly string[];
   /** Its sheet lines; empty = a free-text entry, rewritten whole. */
   template: readonly string[];
+  /** Create & fill: the entry doesn't exist yet; its text is the user's draft. */
+  isNew?: boolean;
 }
 
 export interface FillSourceTexts {
@@ -81,6 +94,10 @@ export interface FillSourceTexts {
   linked: string;
   /** Outside knowledge allowed. */
   model: boolean;
+  instructions?: string;
+  references?: string;
+  /** The Compendium's always-on entries, as background. */
+  world?: string;
 }
 
 export interface FillGathered {
@@ -103,12 +120,30 @@ export function normalizeFillOptions(raw: unknown): LmFillOptions {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const chatId = typeof record.chatId === "string" ? record.chatId.trim() : "";
   const create = normalizeFillCreate(record.create);
+  const instructions =
+    typeof record.instructions === "string"
+      ? record.instructions.replace(/\r\n/gu, "\n").trim().slice(0, INSTRUCTIONS_CHARS)
+      : "";
+  const draft =
+    typeof record.draft === "string" ? record.draft.replace(/\r\n/gu, "\n").trim().slice(0, DRAFT_CHARS) : "";
+  const refs = (value: unknown, max: number) =>
+    [
+      ...new Set(
+        (Array.isArray(value) ? value : []).filter((ref): ref is string => typeof ref === "string" && ref !== ""),
+      ),
+    ].slice(0, max);
+  const references = refs(record.references, MAX_PICKED_REFERENCES);
+  const skipReferences = refs(record.skipReferences, 40);
   return {
     card: record.card === true,
     chatId: chatId || null,
     model: record.model === true,
     replaceFilled: record.replaceFilled === true,
     ...(create ? { create } : {}),
+    ...(instructions ? { instructions } : {}),
+    ...(draft ? { draft } : {}),
+    ...(references.length > 0 ? { references } : {}),
+    ...(skipReferences.length > 0 ? { skipReferences } : {}),
   };
 }
 
@@ -139,7 +174,11 @@ function normalizeFillCreate(raw: unknown): LmFillCreate | null {
  * The new entry of a Create & fill as an entry node: its sheet comes from the same placement rules Tidy uses later, so
  * the created entry isn't "missing" lines Tidy would then add.
  */
-export function createFillRoot(create: LmFillCreate, book: { name: string; category?: string | null }): LmEntryNode {
+export function createFillRoot(
+  create: LmFillCreate,
+  book: { name: string; category?: string | null },
+  draft = "",
+): LmEntryNode {
   const classification = classifyEntryWithFallback(create.tag, book.category ?? "");
   const keys = [create.name, ...create.keys.filter((key) => comparableFact(key) !== comparableFact(create.name))];
   return {
@@ -151,7 +190,7 @@ export function createFillRoot(create: LmFillCreate, book: { name: string; categ
     lorebookCategory: book.category ?? "",
     name: create.name,
     description: create.description,
-    content: "",
+    content: draft,
     keys,
     secondaryKeys: [],
     tag: create.tag,
@@ -311,11 +350,12 @@ export async function boundChats(compendiumId: string): Promise<LmFillChatChoice
 }
 
 /** The entries the entry is linked to (either direction), each with its summary or the start of its text. */
-function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string; count: number } {
+function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string; count: number; refs: Set<string> } {
   const nodesByRef = new Map(payload.nodes.map((node) => [node.ref, node] as const));
   const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
   const lines: string[] = [];
   const seen = new Set<string>();
+  const refs = new Set<string>();
   for (const edge of payload.explicitEdges) {
     const outgoing = edge.sourceRef === root.ref;
     if (!outgoing && edge.targetRef !== root.ref) continue;
@@ -324,6 +364,7 @@ function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string;
     if (!other || other.nodeType === "lorebook" || otherRef === root.ref || represented.has(otherRef)) continue;
     if (seen.has(`${otherRef}:${edge.relation}`)) continue;
     seen.add(`${otherRef}:${edge.relation}`);
+    refs.add(otherRef);
     const summary =
       other.nodeType === "lore"
         ? summaryText(other.description) || other.content.replace(/\s+/gu, " ").trim()
@@ -333,44 +374,154 @@ function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string;
     lines.push(`- ${link}${summary ? `: ${summary.slice(0, LINKED_SUMMARY_CHARS)}` : ""}`);
     if (lines.length >= MAX_LINKED) break;
   }
-  return { text: lines.join("\n"), count: lines.length };
+  return { text: lines.join("\n"), count: lines.length, refs };
 }
 
 /**
- * Why a Create & fill can't make this entry: the name (or a typed key) is already an entry of the Compendium, a create
- * waiting in Review, or a card or persona (which gets a linked entry instead). Loresmith's same-name rule.
+ * "Did you mean …?" for a Create & fill: entries of the Compendium, cards, personas and waiting creates whose name (or a
+ * key) is the typed name or contains it as whole words (Loresmith's same-name rule). Notes only, never a block (Ylli,
+ * 2026-12-02: "Hound Dog" must not be refused because of "Ryo Inui: Hound Dog").
  */
-async function createConflict(ctx: FillContext, create: LmFillCreate): Promise<string | null> {
+async function createSimilar(ctx: FillContext, create: LmFillCreate): Promise<string[]> {
   const books = new Set(ctx.compendium.lorebookIds);
   const terms = [create.name, ...create.keys];
+  const notes: string[] = [];
   for (const node of ctx.payload.nodes) {
+    if (notes.length >= MAX_SIMILAR) break;
     if (node.nodeType === "lore") {
       if (!books.has(node.lorebookId)) continue;
       if (
         sameName(node.name, create.name) ||
-        node.keys.some((key) => sameName(key, create.name)) ||
+        // A key only when it is the whole name: a shared family name ("Ashido") is no "did you mean".
+        node.keys.some((key) => comparableFact(key) === comparableFact(create.name)) ||
         terms.some((term) => sameName(term, node.name))
       ) {
-        return `“${node.name}” already exists in ${node.lorebookName}: use Fill entry on it instead`;
+        notes.push(`“${node.name.trim()}” in ${node.lorebookName}`);
       }
     } else if (
       (node.nodeType === "character" || node.nodeType === "persona") &&
       terms.some((term) => sameName(node.name, term))
     ) {
-      return `“${node.name}” is a ${node.nodeType === "persona" ? "persona" : "card"}: give it a linked lore entry (or use Fill entry on its linked one)`;
+      notes.push(`“${node.name.trim()}”, a ${node.nodeType === "persona" ? "persona" : "card"}`);
     }
   }
-  const waiting = (await listProposals(getLorebookManagerRuntime().persistence.documents, "pending")).find(
-    (proposal) =>
-      proposal.kind === "create_entry" &&
-      books.has(proposal.lorebookId) &&
-      (terms.some((term) => sameName(proposal.entryName, term)) ||
-        (Array.isArray(proposal.patch.keys) ? proposal.patch.keys : []).some(
-          (key) => typeof key === "string" && sameName(key, create.name),
-        )),
-  );
-  return waiting ? `A suggestion to create “${waiting.entryName}” is already waiting in Review` : null;
+  if (notes.length < MAX_SIMILAR) {
+    const waiting = (await listProposals(getLorebookManagerRuntime().persistence.documents, "pending")).filter(
+      (proposal) =>
+        proposal.kind === "create_entry" &&
+        books.has(proposal.lorebookId) &&
+        (terms.some((term) => sameName(proposal.entryName, term)) ||
+          (Array.isArray(proposal.patch.keys) ? proposal.patch.keys : []).some(
+            (key) => typeof key === "string" && comparableFact(key) === comparableFact(create.name),
+          )),
+    );
+    for (const proposal of waiting) {
+      if (notes.length >= MAX_SIMILAR) break;
+      notes.push(`“${proposal.entryName.trim()}”, waiting in Review`);
+    }
+  }
+  return [...new Set(notes)];
 }
+
+const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
+
+const nodeSummary = (node: LmEntryNode | LmEntityNode, max: number): string => {
+  const text = node.nodeType === "lore" ? summaryText(node.description) || node.content : node.description;
+  const clean = text.replace(/\s+/gu, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+};
+
+/**
+ * The references a fill reads: the picked ones (only entries of the Compendium's books, its cards and personas), then
+ * the ones its name, text, summary or instructions mention as whole words, minus the root, what it already links to and
+ * the ones the user removed. Each as "name (tag): summary or the start of its text". The entry's own card or persona is
+ * never auto-added: the Card source owns it (and its off switch). Disabled entries are only read when picked.
+ */
+function fillReferences(
+  ctx: FillContext,
+  options: LmFillOptions,
+  mentionText: string,
+  linkedRefs: ReadonlySet<string>,
+  representedRefs: ReadonlySet<string>,
+): { list: LmFillReference[]; text: string } {
+  const books = new Set(ctx.compendium.lorebookIds);
+  const usable = (node: LmGraphPayload["nodes"][number]): node is LmEntryNode | LmEntityNode =>
+    node.ref !== ctx.root.ref &&
+    ((node.nodeType === "lore" && books.has(node.lorebookId)) ||
+      node.nodeType === "character" ||
+      node.nodeType === "persona");
+  const byRef = new Map(ctx.payload.nodes.map((node) => [node.ref, node] as const));
+  const skip = new Set(options.skipReferences ?? []);
+  const picked: Array<LmEntryNode | LmEntityNode> = [];
+  for (const ref of options.references ?? []) {
+    const node = byRef.get(ref);
+    if (node && usable(node) && !picked.includes(node)) picked.push(node);
+  }
+  const auto: Array<LmEntryNode | LmEntityNode> = [];
+  if (mentionText.trim()) {
+    for (const node of ctx.payload.nodes) {
+      if (auto.length >= MAX_AUTO_REFERENCES) break;
+      if (!usable(node) || skip.has(node.ref) || linkedRefs.has(node.ref) || picked.includes(node)) continue;
+      if (representedRefs.has(node.ref) || (node.nodeType === "lore" && !node.enabled)) continue;
+      const terms = [node.name, ...(node.nodeType === "lore" ? node.keys : [])].filter(
+        (term) => term.trim().length >= 3 || NO_WORD_GAPS.test(term),
+      );
+      if (terms.length > 0 && mentionMatcher(terms)(mentionText)) auto.push(node);
+    }
+  }
+  const describe = (node: LmEntryNode | LmEntityNode, isAuto: boolean): LmFillReference => ({
+    ref: node.ref,
+    name: node.name,
+    kind: node.nodeType === "lore" ? "lore" : node.nodeType === "persona" ? "persona" : "character",
+    detail: node.nodeType === "lore" ? node.lorebookName : node.nodeType === "persona" ? "persona" : "card",
+    auto: isAuto,
+  });
+  const list = [...auto.map((node) => describe(node, true)), ...picked.map((node) => describe(node, false))];
+  const text = [...auto, ...picked]
+    .map((node) => {
+      const tag = node.nodeType === "lore" ? node.tag.trim() : node.nodeType === "persona" ? "persona" : "card";
+      const summary = nodeSummary(node, REFERENCE_SUMMARY_CHARS);
+      return `- ${oneLine(node.name)}${tag ? ` (${oneLine(tag)})` : ""}${summary ? `: ${summary}` : ""}`;
+    })
+    .join("\n");
+  return { list, text };
+}
+
+/** The Compendium's enabled always-on entries, as background for a fill: a line each, capped. */
+function worldText(ctx: FillContext): string {
+  const books = new Set(ctx.compendium.lorebookIds);
+  const lines: string[] = [];
+  let used = 0;
+  for (const node of ctx.payload.nodes) {
+    if (lines.length >= MAX_WORLD_LINES) break;
+    if (node.nodeType !== "lore" || !books.has(node.lorebookId) || !node.constant || !node.enabled) continue;
+    if (node.ref === ctx.root.ref) continue;
+    const line = `- ${oneLine(node.name)}: ${nodeSummary(node, WORLD_LINE_CHARS)}`;
+    if (used + line.length > WORLD_CHARS) break;
+    lines.push(line);
+    used += line.length;
+  }
+  return lines.join("\n");
+}
+
+/** A line that is only a label ("Age:"), as "Fill character sheet" lays them out. */
+const BLANK_SHEET_LINE = /^[^\S\n]*[^:\n]{1,60}:[^\S\n]*$/u;
+
+/** Whether a draft holds more than blank sheet lines. */
+const draftSaysSomething = (draft: string): boolean =>
+  draft.split("\n").some((line) => line.trim() !== "" && !BLANK_SHEET_LINE.test(line));
+
+/** A new entry's text without the template lines nobody filled. */
+const withoutBlankTemplateLines = (content: string, template: readonly string[]): string =>
+  content
+    .split("\n")
+    .filter((line) => {
+      if (!BLANK_SHEET_LINE.test(line)) return true;
+      const field = line.trim().slice(0, -1).trim().toLowerCase();
+      return !template.some((name) => name.toLowerCase() === field);
+    })
+    .join("\n")
+    .trim();
 
 /** Template lines with no value yet (absent, or "Age:" left blank). */
 export function fillMissingFields(content: string, template: readonly string[]): string[] {
@@ -389,16 +540,25 @@ export function fillMissingFields(content: string, template: readonly string[]):
 export async function gatherFill(ctx: FillContext, options: LmFillOptions): Promise<FillGathered> {
   const runtime = getLorebookManagerRuntime();
   const { compendium, payload, root, settings } = ctx;
-  const storedContent = root.content;
   const template = scribeSheetFields(root, settings.sheets, settings.placement);
+  // A new entry's text is the user's draft. Its sheet lines count as filled (kept); a draft without sheet lines is
+  // notes: read as text, and the card's sheet is built from what the model fills.
+  const draftIsNotes =
+    Boolean(ctx.create) &&
+    template.length > 0 &&
+    !parseSheetLines(root.content).some((line) =>
+      template.some((field) => field.toLowerCase() === line.field.toLowerCase()),
+    );
+  const storedContent = draftIsNotes ? "" : root.content;
   const isStub = isStubRelationships(root.relationships);
-  const createBlock = ctx.create ? await createConflict(ctx, ctx.create) : null;
+  const similar = ctx.create ? await createSimilar(ctx, ctx.create) : [];
+  const instructions = options.instructions ?? "";
 
   // Waiting suggestions for this entry are laid over its text, so the model doesn't suggest them twice.
   const waitingCards = (await listProposals(runtime.persistence.documents, "pending")).filter(
     (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === root.id,
   );
-  let overlay = storedContent;
+  let overlay = root.content;
   let overlayDescription = root.description;
   const overlayKeys = [...root.keys];
   // Oldest first (the store lists newest first), so the latest waiting value wins.
@@ -465,6 +625,14 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   }
 
   const linked = linkedText(payload, root);
+  const references = fillReferences(
+    ctx,
+    options,
+    [ctx.create ? root.name : "", instructions, root.content, root.description].join("\n"),
+    linked.refs,
+    new Set(represented.map((entity) => entity.ref)),
+  );
+  const world = worldText(ctx);
 
   const sources: LmFillSourceState[] = [
     {
@@ -514,16 +682,21 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
     },
   ];
   const selected = sources.filter((source) => source.selected);
+  // A draft counts once it says something: "Fill character sheet"'s blank lines ("Age:") alone don't.
+  const hasInput =
+    instructions !== "" || references.list.length > 0 || (Boolean(ctx.create) && draftSaysSomething(root.content));
   const blocked =
-    createBlock ??
-    (!options.model && selected.every((source) => source.empty)
+    !options.model && !hasInput && selected.every((source) => source.empty)
       ? ctx.create
-        ? `Nothing to fill from: ${sources.find((source) => source.key === "chat")!.detail}. Pick a chat that mentions it, or tick “What the model knows”`
-        : `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}`
-      : null);
+        ? "Nothing to fill from: say what it should be in Instructions, add a reference or a draft, pick a chat that mentions it, or let the model add details"
+        : `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}; or write Instructions`
+      : null;
   const missingFields = fillMissingFields(overlay, template);
 
   const usedLabels = [
+    ...(instructions ? ["your instructions"] : []),
+    ...(ctx.create && root.content.trim() ? ["your draft"] : []),
+    ...(references.list.length > 0 ? [plural(references.list.length, "reference", "references")] : []),
     ...(options.card && card ? [`${cardNames.join(", ")}'s card`] : []),
     ...(chat && chosen ? [`the chat “${chosen.name}”`] : []),
     ...(linked.count > 0 ? [plural(linked.count, "linked entry", "linked entries")] : []),
@@ -540,6 +713,8 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       sources,
       chats,
       blocked,
+      references: references.list,
+      similar,
     },
     subject: {
       name: root.name,
@@ -547,9 +722,18 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       description: summaryText(overlayDescription),
       keys: overlayKeys,
       template,
+      ...(ctx.create ? { isNew: true } : {}),
     },
     storedContent,
-    sources: { card: options.card ? card : "", chat, linked: linked.text, model: options.model },
+    sources: {
+      card: options.card ? card : "",
+      chat,
+      linked: linked.text,
+      model: options.model,
+      instructions,
+      references: references.text,
+      world,
+    },
     usedLabels,
   };
 }
@@ -574,14 +758,18 @@ export function fillUserPrompt(subject: FillSubject, sources: FillSourceTexts, r
     prose ? "free text: yes" : `sheet lines: ${subject.template.join(", ")}`,
     ...(prose ? [] : [`missing sheet lines: ${missing.join(", ") || "(none)"}`]),
     `replace filled lines: ${replaceFilled ? "yes" : "no"}`,
-    "text:",
+    ...(subject.isNew ? ["new entry: yes"] : []),
+    subject.isNew ? "text (the user's draft):" : "text:",
     content || "(empty)",
   ].join("\n");
   return [
     `<entry>\n${entry}\n</entry>`,
+    ...(sources.instructions ? [`<instructions>\n${sources.instructions}\n</instructions>`] : []),
     ...(sources.card ? [`<card>\n${sources.card}\n</card>`] : []),
     ...(sources.chat ? [`<chat>\n${sources.chat}\n</chat>`] : []),
     ...(sources.linked ? [`<linked>\n${sources.linked}\n</linked>`] : []),
+    ...(sources.references ? [`<references>\n${sources.references}\n</references>`] : []),
+    ...(sources.world ? [`<world>\n${sources.world}\n</world>`] : []),
     `<outside knowledge>${
       sources.model
         ? "allowed: prefer the sources above; leave a field out rather than guess"
@@ -715,8 +903,11 @@ async function createFromFill(
       ? typeof patch.content === "string"
         ? patch.content
         : ""
-      : applyFieldEdits("", normalizeFieldEdits(patch.fieldEdits));
-  if (!content.trim()) {
+      : withoutBlankTemplateLines(
+          applyFieldEdits(gathered.storedContent, normalizeFieldEdits(patch.fieldEdits)),
+          gathered.subject.template,
+        );
+  if (!content.trim() || (patch.fieldEdits === undefined && patch.content === undefined)) {
     const detail = `Nothing to write for “${create.name}” from the sources; no card made${left}`;
     await record("nothing_to_do", detail, [], skipped);
     return { status: "done", proposalId: null, detail };
@@ -841,8 +1032,11 @@ export async function runFill(
         gathered.sources.card,
         gathered.sources.chat,
         gathered.sources.linked,
+        gathered.sources.instructions ?? "",
+        gathered.sources.references ?? "",
+        // Not <world>: it is background, never copied, so it grounds nothing (agy review of D3b-4).
       ].join("\n");
-  const { patch, skipped } = fillPatch({
+  const filled = fillPatch({
     subject: gathered.subject,
     storedContent: gathered.storedContent,
     storedDescription: root.description,
@@ -850,6 +1044,9 @@ export async function runFill(
     replaceFilled: options.replaceFilled,
     groundText,
   });
+  const { patch } = filled;
+  // A new entry's draft lines are kept as typed; the model restating them isn't "left out".
+  const skipped = ctx.create ? filled.skipped.filter((item) => !item.why.startsWith("already filled")) : filled.skipped;
   const left = skipped.length > 0 ? `; left out ${leftOutText(skipped)}` : "";
   if (ctx.create) return createFromFill(ctx, ctx.create, gathered, patch, skipped, left, record, signal, startedAt);
   if (Object.keys(patch).length === 0) {

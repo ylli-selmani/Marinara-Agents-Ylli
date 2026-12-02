@@ -372,7 +372,7 @@ async function main() {
     const hermitPlan = await plan("lore:hermit", options({ card: true, chatId: "c1" }));
     assert.equal(
       hermitPlan.fill!.blocked,
-      "Nothing to fill from: Not linked to a card or persona; Not mentioned in “Harvest chat”; No linked entries",
+      "Nothing to fill from: Not linked to a card or persona; Not mentioned in “Harvest chat”; No linked entries; or write Instructions",
     );
     assert.equal(hermitPlan.estimatedCalls, 0);
     await assert.rejects(
@@ -722,17 +722,22 @@ async function main() {
       innFill.sources.map((item) => item.detail),
       ["A new entry has no card", "1 message mentions it in “Harvest chat”", "A new entry has no links yet", "Off"],
     );
-    // The same name as an entry, a key of one, or a typed key naming one stops it before any call.
+    // The same name as an entry, a key of one, or a typed key naming one is a "Did you mean" note, never a block (D3b-4).
     const callsBeforeCreate = prompts.length;
-    assert.match(
-      (await createPlan(options({ model: true, create: create("old mill") }))).fill!.blocked ?? "",
-      /“Old Mill” already exists in Lowvale: use Fill entry on it instead/u,
+    const oldMill = (await createPlan(options({ model: true, create: create("old mill") }))).fill!;
+    assert.deepEqual([oldMill.blocked, oldMill.similar], [null, ["“Old Mill” in Lowvale"]]);
+    assert.deepEqual(
+      (await createPlan(options({ model: true, create: create("Mill House", { keys: ["Old Mill"] }) }))).fill!.similar,
+      ["“Old Mill” in Lowvale"],
     );
-    assert.match(
-      (await createPlan(options({ model: true, create: create("Mill House", { keys: ["Old Mill"] }) }))).fill!
-        .blocked ?? "",
-      /“Old Mill” already exists/u,
-    );
+    // A key counts only when it is the whole name: "Hermit" is Lonely Hermit's key, "Hermit Crab" is something else.
+    assert.deepEqual((await createPlan(options({ model: true, create: create("Hermit") }))).fill!.similar, [
+      "“Lonely Hermit” in Lowvale",
+    ]);
+    assert.deepEqual((await createPlan(options({ model: true, create: create("Hermit Crab") }))).fill!.similar, []);
+    assert.deepEqual((await createPlan(options({ model: true, create: create("Wren") }))).fill!.similar, [
+      "“Wren” in Lowvale",
+    ]);
     await assert.rejects(
       createPlan(options({ model: true, create: create("Ferry Inn", { lorebookId: "elsewhere" }) })),
       /isn't in this Compendium/u,
@@ -753,7 +758,7 @@ async function main() {
     );
     assert.equal(
       (await createPlan(options({ create: create("Ferry Inn") }))).fill!.blocked,
-      "Nothing to fill from: No chat chosen. Pick a chat that mentions it, or tick “What the model knows”",
+      "Nothing to fill from: say what it should be in Instructions, add a reference or a draft, pick a chat that mentions it, or let the model add details",
       "no chat and no outside knowledge: nothing to fill from",
     );
     assert.equal(prompts.length, callsBeforeCreate, "plans never call the model");
@@ -795,11 +800,9 @@ async function main() {
       false,
       "nothing is written before Apply",
     );
-    // A create waiting in Review stops a second one of the same name.
-    assert.equal(
-      (await createPlan(options({ model: true, create: create("The Ferry Inn") }))).fill!.blocked,
-      "A suggestion to create “Ferry Inn” is already waiting in Review",
-    );
+    // A create waiting in Review is a note for a second one of the same name.
+    const secondInn = (await createPlan(options({ model: true, create: create("The Ferry Inn") }))).fill!;
+    assert.deepEqual([secondInn.blocked, secondInn.similar], [null, ["“Ferry Inn”, waiting in Review"]]);
 
     // Typed keys and summary stay as typed; nothing grounded makes no card.
     fillAnswer = () => ({ description: "Something else.", fields: [{ field: template[0], value: "Cave" }] });
@@ -814,16 +817,7 @@ async function main() {
     assert.deepEqual([empty.status, empty.proposalCount], ["done", 0]);
     assert.match(empty.detail ?? "", /^Nothing to write for “Hidden Grotto” from the sources; no card made/u);
 
-    // A same-name create that appears while the job waits in the queue stops it before the call.
-    let releaseCreate!: () => void;
-    const heldCreate = runInBackgroundQueue(() => new Promise<void>((resolve) => (releaseCreate = resolve)));
-    const bell = await startNodeToolJob({
-      compendiumId: compendium.id,
-      rootRef: "new",
-      mode: "fill",
-      includeNeighbors: false,
-      fill: options({ model: true, create: create("Bell Tower") }),
-    });
+    // A same-name create waiting in Review no longer stops a run.
     await createProposal(documents, {
       kind: "create_entry",
       lorebookId: "vale",
@@ -833,11 +827,8 @@ async function main() {
       compendiumId: compendium.id,
     });
     const callsBell = prompts.length;
-    releaseCreate();
-    await heldCreate;
-    const bellJob = await waitForJob(bell.id);
-    assert.deepEqual([bellJob.status, prompts.length], ["failed", callsBell]);
-    assert.match(bellJob.detail ?? "", /already waiting in Review/u);
+    const bellJob = await createJob(options({ model: true, create: create("Bell Tower") }));
+    assert.deepEqual([bellJob.status, prompts.length], ["done", callsBell + 1]);
 
     // Free text: one rewrite as the content; a key the fill adds joins the typed ones.
     fillAnswer = () => ({ content: "Crossing costs three coppers; Ilsa keeps the purse.", addKeys: ["Toll"] });
@@ -849,11 +840,11 @@ async function main() {
       keys: ["Ferry Toll", "Toll"],
       tag: "lore",
     });
-    // A waiting create named by a typed key also stops it.
-    assert.match(
+    // A waiting create named by a typed key is a note too.
+    assert.deepEqual(
       (await createPlan(options({ model: true, create: create("Bridge Fee", { keys: ["Ferry Toll"] }) }))).fill!
-        .blocked ?? "",
-      /“Ferry Toll” is already waiting/u,
+        .similar,
+      ["“Ferry Toll”, waiting in Review"],
     );
 
     // Apply writes the entry.
@@ -863,6 +854,139 @@ async function main() {
     assert.deepEqual(
       [innEntry.content, innEntry.tag, innEntry.keys],
       [innCard.patch.content, "location", ["Ferry Inn", "Inn"]],
+    );
+
+    // ── Create & fill v2 (D3b-4): instructions, a draft, references, world lore. ──
+    entries.push({
+      id: "law",
+      name: "Vale Law",
+      keys: ["Vale Law"],
+      tag: "lore",
+      constant: true,
+      description: "Lowvale is ruled by a council of millers.",
+      content: "The council of millers rules Lowvale.",
+    });
+    const tommyOptions = options({
+      create: create("Tommy", { tag: "character" }),
+      instructions: "Tommy is Brannoc's apprentice at the Old Mill. He is 12.",
+    });
+    const tommy = (await createPlan(tommyOptions)).fill!;
+    assert.equal(tommy.blocked, null, "instructions alone are enough");
+    assert.deepEqual(tommy.references.map((reference) => [reference.ref, reference.name, reference.auto]).sort(), [
+      ["lore:brannoc", "Brannoc", true],
+      ["lore:mill", "Old Mill", true],
+    ]);
+    assert.deepEqual(tommy.similar, []);
+    const sheet = tommy.missingFields;
+    assert.ok(sheet.length >= 3, "a character gets its sheet");
+    // A removed auto reference stays out; a picked one joins; one outside the Compendium is ignored.
+    const repicked = (
+      await createPlan({ ...tommyOptions, skipReferences: ["lore:mill"], references: ["lore:oath", "lore:nowhere"] })
+    ).fill!;
+    assert.deepEqual(
+      repicked.references.map((reference) => [reference.name, reference.auto]),
+      [
+        ["Brannoc", true],
+        ["River Oath", false],
+      ],
+    );
+
+    // The run: instructions, references and world lore reach the prompt; instructions ground what they state.
+    fillAnswer = () => ({
+      description: "Brannoc's young apprentice.",
+      fields: [
+        { field: sheet[0], value: "Apprentice" },
+        { field: sheet[1], value: "12" },
+        { field: sheet[2], value: "Cheerful" },
+      ],
+    });
+    const tommyJob = await createJob(tommyOptions);
+    assert.equal(tommyJob.proposalCount, 1, tommyJob.detail ?? "");
+    assert.match(tommyJob.detail ?? "", new RegExp(`left out ${sheet[2]} \\(not in the sources\\)`, "u"));
+    const tommyPrompt = prompts.at(-1)!;
+    assert.match(tommyPrompt, /new entry: yes\ntext \(the user's draft\):\n\(empty\)/u);
+    assert.match(
+      tommyPrompt,
+      /<instructions>\nTommy is Brannoc's apprentice at the Old Mill\. He is 12\.\n<\/instructions>/u,
+    );
+    assert.match(tommyPrompt, /<references>\n[\s\S]*- Old Mill \(location\): A water mill on the river\./u);
+    assert.match(tommyPrompt, /<world>\n- Vale Law: Lowvale is ruled by a council of millers\.\n<\/world>/u);
+    const tommyCard = (await pendingCreates()).find((proposal) => proposal.entryName === "Tommy")!;
+    assert.equal(tommyCard.patch.content, `${sheet[0]}: Apprentice\n${sheet[1]}: 12`);
+    assert.equal(tommyCard.reason, "Create & fill, from your instructions, 2 references");
+
+    // A draft's sheet lines are kept as typed (never "left out"); the model fills the rest.
+    const drafted = await createJob(
+      options({
+        create: create("Tomas", { tag: "character" }),
+        instructions: tommyOptions.instructions,
+        draft: `${sheet[1]}: 13`,
+      }),
+    );
+    assert.equal(drafted.proposalCount, 1, drafted.detail ?? "");
+    assert.equal(/already filled/u.test(drafted.detail ?? ""), false, "draft lines aren't news");
+    const tomasContent = String(
+      (await pendingCreates()).find((proposal) => proposal.entryName === "Tomas")!.patch.content,
+    );
+    assert.match(tomasContent, new RegExp(`${sheet[1]}: 13`, "u"));
+    assert.match(tomasContent, new RegExp(`${sheet[0]}: Apprentice`, "u"));
+    assert.equal(/: 12$/mu.test(tomasContent), false, "the draft's value wins");
+    // A draft without sheet lines is read as notes; the card is the lines the model fills.
+    const noted = await createJob(
+      options({
+        create: create("Tam", { tag: "character" }),
+        draft: "Tam sweeps the Old Mill floor; he is 12 and an apprentice.",
+      }),
+    );
+    assert.equal(noted.proposalCount, 1, noted.detail ?? "");
+    assert.match(prompts.at(-1)!, /text \(the user's draft\):\nTam sweeps the Old Mill floor/u);
+    assert.equal(
+      (await pendingCreates()).find((proposal) => proposal.entryName === "Tam")!.patch.content,
+      `${sheet[0]}: Apprentice\n${sheet[1]}: 12`,
+    );
+
+    // The job names its suggestion, for the result card.
+    assert.equal(tommyJob.proposalId, tommyCard.id);
+
+    // "Fill character sheet"'s blank lines alone are no input; filled, the lines nobody filled are dropped.
+    const blankSheet = sheet.map((field) => `${field}: `).join("\n");
+    assert.match(
+      (await createPlan(options({ create: create("Odo", { tag: "character" }), draft: blankSheet }))).fill!.blocked ??
+        "",
+      /^Nothing to fill from: say what it should be in Instructions/u,
+    );
+    fillAnswer = () => ({
+      fields: [
+        { field: sheet[0], value: "Apprentice" },
+        { field: sheet[1], value: "12" },
+      ],
+    });
+    const odo = await createJob(
+      options({
+        create: create("Odo", { tag: "character" }),
+        draft: blankSheet,
+        instructions: "Odo is Brannoc's apprentice. He is 12.",
+      }),
+    );
+    assert.equal(odo.proposalCount, 1, odo.detail ?? "");
+    assert.equal(
+      (await pendingCreates()).find((proposal) => proposal.entryName === "Odo")!.patch.content,
+      `${sheet[0]}: Apprentice\n${sheet[1]}: 12`,
+    );
+
+    // <world> is background: a value only it states is not grounded.
+    fillAnswer = () => ({ fields: [{ field: sheet[0], value: "Council of millers" }] });
+    const edda = await createJob(
+      options({ create: create("Edda", { tag: "character" }), instructions: "Edda lives at the Old Mill." }),
+    );
+    assert.match(edda.detail ?? "", new RegExp(`left out ${sheet[0]} \\(not in the sources\\)`, "u"));
+
+    // Edit mode (an existing entry): instructions are enough; a draft is only for a new entry.
+    const hermitEdit = (await plan("lore:hermit", options({ instructions: "The hermit once served Brannoc." }))).fill!;
+    assert.equal(hermitEdit.blocked, null);
+    assert.deepEqual(
+      hermitEdit.references.map((reference) => reference.name),
+      ["Brannoc"],
     );
 
     const allPending: LmProposal[] = await listProposals(documents, "pending");

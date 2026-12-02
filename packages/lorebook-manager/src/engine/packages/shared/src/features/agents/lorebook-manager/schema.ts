@@ -572,6 +572,24 @@ export interface LmFillOptions {
   replaceFilled: boolean;
   /** Create & fill (D3b-3): the new entry as typed in New entry. Its card waits in Review; nothing is written before Apply. */
   create?: LmFillCreate | null;
+  /** D3b-4: what the user wants this entry to be. Facts it states count as sources. */
+  instructions?: string;
+  /** D3b-4, Create & fill only: the Content typed in New entry, used as the new entry's text. */
+  draft?: string;
+  /** D3b-4: entries, cards and personas of the Compendium picked as references (refs). */
+  references?: string[];
+  /** D3b-4: auto-found references the user removed (refs). */
+  skipReferences?: string[];
+}
+
+/** A reference a fill reads: picked by the user, or found because the entry's name, text or instructions mention it. */
+export interface LmFillReference {
+  ref: string;
+  name: string;
+  kind: "lore" | "character" | "persona";
+  /** Its lorebook, or "card" / "persona". */
+  detail: string;
+  auto: boolean;
 }
 
 /** A new entry for Create & fill: name, category (tag) and book, plus typed keys and summary kept as typed. */
@@ -611,8 +629,12 @@ export interface LmFillPlan {
   waiting: number;
   sources: LmFillSourceState[];
   chats: LmFillChatChoice[];
-  /** Why the run can't start: every selected source is empty. */
+  /** Why the run can't start: every selected source is empty and there are no instructions, draft or references. */
   blocked: string | null;
+  /** D3b-4: the references the run reads, auto-found ones first. */
+  references: LmFillReference[];
+  /** D3b-4, Create & fill: entries, cards or waiting creates with a similar name ("Did you mean …?"); never a block. */
+  similar: string[];
 }
 
 /** What Node tools would do, built without a model call; the server rebuilds it fresh on start. */
@@ -640,6 +662,8 @@ export interface LmNodeToolJob {
   completedEntries: number;
   skippedEntries: number;
   proposalCount: number;
+  /** Fill entry: the suggestion it made, for Write with the Scribe's result card. */
+  proposalId?: string | null;
   currentEntryNames: string[];
   detail: string | null;
   startedAt: string;

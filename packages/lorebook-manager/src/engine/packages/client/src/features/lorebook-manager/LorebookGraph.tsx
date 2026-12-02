@@ -2984,6 +2984,8 @@ export function LorebookGraph({
         onOpenCharacter={onOpenCharacter}
         onOpenPersona={onOpenPersona}
         onUpdateEntry={onUpdateEntry}
+        compendiumId={compendium?.id ?? null}
+        graphNodes={payload.nodes}
       />
     </div>
   );

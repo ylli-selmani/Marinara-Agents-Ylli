@@ -13,6 +13,7 @@ import {
   cardStateFields,
   createSheetContent,
   normalizeFieldEdits,
+  parseSheetLines,
   sheetFields,
   sheetFieldEdits,
   stubSheetFields,
@@ -982,12 +983,29 @@ export async function runLoresmith(
       continue;
     }
     if (options.signal?.aborted) return aborted();
+    let edits = fresh;
     if (open) {
       const folded = await appendProposalFieldEdits(documents, open, fresh, sourceMessageRefs);
       if (folded) {
         await handleProposal(folded);
         updates += 1;
         continue;
+      }
+      // The waiting card was applied or dismissed while the model read: compare against the entry as stored now, so
+      // Apply's stale check sees what this card really changes.
+      const [storedBook] = await runtime.resources.listLorebooks([entry.lorebookId]);
+      const stored = (storedBook?.entries ?? [])
+        .map((raw) => (raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}))
+        .find((raw) => raw.id === entry.id);
+      if (typeof stored?.content === "string") {
+        const lines = parseSheetLines(stored.content);
+        edits = fresh
+          .map((edit) => ({
+            ...edit,
+            from: lines.find((line) => line.field.toLowerCase() === edit.field.toLowerCase())?.value ?? null,
+          }))
+          .filter((edit) => edit.from === null || comparableFact(edit.from) !== comparableFact(edit.to));
+        if (edits.length === 0) continue;
       }
     }
     if (options.signal?.aborted) return aborted();
@@ -996,7 +1014,7 @@ export async function runLoresmith(
       lorebookId: entry.lorebookId,
       targetEntryId: entry.id,
       entryName: entry.name,
-      patch: { fieldEdits: fresh },
+      patch: { fieldEdits: edits },
       reason,
       source: "loresmith",
       compendiumId: compendium.id,

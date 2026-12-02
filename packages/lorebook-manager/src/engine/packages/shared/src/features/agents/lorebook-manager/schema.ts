@@ -630,11 +630,17 @@ export interface LmProposalInput {
   reread?: boolean;
   /** A re-read suggested a new entry whose name was dismissed before. */
   dismissedBefore?: boolean;
+  /**
+   * Made by Fill entry (D3b): asked for on purpose, so Apply may replace sheet lines it saw (only while they still read
+   * `from`) and the description. Ordinary Scribe cards only fill blanks.
+   */
+  fill?: boolean;
 }
 
-export interface LmProposal extends Required<Omit<LmProposalInput, "reason" | "reread" | "dismissedBefore">> {
+export interface LmProposal extends Required<Omit<LmProposalInput, "reason" | "reread" | "dismissedBefore" | "fill">> {
   reread?: boolean;
   dismissedBefore?: boolean;
+  fill?: boolean;
   id: string;
   revision: number;
   status: LmProposalStatus;

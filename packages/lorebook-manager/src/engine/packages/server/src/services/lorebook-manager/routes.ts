@@ -56,7 +56,13 @@ import {
 import { refreshLiveClaimsSafely } from "./live-claims.js";
 import { clearLiveRuns, listLiveRuns } from "./live-retrieval.js";
 import { getActiveNodeToolJob, getNodeToolJob, planNodeTool, startNodeToolJob, stopNodeToolJob } from "./node-tools.js";
-import { applyProposal, dismissProposal, listProposals, undoProposal } from "./proposals-store.js";
+import {
+  applyProposal,
+  dismissProposal,
+  listProposals,
+  stubPlaceholderDescription,
+  undoProposal,
+} from "./proposals-store.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { getSettings, resetSettings, saveSettings, type SaveSettingsInput } from "./settings-store.js";
 import { entryVectorSource, indexLorebooks, semanticScoresFor, type EntryVectorSource } from "./semantic-index.js";
@@ -649,7 +655,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
             name: target.name,
             keys: [...new Set([target.name, ...target.aliases])].slice(0, 4),
             tag: "character",
-            description: `Linked lore entry for the ${target.name} ${entityKind === "persona" ? "persona" : "card"}`,
+            description: stubPlaceholderDescription(target.name, entityKind === "persona" ? "persona" : "card"),
             content: "",
             matchWholeWords: false,
             relationships: { [target.ref]: "represents" },

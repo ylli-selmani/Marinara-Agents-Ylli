@@ -36,7 +36,16 @@ import {
 } from "./compendiums-store.js";
 import { compendiumForChat } from "./live-claims.js";
 import { getLorebookManagerRuntime, type LorebookManagerDocumentStore } from "./package-runtime.js";
-import { comparableFact, createProposal, dismissProposal, listProposals } from "./proposals-store.js";
+import {
+  comparableFact,
+  createProposal,
+  dismissProposal,
+  isStubPlaceholderDescription,
+  listProposals,
+} from "./proposals-store.js";
+
+/** An entry's own summary: a stub's placeholder ("Linked lore entry for the X card") counts as none. */
+const summaryText = (description: string) => (isStubPlaceholderDescription(description) ? "" : description.trim());
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";
 import { getSettings } from "./settings-store.js";
@@ -371,7 +380,7 @@ export async function compendiumGraph(
 
 /** The entry's gaps first (no summary, no tag, few keys), then book order. */
 function gapScore(entry: LmEntryNode): number {
-  return (entry.description.trim() ? 0 : 4) + (entry.tag.trim() ? 0 : 2) + (entry.keys.length < 2 ? 1 : 0);
+  return (summaryText(entry.description) ? 0 : 4) + (entry.tag.trim() ? 0 : 2) + (entry.keys.length < 2 ? 1 : 0);
 }
 
 /**
@@ -509,7 +518,7 @@ export function scribeUserPrompt(
     return [
       `[e${index + 1}] ${entry.name}`,
       ...(isPlaceholderEntryTitle(entry.name) ? ["placeholder title: yes"] : []),
-      `description: ${entry.description.trim() || "(none)"}`,
+      `description: ${summaryText(entry.description) || "(none)"}`,
       `tag: ${entry.tag.trim() || "(none)"}`,
       ...(missing.length > 0 ? [`missing sheet lines: ${missing.join(", ")}`] : []),
       `keys: ${keys.join(", ") || "(none)"}`,
@@ -913,7 +922,7 @@ export async function runScribeWeaver(
       }
     }
     const description = cleanText(item.description, DESCRIPTION_CHARS);
-    if (description && !entry.description.trim()) patch.description = description;
+    if (description && !summaryText(entry.description)) patch.description = description;
     const tag = cleanText(item.tag, TAG_CHARS).toLowerCase();
     if (tag && !entry.tag.trim()) patch.tag = tag;
     if (scribeMissingFields(entry, settings.sheets, settings.placement).length > 0) {
@@ -960,7 +969,11 @@ export async function runScribeWeaver(
     while (removeKeys.length > 0 && entry.keys.length - removeKeys.length + addKeys.length < 1) removeKeys.pop();
     if (removeKeys.length > 0) patch.removeKeys = removeKeys;
     // A summary is required where the entry has none unless its content is too sparse to summarize without inventing.
-    if (!entry.description.trim() && !patch.description && entry.content.trim().length >= SPARSE_CONTENT_MIN_CHARS) {
+    if (
+      !summaryText(entry.description) &&
+      !patch.description &&
+      entry.content.trim().length >= SPARSE_CONTENT_MIN_CHARS
+    ) {
       const tries = triesOf(state, entry, settings.sheets, settings.placement) + 1;
       if (tries >= MAX_SUMMARY_TRIES) {
         tidied.push(entry);
@@ -988,7 +1001,7 @@ export async function runScribeWeaver(
   }
   const summaryOf = (node: LmEntryNode | LmEntityNode) => {
     const text =
-      node.nodeType === "lore" ? node.description.trim() || freshSummary.get(node.id) || "" : node.description;
+      node.nodeType === "lore" ? summaryText(node.description) || freshSummary.get(node.id) || "" : node.description;
     const clean = text.replace(/\s+/gu, " ").trim();
     return clean.length > TARGET_SUMMARY_CHARS ? `${clean.slice(0, TARGET_SUMMARY_CHARS)}…` : clean;
   };

@@ -60,6 +60,7 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
     duplicateOfEntryId: typeof data.duplicateOfEntryId === "string" ? data.duplicateOfEntryId : null,
     ...(data.reread === true ? { reread: true } : {}),
     ...(data.dismissedBefore === true ? { dismissedBefore: true } : {}),
+    ...(data.fill === true ? { fill: true } : {}),
     before: data.before && typeof data.before === "object" ? asRecord(data.before) : null,
     after: data.after && typeof data.after === "object" ? asRecord(data.after) : null,
     appliedBy: data.appliedBy === "automatic" ? "automatic" : data.appliedBy === "manual" ? "manual" : null,
@@ -112,6 +113,18 @@ export function mergeNewFacts(content: string, facts: readonly string[]): string
   return base ? `${base}\n\n${fresh.join(" ")}` : fresh.join(" ");
 }
 
+/** The description a new linked lore entry (stub) starts with. Scribe treats it as blank. */
+export function stubPlaceholderDescription(name: string, kind: "card" | "persona"): string {
+  return `Linked lore entry for the ${name} ${kind}`;
+}
+const STUB_PLACEHOLDER = /^Linked lore entry for the .+ (?:card|persona)$/u;
+export function isStubPlaceholderDescription(text: string): boolean {
+  return STUB_PLACEHOLDER.test(text.trim());
+}
+
+/** Longest entry text Review accepts as an edit. */
+const MAX_REVIEW_CONTENT = 60_000;
+
 /**
  * Scribe & Weaver's additions (keywords, links) resolved against the entry as it is now: new keywords join the
  * current ones, new links join the current links and never replace one the entry already has.
@@ -119,17 +132,19 @@ export function mergeNewFacts(content: string, facts: readonly string[]): string
 function resolveScribeAdditions(
   patch: Record<string, unknown>,
   current: Record<string, unknown>,
-  source: LmProposal["source"],
+  proposal: Pick<LmProposal, "source" | "fill">,
 ): Record<string, unknown> {
+  const { source } = proposal;
   const { addKeys, removeKeys, addLinks, ...fields } = patch;
   const resolved: Record<string, unknown> = { ...fields };
   if (source === "scribe_weaver" && resolved.constant === false && current.constant !== true) delete resolved.constant;
   if (source === "scribe_weaver") {
-    // Scribe only fills a blank summary or tag: one written while its suggestion waited stays.
+    // Scribe only fills a blank summary or tag (a stub's placeholder summary counts as blank): one written while its
+    // suggestion waited stays. A fill was asked for on purpose, so it may replace the summary.
     for (const field of ["description", "tag"] as const) {
-      if (field in resolved && typeof current[field] === "string" && (current[field] as string).trim()) {
-        delete resolved[field];
-      }
+      const now = typeof current[field] === "string" ? (current[field] as string).trim() : "";
+      const blank = !now || (field === "description" && STUB_PLACEHOLDER.test(now));
+      if (field in resolved && !blank && !(field === "description" && proposal.fill)) delete resolved[field];
     }
   }
   if (Array.isArray(addKeys) || Array.isArray(removeKeys)) {
@@ -294,6 +309,12 @@ export function narrowPatch(
       }
       continue;
     }
+    if (field === "content") {
+      // Review shows the whole text and lets you edit it; line breaks stay, an emptied text keeps nothing.
+      const text = typeof proposed === "string" ? proposed.replace(/\r\n/gu, "\n").trim() : "";
+      if (text) result[field] = text.slice(0, MAX_REVIEW_CONTENT);
+      continue;
+    }
     if (field === "fieldEdits") {
       const allowed = normalizeFieldEdits(value);
       const kept = normalizeFieldEdits(proposed).flatMap((edit) => {
@@ -443,6 +464,7 @@ export async function createProposal(
     duplicateOfEntryId: input.duplicateOfEntryId ?? null,
     ...(input.reread ? { reread: true } : {}),
     ...(input.dismissedBefore ? { dismissedBefore: true } : {}),
+    ...(input.fill ? { fill: true } : {}),
     before: null,
     after: null,
     appliedBy: null,
@@ -619,7 +641,7 @@ export async function applyProposal(
       newFacts: _newFacts,
       fieldEdits: _fieldEdits,
       ...fields
-    } = resolveScribeAdditions(proposal.patch, current, proposal.source);
+    } = resolveScribeAdditions(proposal.patch, current, proposal);
     if (typeof fields.name === "string" && proposal.source === "scribe_weaver") {
       const currentName = typeof current.name === "string" ? current.name.trim() : "";
       const expectedName = proposal.entryName.trim();
@@ -642,21 +664,45 @@ export async function applyProposal(
     const facts = factsOf(proposal.patch);
     const content = typeof current.content === "string" ? current.content : "";
     const parsedLines = parseSheetLines(content);
-    const present = new Set(parsedLines.map((line) => line.field.toLowerCase()));
-    const currentLineValues = new Map(parsedLines.map((line) => [line.field.toLowerCase(), line.value]));
-    const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
-      (edit) => proposal.source !== "scribe_weaver" || !present.has(edit.field.toLowerCase()),
+    // A blank line ("Age:" or "Age: —") counts as missing. With a field listed twice, the first line is the one
+    // edits read and write (`sheetFieldEdits`, `applyFieldEdits`).
+    const present = new Set(
+      parsedLines.filter((line) => comparableFact(line.value) !== "").map((line) => line.field.toLowerCase()),
     );
-    if (appliedBy === "automatic" && proposal.source === "loresmith") {
-      const stale = fieldEdits.some((edit) => {
-        const currentVal = currentLineValues.get(edit.field.toLowerCase());
-        return edit.from === null
-          ? currentVal !== undefined && comparableFact(currentVal) !== ""
-          : comparableFact(currentVal ?? "") !== comparableFact(edit.from);
-      });
-      if (stale) {
-        throw new CompendiumStoreError("Field changed since this suggestion was made; review it before applying", 409);
+    const currentLineValues = new Map<string, string>();
+    for (const line of parsedLines) {
+      if (!currentLineValues.has(line.field.toLowerCase())) currentLineValues.set(line.field.toLowerCase(), line.value);
+    }
+    // Scribe fills missing lines only; a line written while its card waited stays. A fill may also replace a line it
+    // saw (`from`), checked below.
+    const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
+      (edit) =>
+        proposal.source !== "scribe_weaver" ||
+        !present.has(edit.field.toLowerCase()) ||
+        (proposal.fill === true && edit.from !== null),
+    );
+    // An edit that saw a value applies only while the line still reads it, also when you apply by hand. Automatic
+    // Loresmith applies are stricter: a line written meanwhile also stops a "new line" edit.
+    const staleEdit = fieldEdits.find((edit) => {
+      const currentVal = currentLineValues.get(edit.field.toLowerCase());
+      if (edit.from !== null) {
+        // A deleted line is a change too; a value made only of symbols ("—", "?") is compared as typed.
+        if (currentVal === undefined) return true;
+        const seen = comparableFact(edit.from);
+        return seen ? comparableFact(currentVal) !== seen : currentVal.trim() !== edit.from.trim();
       }
+      return (
+        appliedBy === "automatic" &&
+        proposal.source === "loresmith" &&
+        currentVal !== undefined &&
+        comparableFact(currentVal) !== ""
+      );
+    });
+    if (staleEdit) {
+      throw new CompendiumStoreError(
+        `“${staleEdit.field}” changed since this suggestion was made; leave it out or dismiss the suggestion`,
+        409,
+      );
     }
     const patch =
       facts.length > 0 || fieldEdits.length > 0
@@ -686,7 +732,8 @@ export async function applyProposal(
     if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
       throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
-    const scribeFill = proposal.source === "scribe_weaver" && fieldEdits.length > 0;
+    // An ordinary Scribe fill counts as tidied; a Fill entry card brings new facts Scribe & Weaver should look at.
+    const scribeFill = proposal.source === "scribe_weaver" && !proposal.fill && fieldEdits.length > 0;
     const scribeSettings = scribeFill ? await scribeSettingsForProposal(proposal) : undefined;
     const hashOf = (data: Record<string, unknown>) =>
       scribeHash(
@@ -754,7 +801,12 @@ export async function applyProposal(
       applied = await appliedDecision({
         ...proposal,
         ...(proposal.source === "scribe_weaver" && "fieldEdits" in proposal.patch
-          ? { patch: { ...proposal.patch, fieldEdits } }
+          ? {
+              patch:
+                fieldEdits.length > 0
+                  ? { ...proposal.patch, fieldEdits }
+                  : Object.fromEntries(Object.entries(proposal.patch).filter(([key]) => key !== "fieldEdits")),
+            }
           : {}),
         status: "applied",
         before,

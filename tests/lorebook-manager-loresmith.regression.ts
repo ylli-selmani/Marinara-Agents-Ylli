@@ -1621,7 +1621,7 @@ async function main() {
     syl.content = "Role: Retired Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
     await assert.rejects(
       () => applyProposal(runtime, pendingBackfillProp.id, undefined, undefined, "automatic"),
-      /Field changed since this suggestion was made/,
+      /“[^”]+” changed since this suggestion was made/,
     );
     const nullFromProp = await createProposal(documents, {
       kind: "update_entry",
@@ -1636,7 +1636,7 @@ async function main() {
       "Aliases: Night Blade\nRole: Retired Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
     await assert.rejects(
       () => applyProposal(runtime, nullFromProp.id, undefined, undefined, "automatic"),
-      /Field changed since this suggestion was made/,
+      /“[^”]+” changed since this suggestion was made/,
     );
 
     // ── D3a: Read a range… re-reads chosen messages, waits in Review, and leaves read tracking alone. ──
@@ -1855,6 +1855,51 @@ async function main() {
     });
     const allowed = await runLoresmith("chat-range", { mode: "backfill", range: { windowIds, label: "6–15" } });
     assert.ok(!allowed.run!.skipped.some((item) => item.name === "Mirel · Currently"));
+
+    // D3b-1: a waiting card applied while the model reads. The next card compares against the entry as stored now,
+    // so Apply's stale check doesn't refuse it.
+    await saveSettings(documents, { loresmith: { mode: "suggest" } });
+    const waitingAffiliation = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "mirel",
+      entryName: "Mirel",
+      patch: { fieldEdits: [{ field: "Affiliation", from: "Captains of the Watch", to: "Night Watch" }] },
+      source: "loresmith",
+      chatId: "chat-range",
+    });
+    let racedPrompt = "";
+    let raceEntered!: () => void;
+    let raceAnswer!: (text: string) => void;
+    const raceCalled = new Promise<void>((resolve) => {
+      raceEntered = resolve;
+    });
+    answer = (prompt) => {
+      racedPrompt = prompt;
+      raceEntered();
+      return new Promise<string>((resolve) => {
+        raceAnswer = resolve;
+      });
+    };
+    messages = [...messages, message("range-race", "assistant", "Mirel is promoted again.")];
+    const racing = runLoresmith("chat-range", { force: true });
+    await raceCalled;
+    await applyProposal(runtime, waitingAffiliation.id);
+    raceAnswer(
+      JSON.stringify({
+        updates: [{ id: shortId(racedPrompt, "Mirel"), fields: [{ field: "Affiliation", value: "Day Watch" }] }],
+        creates: [],
+      }),
+    );
+    const raced = await racing;
+    const dayWatch = (await listProposals(documents, "pending")).find(
+      (proposal) => raced.run!.proposalIds.includes(proposal.id) && proposal.targetEntryId === "mirel",
+    )!;
+    assert.deepEqual(normalizeFieldEdits(dayWatch.patch.fieldEdits), [
+      { field: "Affiliation", from: "Night Watch", to: "Day Watch" },
+    ]);
+    await applyProposal(runtime, dayWatch.id);
+    assert.match(String(books[0]!.entries.find((entry) => entry.id === "mirel")!.content), /Affiliation: Day Watch/);
     answer = () => emptyAnswer;
   } finally {
     await stopLoresmith();

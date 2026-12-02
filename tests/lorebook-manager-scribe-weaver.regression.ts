@@ -34,6 +34,7 @@ import {
   dismissProposal,
   listProposals,
   narrowPatch,
+  stubPlaceholderDescription,
   undoProposal,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import {
@@ -1293,6 +1294,176 @@ ${content}`)
       !(await getSettings(documents)).sheets.character?.includes("World-specific field"),
       "scoped Scribe templates never change global defaults",
     );
+
+    // ── D3b-1: Apply for fill cards, the stale check on every apply, stub placeholders, full content in Review. ──
+    books[0]!.entries.push({
+      id: "fill-target",
+      name: "Brannoc",
+      keys: ["Brannoc"],
+      tag: "character",
+      description: "A ferryman",
+      content: "Role: Ferryman\nCurrently: At the dock",
+    });
+    const fillTarget = entry("fill-target");
+    const brannocCard = (patch: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      createProposal(documents, {
+        kind: "update_entry",
+        lorebookId: "court",
+        targetEntryId: "fill-target",
+        entryName: "Brannoc",
+        patch,
+        source: "scribe_weaver",
+        ...extra,
+      });
+    // An ordinary Scribe card only fills blanks: a written description and an existing line stay.
+    const plainScribe = await brannocCard({
+      description: "Brannoc rows the black river",
+      fieldEdits: [
+        { field: "Currently", from: "At the dock", to: "On the river" },
+        { field: "Age", from: null, to: "40" },
+      ],
+    });
+    await applyProposal(runtime, plainScribe.id);
+    assert.equal(fillTarget.description, "A ferryman");
+    assert.match(String(fillTarget.content), /Currently: At the dock/);
+    assert.match(String(fillTarget.content), /Age: 40/);
+    // A fill may replace a line it saw and the description; a line written after it was made stays.
+    const fillCard = await brannocCard(
+      {
+        description: "Brannoc rows the black river",
+        fieldEdits: [
+          { field: "Currently", from: "At the dock", to: "On the river" },
+          { field: "Age", from: null, to: "41" },
+        ],
+      },
+      { fill: true },
+    );
+    assert.equal((await listProposals(documents, "pending")).find((p) => p.id === fillCard.id)!.fill, true);
+    await applyProposal(runtime, fillCard.id);
+    assert.equal(fillTarget.description, "Brannoc rows the black river");
+    assert.match(String(fillTarget.content), /Currently: On the river/);
+    assert.match(String(fillTarget.content), /Age: 40/, "a fill never overwrites a line it didn't see");
+    // A line that changed since the card was made: refused by name; leaving that line out applies the rest.
+    const staleFill = await brannocCard(
+      {
+        fieldEdits: [
+          { field: "Currently", from: "At the dock", to: "Home" },
+          { field: "Mood", from: null, to: "Calm" },
+        ],
+      },
+      { fill: true },
+    );
+    await assert.rejects(
+      () => applyProposal(runtime, staleFill.id),
+      /“Currently” changed since this suggestion was made/,
+    );
+    await applyProposal(
+      runtime,
+      staleFill.id,
+      { fieldEdits: [{ field: "Mood", from: null, to: "Calm" }] },
+      staleFill.revision,
+    );
+    assert.match(String(fillTarget.content), /Mood: Calm/);
+    assert.match(String(fillTarget.content), /Currently: On the river/);
+    // The same check guards a Loresmith card applied by hand.
+    const staleLoresmith = await brannocCard(
+      { fieldEdits: [{ field: "Currently", from: "At the dock", to: "Asleep" }] },
+      { source: "loresmith" },
+    );
+    await assert.rejects(() => applyProposal(runtime, staleLoresmith.id), /“Currently” changed/);
+    await dismissProposal(documents, staleLoresmith.id);
+    // A stub's placeholder description counts as blank for ordinary Scribe.
+    books[0]!.entries.push({
+      id: "stub-target",
+      name: "Wren",
+      keys: ["Wren"],
+      tag: "character",
+      description: stubPlaceholderDescription("Wren", "card"),
+      content: "",
+    });
+    const stubScribe = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "stub-target",
+      entryName: "Wren",
+      patch: { description: "Wren keeps the lighthouse" },
+      source: "scribe_weaver",
+    });
+    await applyProposal(runtime, stubScribe.id);
+    assert.equal(entry("stub-target").description, "Wren keeps the lighthouse", "a stub's placeholder counts as blank");
+    // …also when Scribe reads the entry: its prompt shows no summary, so Scribe can write one.
+    const stubNode = { ...completeNode, description: stubPlaceholderDescription(completeNode.name, "persona") };
+    assert.match(
+      scribeUserPrompt([stubNode], (ref) => ref),
+      /description: \(none\)/,
+    );
+    // A field listed twice: edits read and write the first line, so an unchanged first line is not "stale".
+    fillTarget.content = "Role: Ferryman\nNote: Owes the Court\nNote: Hates bells";
+    const twice = await brannocCard(
+      { fieldEdits: [{ field: "Note", from: "Owes the Court", to: "Paid the Court" }] },
+      { fill: true },
+    );
+    await applyProposal(runtime, twice.id);
+    assert.match(String(fillTarget.content), /Note: Paid the Court\nNote: Hates bells/);
+    // A line deleted since the card was made is a change; so is a symbol-only placeholder that got a value.
+    const deletedLine = await brannocCard(
+      { fieldEdits: [{ field: "Role", from: "Ferryman", to: "Boatwright" }] },
+      { fill: true },
+    );
+    fillTarget.content = "Note: Paid the Court";
+    await assert.rejects(() => applyProposal(runtime, deletedLine.id), /“Role” changed/);
+    await dismissProposal(documents, deletedLine.id);
+    fillTarget.content = "Role: —";
+    const placeholderLine = await brannocCard(
+      { fieldEdits: [{ field: "Role", from: "—", to: "Boatwright" }] },
+      { fill: true },
+    );
+    fillTarget.content = "Role: ?";
+    await assert.rejects(() => applyProposal(runtime, placeholderLine.id), /“Role” changed/);
+    await dismissProposal(documents, placeholderLine.id);
+    // A blank line counts as missing: ordinary Scribe fills "Age:" and "Mood: —".
+    fillTarget.content = "Role: Ferryman\nAge:\nMood: —";
+    const blanks = await brannocCard({
+      description: "kept out",
+      fieldEdits: [
+        { field: "Age", from: null, to: "41" },
+        { field: "Mood", from: null, to: "Calm" },
+      ],
+    });
+    await applyProposal(runtime, blanks.id);
+    assert.match(String(fillTarget.content), /Age: 41/);
+    assert.match(String(fillTarget.content), /Mood: Calm/);
+    // A card whose line edits all fell away keeps no empty "Field edits" in its record.
+    const allDropped = await brannocCard({
+      tag: "boatman",
+      fieldEdits: [{ field: "Age", from: null, to: "50" }],
+    });
+    fillTarget.tag = "";
+    const droppedRecord = await applyProposal(runtime, allDropped.id);
+    assert.equal(fillTarget.tag, "boatman");
+    assert.ok(!("fieldEdits" in droppedRecord.patch), "no empty Field edits row on the applied card");
+    // Review edits the whole entry text: line breaks stay, ends are trimmed, nothing is cut at 400 characters.
+    const longContent = `Role: Smith\n${"Forges blades for the Court. ".repeat(30)}`.trim();
+    const createCard = await createProposal(documents, {
+      kind: "create_entry",
+      lorebookId: "court",
+      entryName: "Ilsa",
+      patch: { content: longContent, keys: ["Ilsa"], tag: "character" },
+      source: "scribe_weaver",
+    });
+    assert.equal(
+      narrowPatch(createCard.patch, { ...createCard.patch, content: "  Role: Smith\nTall.  " }).content,
+      "Role: Smith\nTall.",
+    );
+    assert.equal(narrowPatch(createCard.patch, { ...createCard.patch, content: "   " }).content, undefined);
+    await applyProposal(
+      runtime,
+      createCard.id,
+      { ...createCard.patch, content: `${longContent}\nEdited in Review.` },
+      createCard.revision,
+    );
+    const ilsa = books[0]!.entries.find((item) => item.name === "Ilsa")!;
+    assert.ok(String(ilsa.content).length > 400 && String(ilsa.content).endsWith("Edited in Review."));
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

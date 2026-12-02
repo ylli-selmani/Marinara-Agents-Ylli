@@ -119,7 +119,8 @@ function formatValue(value: unknown, field?: string): string {
       })
       .join(", ");
   }
-  if (typeof value === "string") return value.length > 400 ? `${value.slice(0, 400)}…` : value;
+  // Entry text is shown whole (Review lets you edit it); other long values are cut.
+  if (typeof value === "string") return value.length > 400 && field !== "content" ? `${value.slice(0, 400)}…` : value;
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (Array.isArray(value)) return value.length > 0 ? value.map(String).join(", ") : "—";
   if (typeof value === "object") {
@@ -318,6 +319,23 @@ function FieldValue({
       </div>
     );
   }
+  if (editable && field === "content" && typeof value === "string") {
+    return (
+      <textarea
+        aria-label={FIELD_LABEL[field] ?? field}
+        rows={Math.min(
+          14,
+          Math.max(
+            4,
+            value.split("\n").reduce((sum, line) => sum + Math.ceil((line.length + 1) / 80), 1),
+          ),
+        )}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="mari-chrome-field w-full rounded p-2 text-base leading-relaxed md:text-xs"
+      />
+    );
+  }
   if (editable && TEXT_FIELDS.has(field) && typeof value === "string") {
     return (
       <input
@@ -458,6 +476,7 @@ function ProposalCard({
               : proposal.reread
                 ? "Loresmith · read again"
                 : "Loresmith"}
+            {proposal.fill ? " · fill" : null}
           </span>
           {proposal.dismissedBefore ? (
             <span className="text-[0.625rem] text-[var(--muted-foreground)]">· dismissed before</span>
@@ -506,7 +525,11 @@ function ProposalCard({
               </button>
               <button
                 type="button"
-                disabled={busy || (Object.keys(kept).length === 0 && extraLinks.length === 0)}
+                disabled={
+                  busy ||
+                  (Object.keys(kept).length === 0 && extraLinks.length === 0) ||
+                  (isCreate && typeof proposal.patch.content === "string" && !("content" in kept))
+                }
                 title={
                   Object.keys(kept).length === 0 && extraLinks.length === 0
                     ? "Nothing left to apply; dismiss it instead"
@@ -543,6 +566,7 @@ function ProposalCard({
             pending &&
             (TEXT_FIELDS.has(field) ||
               LIST_FIELDS.has(field) ||
+              field === "content" ||
               field === "addLinks" ||
               field === "wholeWords" ||
               field === "fieldEdits");
@@ -590,7 +614,14 @@ function ProposalCard({
                       </div>
                     ) : (
                       <div className="contents">
-                        <div className="text-[var(--muted-foreground)] line-through">{formatValue(previous)}</div>
+                        {field === "content" && typeof previous === "string" ? (
+                          <details className="text-[var(--muted-foreground)]">
+                            <summary className="cursor-pointer">{pending ? "Current text" : "Text before"}</summary>
+                            <div>{previous}</div>
+                          </details>
+                        ) : (
+                          <div className="text-[var(--muted-foreground)] line-through">{formatValue(previous)}</div>
+                        )}
                         <FieldValue
                           field={field}
                           value={next}

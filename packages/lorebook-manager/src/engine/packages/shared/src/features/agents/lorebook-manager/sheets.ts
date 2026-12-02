@@ -181,7 +181,9 @@ export function applyFieldEdits(content: string, edits: readonly LmFieldEdit[]):
     const value = sheetValue(edit.field, edit.to);
     if (!value) continue;
     if (index >= 0) {
-      lines[index] = `${lines[index]!.match(pattern)![0]}${value}`;
+      // A blank "Age:" line gets its space back: "Age: 41", not "Age:41".
+      const prefix = lines[index]!.match(pattern)![0];
+      lines[index] = `${prefix}${/:$/u.test(prefix) ? " " : ""}${value}`;
       content = lines.join(ending);
     } else content = `${content}${content && !content.endsWith("\n") ? ending : ""}${edit.field}: ${value}`;
   }

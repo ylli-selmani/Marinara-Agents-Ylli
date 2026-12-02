@@ -21,6 +21,7 @@ import {
   loresmithUserPrompt,
   getLoresmithBackfillStatus,
   startLoresmithBackfill,
+  startLoresmithRange,
   stopLoresmithBackfill,
   runInBackgroundQueue,
   armLoresmith,
@@ -849,6 +850,8 @@ async function main() {
             ? [
                 { at: watermark.createdAt, chatId, status: "done", messageCount: 2 },
                 { at: watermark.createdAt, chatId, status: "failed", messageCount: 100 },
+                // A range re-read marked nothing as read, so migration must not count it.
+                { at: watermark.createdAt, chatId, status: "done", trigger: "range", messageCount: 4 },
                 { at: watermark.createdAt, chatId, status: "done", messageCount: 3 },
               ]
             : [],
@@ -1635,6 +1638,224 @@ async function main() {
       () => applyProposal(runtime, nullFromProp.id, undefined, undefined, "automatic"),
       /Field changed since this suggestion was made/,
     );
+
+    // ── D3a: Read a range… re-reads chosen messages, waits in Review, and leaves read tracking alone. ──
+    books[0]!.entries.push({ id: "mirel", name: "Mirel", keys: ["Mirel"], content: "Role: Warden", tag: "character" });
+    metadata = ADDED;
+    await bindBackfillChat("chat-range", 60, (i) => `History ${i}. Mirel keeps watch.`);
+    await saveSettings(documents, { loresmith: { mode: "automatic" } });
+    const rangeState = () => documents.docs.get("loresmith_state:chat-range")!;
+    const stateRevision = rangeState().revision;
+    const stateBefore = structuredClone(rangeState().data);
+    const wholeChat = await getLoresmithBackfillStatus("chat-range", { from: 1, to: 60 });
+    assert.equal(wholeChat.settledCount, 60);
+    assert.deepEqual(wholeChat.rangeDefault, { from: 1, to: 36 }, "the form starts on the older unread messages");
+    assert.equal(wholeChat.rangeEstimate!.messages, 60);
+    assert.equal(wholeChat.rangeEstimate!.windows, 3);
+    assert.equal(wholeChat.rangeEstimate!.capped, false);
+    for (const [range, problem] of [
+      [{ from: 0, to: 5 }, /1 or later/],
+      [{ from: 9, to: 5 }, /must not come after/],
+      [{ from: 1, to: 61 }, /60 messages/],
+    ] as const) {
+      assert.match((await getLoresmithBackfillStatus("chat-range", range)).rangeEstimate!.error ?? "", problem);
+      await assert.rejects(startLoresmithRange("chat-range", range), problem);
+    }
+    assert.equal((await getLoresmithBackfillStatus("chat-range")).job, null, "a refused range leaves no job behind");
+    await saveSettings(documents, { loresmith: { readBehind: 2 } });
+    assert.match(
+      (await getLoresmithBackfillStatus("chat-range", { from: 50, to: 59 })).rangeEstimate!.error ?? "",
+      /after 58 are still inside Read Behind/,
+    );
+    assert.match(
+      (await getLoresmithBackfillStatus("chat-range", { from: 50, to: 99 })).rangeEstimate!.error ?? "",
+      /This chat has 60 messages/,
+      "a number past the chat says so, also with Read Behind on",
+    );
+    await saveSettings(documents, { loresmith: { readBehind: 0 } });
+    backfillCode = 200;
+    await backfillGets.get("/loresmith/backfill")!(
+      { query: { chatId: "chat-range", from: "x", to: "4" } },
+      backfillReply,
+    );
+    assert.equal(backfillCode, 400, "message numbers must be whole numbers");
+
+    const oldWarden = await createProposal(documents, {
+      kind: "create_entry",
+      lorebookId: "court",
+      entryName: "Thorn Warden",
+      patch: { content: "Role: Guard", keys: ["Thorn Warden"], tag: "character" },
+      source: "loresmith",
+      chatId: "chat-range",
+    });
+    await dismissProposal(documents, oldWarden.id);
+    // An ordinary Loresmith card for the same entry: a re-read must not fold into it.
+    const ordinaryMirel = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "mirel",
+      entryName: "Mirel",
+      patch: { fieldEdits: [{ field: "Title", from: null, to: "Warden of the Gate" }] },
+      source: "loresmith",
+      chatId: "chat-range",
+    });
+    // Scribe's card carries no messages, so it counts as newer than anything a re-read finds.
+    const scribeCurrently = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "mirel",
+      entryName: "Mirel",
+      patch: { fieldEdits: [{ field: "Currently", from: null, to: "On the new wall" }] },
+      source: "scribe_weaver",
+    });
+    answer = (prompt) =>
+      prompt.includes("Mirel")
+        ? JSON.stringify({
+            updates: [
+              {
+                id: shortId(prompt, "Mirel"),
+                fields: [
+                  { field: "Affiliation", value: "Night Watch" },
+                  { field: "Currently", value: "Old post" },
+                ],
+              },
+            ],
+            creates: [
+              {
+                name: "Thorn Warden",
+                category: "character",
+                keys: ["Thorn Warden"],
+                fields: [{ field: "Role", value: "Guard" }],
+              },
+            ],
+          })
+        : emptyAnswer;
+    const callsBeforeRange = modelCalls.length;
+    backfillCode = 200;
+    const routed = (await backfillPosts.get("/loresmith/backfill")!(
+      { body: { chatId: "chat-range", from: 37, to: 60 } },
+      backfillReply,
+    )) as { job: { range?: { from: number; to: number }; windowsTotal?: number } };
+    assert.equal(backfillCode, 202);
+    assert.deepEqual(routed.job.range, { from: 37, to: 60 });
+    assert.equal(routed.job.windowsTotal, 1);
+    const reread = await waitBackfill("chat-range");
+    assert.equal(reread.job!.status, "done");
+    assert.equal(reread.job!.windowsDone, 1);
+    assert.equal(modelCalls.length, callsBeforeRange + 1, "messages already read are read again");
+    assert.ok(modelCalls.at(-1)!.prompt.includes("History 36.") && modelCalls.at(-1)!.prompt.includes("History 59."));
+    assert.ok(!modelCalls.at(-1)!.prompt.includes("History 35."));
+    assert.equal(rangeState().revision, stateRevision, "a range writes no read tracking");
+    assert.deepEqual(rangeState().data, stateBefore);
+    const rangeRun = (await listLoresmithRuns()).find((run) => run.chatId === "chat-range" && run.trigger === "range")!;
+    assert.equal(rangeRun.detail, "Messages 37–60");
+    assert.ok(
+      rangeRun.skipped.some((item) => item.name === "Mirel · Currently"),
+      "a newer Currently waiting in Review (any source) wins over a re-read",
+    );
+    const rangeCards = (await listProposals(documents)).filter((proposal) =>
+      rangeRun.proposalIds.includes(proposal.id),
+    );
+    const mirelCard = rangeCards.find((proposal) => proposal.targetEntryId === "mirel")!;
+    assert.equal(mirelCard.reread, true);
+    assert.notEqual(mirelCard.id, ordinaryMirel.id, "a re-read never folds into an ordinary card");
+    assert.deepEqual(
+      (await listProposals(documents)).find((proposal) => proposal.id === ordinaryMirel.id)!.patch.fieldEdits,
+      ordinaryMirel.patch.fieldEdits,
+    );
+    assert.equal(mirelCard.status, "pending", "Automatic mode never applies a re-read");
+    assert.equal(books[0]!.entries.find((entry) => entry.id === "mirel")!.content, "Role: Warden");
+    const wardenCard = rangeCards.find((proposal) => proposal.entryName === "Thorn Warden")!;
+    assert.equal(wardenCard.reread, true);
+    assert.equal(wardenCard.dismissedBefore, true, "a re-read brings back a dismissed name, marked");
+
+    // The range is frozen as message IDs: hiding one mid-job neither shifts the range nor pulls in the next message.
+    const heldRange = holdModel();
+    await startLoresmithRange("chat-range", { from: 1, to: 48 });
+    await heldRange.called;
+    messages[30] = { ...messages[30]!, extra: JSON.stringify({ hiddenFromAI: true }) };
+    heldRange.finish();
+    const frozen = await waitBackfill("chat-range");
+    assert.equal(frozen.job!.status, "done");
+    assert.equal(frozen.job!.windowsDone, 2);
+    const lastWindow = modelCalls.at(-1)!.prompt;
+    assert.ok(lastWindow.includes("History 47.") && !lastWindow.includes("History 48."));
+    assert.ok(!lastWindow.includes("History 30."), "the hidden message is left out");
+    assert.equal(rangeState().revision, stateRevision);
+
+    // A failed window writes no failure cooldown either.
+    answer = () => new Error("model down");
+    const failedRange = await runLoresmith("chat-range", {
+      mode: "backfill",
+      range: { windowIds: ["history:10"], label: "11–11" },
+    });
+    assert.equal(failedRange.status, "failed");
+    assert.equal(rangeState().revision, stateRevision, "no failedAt from a range");
+
+    // A forward Automatic run keeps its own card: it neither folds into nor applies the waiting re-read card.
+    messages = [...messages, message("range-new", "assistant", "Mirel joins the Night Watch officially.")];
+    answer = (prompt) =>
+      prompt.includes("Mirel")
+        ? JSON.stringify({
+            updates: [
+              { id: shortId(prompt, "Mirel"), fields: [{ field: "Affiliation", value: "Captains of the Watch" }] },
+            ],
+            creates: [],
+          })
+        : emptyAnswer;
+    const forwardOutcome = await runLoresmith("chat-range", { force: true });
+    const mirelAfter = (await listProposals(documents)).find((proposal) => proposal.id === mirelCard.id)!;
+    assert.equal(mirelAfter.status, "pending", "the re-read card still waits");
+    assert.deepEqual(mirelAfter.patch.fieldEdits, mirelCard.patch.fieldEdits, "and nothing folded into it");
+    assert.match(
+      String(books[0]!.entries.find((entry) => entry.id === "mirel")!.content),
+      /Affiliation: Captains of the Watch/,
+      "the forward run's own card applied automatically",
+    );
+
+    // A Loresmith Currently card made from messages newer than the window still wins; one made from older ones doesn't.
+    await dismissProposal(documents, scribeCurrently.id);
+    const newerCurrently = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "mirel",
+      entryName: "Mirel",
+      patch: { fieldEdits: [{ field: "Currently", from: null, to: "On the east tower" }] },
+      source: "loresmith",
+      chatId: "chat-range",
+      sourceMessageRefs: [{ messageId: "history:15", swipeIndex: 0 }],
+    });
+    answer = (prompt) =>
+      prompt.includes("Mirel")
+        ? JSON.stringify({
+            updates: [{ id: shortId(prompt, "Mirel"), fields: [{ field: "Currently", value: "Older post" }] }],
+            creates: [],
+          })
+        : emptyAnswer;
+    const windowIds = Array.from({ length: 10 }, (_, i) => `history:${i + 5}`);
+    const blocked = await runLoresmith("chat-range", { mode: "backfill", range: { windowIds, label: "6–15" } });
+    assert.ok(
+      blocked.run!.skipped.some((item) => item.name === "Mirel · Currently"),
+      "a card from message 16 is newer than a window ending at 15",
+    );
+    await dismissProposal(documents, newerCurrently.id);
+    await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "mirel",
+      entryName: "Mirel",
+      patch: { fieldEdits: [{ field: "Currently", from: null, to: "On the east tower" }] },
+      source: "loresmith",
+      chatId: "chat-range",
+      // Overlaps the window's start but ends before its newest message: older, so the re-read may suggest its own.
+      sourceMessageRefs: [
+        { messageId: "history:3", swipeIndex: 0 },
+        { messageId: "history:10", swipeIndex: 0 },
+      ],
+    });
+    const allowed = await runLoresmith("chat-range", { mode: "backfill", range: { windowIds, label: "6–15" } });
+    assert.ok(!allowed.run!.skipped.some((item) => item.name === "Mirel · Currently"));
+    answer = () => emptyAnswer;
   } finally {
     await stopLoresmith();
     resumeLoresmith();

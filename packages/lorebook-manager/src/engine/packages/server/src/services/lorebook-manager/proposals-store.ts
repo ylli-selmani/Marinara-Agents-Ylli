@@ -58,6 +58,8 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
       ? (data.sourceMessageRefs as LmProposal["sourceMessageRefs"])
       : [],
     duplicateOfEntryId: typeof data.duplicateOfEntryId === "string" ? data.duplicateOfEntryId : null,
+    ...(data.reread === true ? { reread: true } : {}),
+    ...(data.dismissedBefore === true ? { dismissedBefore: true } : {}),
     before: data.before && typeof data.before === "object" ? asRecord(data.before) : null,
     after: data.after && typeof data.after === "object" ? asRecord(data.after) : null,
     appliedBy: data.appliedBy === "automatic" ? "automatic" : data.appliedBy === "manual" ? "manual" : null,
@@ -439,6 +441,8 @@ export async function createProposal(
     chatId: input.chatId ?? null,
     sourceMessageRefs: input.sourceMessageRefs ?? [],
     duplicateOfEntryId: input.duplicateOfEntryId ?? null,
+    ...(input.reread ? { reread: true } : {}),
+    ...(input.dismissedBefore ? { dismissedBefore: true } : {}),
     before: null,
     after: null,
     appliedBy: null,

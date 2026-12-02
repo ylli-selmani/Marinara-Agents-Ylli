@@ -593,8 +593,8 @@ export interface LmLoresmithRunRecord {
   compendiumId: string | null;
   compendiumName: string | null;
   status: LmLoresmithRunStatus;
-  /** auto = after turns; manual = Run now; backfill = older unread history. */
-  trigger: "auto" | "manual" | "backfill";
+  /** auto = after turns; manual = Run now; backfill = older unread history; range = a chosen span read again. */
+  trigger: "auto" | "manual" | "backfill" | "range";
   /** Messages read this run. */
   messageCount: number;
   /** Entries looked up and shown in full. */
@@ -626,9 +626,15 @@ export interface LmProposalInput {
   chatId?: string | null;
   sourceMessageRefs?: Array<{ messageId: string; swipeIndex: number }>;
   duplicateOfEntryId?: string | null;
+  /** Made by a range re-read (D3a): always waits in Review; Automatic never applies or folds into it. */
+  reread?: boolean;
+  /** A re-read suggested a new entry whose name was dismissed before. */
+  dismissedBefore?: boolean;
 }
 
-export interface LmProposal extends Required<Omit<LmProposalInput, "reason">> {
+export interface LmProposal extends Required<Omit<LmProposalInput, "reason" | "reread" | "dismissedBefore">> {
+  reread?: boolean;
+  dismissedBefore?: boolean;
   id: string;
   revision: number;
   status: LmProposalStatus;
@@ -663,10 +669,30 @@ export interface LmLoresmithBackfillJob {
   startedAt: string;
   windowsDone: number;
   detail?: string;
+  /** A range job (D3a): the 1-based message numbers it reads, and its model calls in all. */
+  range?: { from: number; to: number };
+  windowsTotal?: number;
+}
+
+/** 1-based message numbers over the messages the Loresmith reads (user and assistant, not hidden, not empty). */
+export interface LmLoresmithRangeEstimate {
+  from: number;
+  to: number;
+  messages: number;
+  windows: number;
+  /** More windows than one job runs (40): it stops there. */
+  capped: boolean;
+  /** Why this range can't start. */
+  error?: string;
 }
 
 export interface LmLoresmithBackfillStatus {
   olderUnread: number;
   windowsEstimated: number;
   job: LmLoresmithBackfillJob | null;
+  /** Settled messages: a range may end at this number at most. */
+  settledCount?: number;
+  /** The form's starting range: the older unread messages, else the whole settled chat. */
+  rangeDefault?: { from: number; to: number } | null;
+  rangeEstimate?: LmLoresmithRangeEstimate;
 }

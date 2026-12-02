@@ -455,8 +455,13 @@ function ProposalCard({
                 : Array.isArray(proposal.patch.addLinks) && proposal.patch.addLinks.length > 0
                   ? "Scribe & Weaver"
                   : "Scribe"
-              : "Loresmith"}
+              : proposal.reread
+                ? "Loresmith · read again"
+                : "Loresmith"}
           </span>
+          {proposal.dismissedBefore ? (
+            <span className="text-[0.625rem] text-[var(--muted-foreground)]">· dismissed before</span>
+          ) : null}
           {edited || hasExtras ? (
             <span className="text-[0.625rem] text-[var(--muted-foreground)]">· Edited</span>
           ) : null}

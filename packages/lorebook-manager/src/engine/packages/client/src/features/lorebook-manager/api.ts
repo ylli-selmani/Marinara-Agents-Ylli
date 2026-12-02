@@ -43,6 +43,9 @@ export const lmQueryKeys = {
   settings: ["lorebook-manager", "settings"] as const,
   runs: ["lorebook-manager", "runs"] as const,
   loresmithBackfill: (chatId: string) => ["lorebook-manager", "loresmith-backfill", chatId] as const,
+  // Under the backfill key, so refreshing a chat's Backfill status refreshes its range estimate too.
+  loresmithRange: (chatId: string, from: number, to: number) =>
+    ["lorebook-manager", "loresmith-backfill", chatId, "range", from, to] as const,
   loresmithRuns: ["lorebook-manager", "loresmith-runs"] as const,
   scribeRuns: ["lorebook-manager", "scribe-runs"] as const,
   scribePending: (compendiumId: string) => ["lorebook-manager", "scribe-pending", compendiumId] as const,
@@ -329,19 +332,26 @@ export async function runLoresmithApi(chatId: string): Promise<{ status: string;
   return (await response.json()) as { status: string; run: LmLoresmithRunRecord | null };
 }
 
-export async function fetchLoresmithBackfill(chatId: string): Promise<LmLoresmithBackfillStatus> {
-  return readJson<LmLoresmithBackfillStatus>(`/loresmith/backfill?chatId=${encodeURIComponent(chatId)}`);
+/** With a range, the status also carries its estimate (D3a): messages, model calls, or why it can't start. */
+export async function fetchLoresmithBackfill(
+  chatId: string,
+  range?: { from: number; to: number },
+): Promise<LmLoresmithBackfillStatus> {
+  const query = range ? `&from=${range.from}&to=${range.to}` : "";
+  return readJson<LmLoresmithBackfillStatus>(`/loresmith/backfill?chatId=${encodeURIComponent(chatId)}${query}`);
 }
 
+/** Starts Backfill unprocessed, or with a range a re-read of those messages; stop ends whichever runs. */
 export async function changeLoresmithBackfill(
   chatId: string,
   stop = false,
+  range?: { from: number; to: number },
 ): Promise<{ job: LmLoresmithBackfillJob | null }> {
   const response = await fetch(`${API_ROOT}/loresmith/backfill${stop ? "/stop" : ""}`, {
     method: "POST",
     credentials: "same-origin",
     headers: writeHeaders(),
-    body: JSON.stringify({ chatId }),
+    body: JSON.stringify(!stop && range ? { chatId, ...range } : { chatId }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response));
   return (await response.json()) as { job: LmLoresmithBackfillJob | null };

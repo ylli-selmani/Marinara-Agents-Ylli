@@ -26,6 +26,7 @@ import {
 import type {
   LmLoresmithBackfillJob,
   LmLoresmithBackfillStatus,
+  LmLoresmithRangeEstimate,
   LmLoresmithRunRecord,
   LmLoresmithRunStatus,
   LmCompendium,
@@ -265,8 +266,12 @@ async function readState(
   if (!Array.isArray(data.processed) && state.lastMessageId) {
     const log = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, runDocId(chatId));
     const runs = (log?.data as { runs?: LmLoresmithRunRecord[] } | undefined)?.runs ?? [];
-    // Legacy logs kept only 20 runs; migration can recover only the messages those runs counted.
-    const count = runs.reduce((sum, run) => sum + (run.status === "done" ? run.messageCount : 0), 0);
+    // Legacy logs kept only 20 runs; migration can recover only the messages those runs counted. A range re-read
+    // marks nothing as read, so it never counts.
+    const count = runs.reduce(
+      (sum, run) => sum + (run.status === "done" && run.trigger !== "range" ? run.messageCount : 0),
+      0,
+    );
     if (count === 0) {
       // Even if Read behind rose or the message became hidden, keep the watermark's exact key and boundary.
       const watermark = allMessages.find((message) => message.id === state.lastMessageId);
@@ -629,23 +634,44 @@ function bookFor(category: string, compendium: LmCompendium, payload: LmGraphPay
   return books.find((book) => wanted.includes(book.category))?.id ?? compendium.lorebookIds[0]!;
 }
 
+/** The windows a job reads, oldest first. The estimates and the jobs share it, so their counts agree. */
+function splitWindows(messages: readonly LorebookManagerMessageRecord[]): LorebookManagerMessageRecord[][] {
+  const windows: LorebookManagerMessageRecord[][] = [];
+  for (let start = 0; start < messages.length;) {
+    const window = trimWindow(messages.slice(start), true);
+    windows.push(window);
+    start += window.length;
+  }
+  return windows;
+}
+
 export async function runLoresmith(
   chatId: string,
   options: {
     signal?: AbortSignal;
     force?: boolean;
     mode?: "normal" | "backfill";
+    /** D3a: read exactly these messages again (one window of a range job); read tracking stays untouched. */
+    range?: { windowIds: readonly string[]; label: string };
     runtime?: LorebookManagerRuntimeHost;
   } = {},
 ): Promise<LoresmithOutcome> {
   const startedAt = Date.now();
   if (options.signal?.aborted) return { status: "failed", run: null };
   const runtime = options.runtime ?? getLorebookManagerRuntime();
-  const backfill = options.mode === "backfill";
+  const range = options.range;
+  // A range reads older state like a backfill (keeps the newer Currently), but writes no read tracking at all.
+  const backfill = options.mode === "backfill" || Boolean(range);
   const force = options.force || backfill;
   const { persistence } = runtime;
   const documents = persistence.documents;
-  const trigger: LmLoresmithRunRecord["trigger"] = backfill ? "backfill" : options.force ? "manual" : "auto";
+  const trigger: LmLoresmithRunRecord["trigger"] = range
+    ? "range"
+    : backfill
+      ? "backfill"
+      : options.force
+        ? "manual"
+        : "auto";
   const compendium = compendiumForChat(chatId);
   const base = (status: LmLoresmithRunStatus, detail?: string): LmLoresmithRunRecord => ({
     at: new Date().toISOString(),
@@ -692,15 +718,23 @@ export async function runLoresmith(
   if (!force && state.failedAt && Date.now() - Date.parse(state.failedAt) < LORESMITH_FAILURE_COOLDOWN_MS) {
     return quiet("cooling_down");
   }
-  const pending = unreadMessages(state, settled, allMessages, backfill ? "backfill" : "normal");
-  if (pending.length === 0) return quiet("nothing_new", "No settled messages since the last run");
+  const rangeIds = range ? new Set(range.windowIds) : null;
+  const pending = rangeIds
+    ? settled.filter((message) => rangeIds.has(message.id))
+    : unreadMessages(state, settled, allMessages, backfill ? "backfill" : "normal");
+  if (pending.length === 0)
+    return quiet(
+      "nothing_new",
+      range ? "Those messages are hidden, deleted or not settled" : "No settled messages since the last run",
+    );
   const replies = pending.filter((message) => message.role === "assistant").length;
   if (!force && replies < loresmith.everyNTurns) return quiet("not_due");
 
   const languageModels = runtime.languageModels;
   if (!languageModels) return quiet("unavailable", "This Engine has no language model host");
   const firstRun = !backfill && !state.forwardFrom;
-  const window = trimWindow(pending, !firstRun);
+  // A range job already cut this window; reading it whole keeps the job's count of what it read exact.
+  const window = range ? pending : trimWindow(pending, !firstRun);
   const leftForNext = firstRun ? 0 : pending.length - window.length;
   const olderLeftOut = firstRun ? pending.length - window.length : 0;
 
@@ -780,15 +814,37 @@ export async function runLoresmith(
     listProposals(documents, "dismissed"),
   ]);
   const loresmithPending = pendingProposals.filter((proposal) => proposal.source === "loresmith");
+  // Range cards and ordinary cards never fold into each other, so Automatic can't apply a re-read through a fold.
+  const foldTarget = (entryId: string) =>
+    loresmithPending.find(
+      (proposal) =>
+        proposal.kind === "update_entry" &&
+        proposal.targetEntryId === entryId &&
+        Boolean(proposal.reread) === Boolean(range),
+    );
+  // An older read never replaces a Currently that is stored, or waiting in Review from messages at least as new as this
+  // window (any source; Scribe cards carry no messages, so they count as newer).
+  const position = new Map(allMessages.map((message, index) => [message.id, index] as const));
+  // A card is older when all its messages come before this window's newest one.
+  const windowEnd = position.get(window.at(-1)!.id) ?? 0;
+  const madeFromOlder = (proposal: LmProposal) =>
+    proposal.sourceMessageRefs.length > 0 &&
+    proposal.sourceMessageRefs.every((ref) => (position.get(ref.messageId) ?? Number.POSITIVE_INFINITY) < windowEnd);
+  const newerCurrentlyWaiting = (entryId: string) =>
+    pendingProposals.some(
+      (proposal) =>
+        proposal.kind === "update_entry" &&
+        proposal.targetEntryId === entryId &&
+        !madeFromOlder(proposal) &&
+        normalizeFieldEdits(proposal.patch.fieldEdits).some((edit) => edit.field.toLowerCase() === "currently"),
+    );
   const loresmithDismissed = dismissedProposals.filter((proposal) => proposal.source === "loresmith");
   const { categories: allowedCategories, tagToCategory } = configuredCategories(settings.placement);
   const hasCustomCategories = allowedCategories.length > LORESMITH_CATEGORIES.length;
   // Overlay pending field edits for the prompt so backfill / consecutive runs don't re-suggest the same changes,
   // while keeping `candidates` pointing at real stored content for `from` baseline diffs.
   const promptCandidates = candidates.map((entry) => {
-    const open = loresmithPending.find(
-      (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === entry.id,
-    );
+    const open = foldTarget(entry.id);
     const pendingEdits = open ? normalizeFieldEdits(open.patch.fieldEdits) : [];
     return pendingEdits.length > 0 ? { ...entry, content: applyFieldEdits(entry.content, pendingEdits) } : entry;
   });
@@ -857,7 +913,9 @@ export async function runLoresmith(
     messageId: message.id,
     swipeIndex: message.activeSwipeIndex ?? 0,
   }));
-  const reason = `From ${window.length} ${window.length === 1 ? "message" : "messages"} of the chat`;
+  const reason = `From ${window.length} ${window.length === 1 ? "message" : "messages"} of the chat${
+    range ? ` (re-reading messages ${range.label})` : ""
+  }`;
   const skipped: LmLoresmithRunRecord["skipped"] = [];
   const proposalIds: string[] = [];
   let updates = 0;
@@ -865,12 +923,13 @@ export async function runLoresmith(
   // Re-read after the model call: approval may have been enabled while it was thinking.
   const currentChat = typeof persistence.getChat === "function" ? await persistence.getChat(chatId) : null;
   const automatic =
+    !range &&
     loresmith.mode === "automatic" &&
     currentChat !== null &&
     parseExtra(currentChat.metadata).agentWriteApprovalRequired !== true;
   const handleProposal = async (proposal: LmProposal) => {
     proposalIds.push(proposal.id);
-    if (options.signal?.aborted || !automatic || proposal.duplicateOfEntryId) return;
+    if (options.signal?.aborted || !automatic || proposal.duplicateOfEntryId || proposal.reread) return;
     try {
       const applied = await applyProposal(runtime, proposal.id, undefined, undefined, "automatic");
       if (!options.signal?.aborted) void scribeAfterLoresmith(applied);
@@ -892,10 +951,9 @@ export async function runLoresmith(
       skipped.push({ name: entry.name, why: "locked" });
       continue;
     }
-    const open = loresmithPending.find(
-      (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === entry.id,
-    );
+    const open = foldTarget(entry.id);
     const existingEdits = open ? normalizeFieldEdits(open.patch.fieldEdits) : [];
+    const newerCurrently = backfill && newerCurrentlyWaiting(entry.id);
     const entryFamilyOrGroup = resolveEntryPlacementGroup(entry, settings.placement).id;
     const rawEdits = sheetFieldEdits(
       entry.content,
@@ -907,7 +965,7 @@ export async function runLoresmith(
     );
     const fresh = rawEdits
       .filter((edit) => {
-        if (backfill && edit.from !== null && edit.field.toLowerCase() === "currently") {
+        if (backfill && edit.field.toLowerCase() === "currently" && (edit.from !== null || newerCurrently)) {
           skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept newer Currently during backfill" });
           return false;
         }
@@ -944,6 +1002,7 @@ export async function runLoresmith(
       compendiumId: compendium.id,
       chatId,
       sourceMessageRefs,
+      ...(range ? { reread: true } : {}),
     });
     loresmithPending.push(proposal);
     await handleProposal(proposal);
@@ -996,7 +1055,9 @@ export async function runLoresmith(
       skipped.push({ name, why: "already suggested" });
       continue;
     }
-    if (suggestedBefore(name, loresmithDismissed)) {
+    // Re-reading an arc on purpose may bring back a dismissed name: suggest it again, marked.
+    const dismissedBefore = suggestedBefore(name, loresmithDismissed);
+    if (dismissedBefore && !range) {
       skipped.push({ name, why: "dismissed before" });
       continue;
     }
@@ -1027,6 +1088,8 @@ export async function runLoresmith(
       chatId,
       sourceMessageRefs,
       duplicateOfEntryId: duplicate?.id ?? null,
+      ...(range ? { reread: true } : {}),
+      ...(range && dismissedBefore ? { dismissedBefore: true } : {}),
     });
     loresmithPending.push(proposal);
     await handleProposal(proposal);
@@ -1035,19 +1098,21 @@ export async function runLoresmith(
 
   if (options.signal?.aborted) return aborted();
   const last = window.at(-1)!;
-  await writeState(documents, chatId, () => persistence.listMessages!(chatId), {
-    processed: window.map(messageKey),
-    ...(!backfill
-      ? {
-          lastMessageId: last.id,
-          lastMessageAt: last.createdAt,
-          failedAt: null,
-          forwardFrom: { id: window[0]!.id, at: window[0]!.createdAt },
-        }
-      : { backfillCursor: { id: last.id, at: last.createdAt } }),
-  });
-  const note =
-    leftForNext > 0
+  if (!range)
+    await writeState(documents, chatId, () => persistence.listMessages!(chatId), {
+      processed: window.map(messageKey),
+      ...(!backfill
+        ? {
+            lastMessageId: last.id,
+            lastMessageAt: last.createdAt,
+            failedAt: null,
+            forwardFrom: { id: window[0]!.id, at: window[0]!.createdAt },
+          }
+        : { backfillCursor: { id: last.id, at: last.createdAt } }),
+    });
+  const note = range
+    ? `Messages ${range.label}`
+    : leftForNext > 0
       ? `${leftForNext} more messages wait for the next run`
       : olderLeftOut > 0
         ? `First run: read the newest ${window.length}; ${olderLeftOut} older messages left out`
@@ -1093,27 +1158,71 @@ async function olderUnreadMessages(chatId: string, runtime: LorebookManagerRunti
     ? resolveLoresmithSettings(settings.loresmith, compendium.overrides)
     : settings.loresmith;
   const messages = await runtime.persistence.listMessages!(chatId);
-  const settled = settledMessages(visibleMessages(messages), loresmith.readBehind);
+  const visible = visibleMessages(messages);
+  const settled = settledMessages(visible, loresmith.readBehind);
   const { state } = await readState(runtime.persistence.documents, chatId, messages);
-  return { pending: unreadMessages(state, settled, messages, "backfill"), state };
+  return { pending: unreadMessages(state, settled, messages, "backfill"), state, visible, settled };
 }
 
-export async function getLoresmithBackfillStatus(chatId: string): Promise<LmLoresmithBackfillStatus> {
+/** A range's messages, or why it can't be read. Numbers are 1-based over the visible messages. */
+function checkRange(
+  visible: readonly LorebookManagerMessageRecord[],
+  settledCount: number,
+  range: { from: number; to: number },
+): { messages: LorebookManagerMessageRecord[] } | { error: string } {
+  if (range.from < 1) return { error: "Start at message 1 or later" };
+  if (range.from > range.to) return { error: "From must not come after To" };
+  if (settledCount === 0) return { error: "No settled messages to read yet" };
+  if (range.to > visible.length)
+    return { error: `This chat has ${visible.length} ${visible.length === 1 ? "message" : "messages"}` };
+  if (range.to > settledCount) return { error: `Messages after ${settledCount} are still inside Read Behind` };
+  return { messages: visible.slice(range.from - 1, range.to) };
+}
+
+const MAX_JOB_WINDOWS = 40;
+
+export async function getLoresmithBackfillStatus(
+  chatId: string,
+  range?: { from: number; to: number },
+): Promise<LmLoresmithBackfillStatus> {
   const runtime = getLorebookManagerRuntime();
-  const pending =
-    typeof runtime.persistence.listMessages === "function" ? (await olderUnreadMessages(chatId, runtime)).pending : [];
-  let windowsEstimated = 0;
-  for (let start = 0; start < pending.length;) {
-    start += trimWindow(pending.slice(start), true).length;
-    windowsEstimated += 1;
+  const read =
+    typeof runtime.persistence.listMessages === "function" ? await olderUnreadMessages(chatId, runtime) : null;
+  const pending = read?.pending ?? [];
+  const visible = read?.visible ?? [];
+  const settledCount = read?.settled.length ?? 0;
+  const numberOf = new Map(visible.map((message, index) => [message.id, index + 1] as const));
+  const rangeDefault =
+    pending.length > 0
+      ? { from: numberOf.get(pending[0]!.id) ?? 1, to: numberOf.get(pending.at(-1)!.id) ?? settledCount }
+      : settledCount > 0
+        ? { from: 1, to: settledCount }
+        : null;
+  let rangeEstimate: LmLoresmithRangeEstimate | undefined;
+  if (range) {
+    const checked = checkRange(visible, settledCount, range);
+    const windows = "messages" in checked ? splitWindows(checked.messages).length : 0;
+    rangeEstimate = {
+      ...range,
+      messages: "messages" in checked ? checked.messages.length : 0,
+      windows: Math.min(windows, MAX_JOB_WINDOWS),
+      capped: windows > MAX_JOB_WINDOWS,
+      ...("error" in checked ? { error: checked.error } : {}),
+    };
   }
-  return { olderUnread: pending.length, windowsEstimated, job: backfillJobs.get(chatId)?.status ?? null };
+  return {
+    olderUnread: pending.length,
+    windowsEstimated: splitWindows(pending).length,
+    job: backfillJobs.get(chatId)?.status ?? null,
+    settledCount,
+    rangeDefault,
+    ...(rangeEstimate ? { rangeEstimate } : {}),
+  };
 }
 
-export function startLoresmithBackfill(chatId: string): LmLoresmithBackfillJob {
+function assertBackfillCanStart(chatId: string, runtime: LorebookManagerRuntimeHost) {
   if (backfillJobs.get(chatId)?.status.status === "running")
     throw new CompendiumStoreError("Backfill is already running for this chat", 409);
-  const runtime = getLorebookManagerRuntime();
   if (stopped) throw new CompendiumStoreError("Loresmith is stopped", 409);
   const compendium = compendiumForChat(chatId);
   if (!compendium || compendium.lorebookIds.length === 0)
@@ -1121,6 +1230,100 @@ export function startLoresmithBackfill(chatId: string): LmLoresmithBackfillJob {
   if (!runtime.languageModels) throw new CompendiumStoreError("This Engine has no language model host", 501);
   if (typeof runtime.persistence.listMessages !== "function")
     throw new CompendiumStoreError("This Engine can't read chats", 501);
+  return compendium;
+}
+
+/**
+ * D3a: read a chosen range of messages again, oldest first, one window per model call. The range is frozen as message
+ * IDs at start, so hiding or deleting messages mid-job never shifts it. It writes no read tracking, and its
+ * suggestions always wait in Review.
+ */
+export async function startLoresmithRange(
+  chatId: string,
+  range: { from: number; to: number },
+): Promise<LmLoresmithBackfillJob> {
+  const runtime = getLorebookManagerRuntime();
+  assertBackfillCanStart(chatId, runtime);
+  const previous = backfillJobs.get(chatId);
+  const job: BackfillJob = {
+    status: { status: "running", startedAt: new Date().toISOString(), windowsDone: 0, range: { ...range } },
+    controller: new AbortController(),
+  };
+  // Hold the chat's slot while the messages load, so two starts can't both pass the check above.
+  backfillJobs.set(chatId, job);
+  let ids: string[];
+  try {
+    const { visible, settled } = await olderUnreadMessages(chatId, runtime);
+    const checked = checkRange(visible, settled.length, range);
+    if ("error" in checked) throw new CompendiumStoreError(checked.error, 400);
+    ids = checked.messages.map((message) => message.id);
+    job.status.windowsTotal = Math.min(splitWindows(checked.messages).length, MAX_JOB_WINDOWS);
+  } catch (error) {
+    if (backfillJobs.get(chatId) === job) {
+      if (previous) backfillJobs.set(chatId, previous);
+      else backfillJobs.delete(chatId);
+    }
+    throw error;
+  }
+  const { signal } = job.controller;
+  const label = `${range.from}–${range.to}`;
+  job.running = (async () => {
+    try {
+      let remaining = ids;
+      while (!signal.aborted && remaining.length > 0 && job.status.windowsDone < MAX_JOB_WINDOWS) {
+        const result = await runInBackgroundQueue(async () => {
+          if (signal.aborted) return null;
+          const { settled } = await olderUnreadMessages(chatId, runtime);
+          const wanted = new Set(remaining);
+          const live = settled.filter((message) => wanted.has(message.id));
+          // Everything left was hidden or deleted: nothing more to read.
+          if (live.length === 0) return { consumed: remaining.length, outcome: null };
+          const window = trimWindow(live, true);
+          const consumed = remaining.indexOf(window.at(-1)!.id) + 1;
+          const outcome = await runLoresmith(chatId, {
+            mode: "backfill",
+            range: { windowIds: window.map((message) => message.id), label },
+            signal,
+            runtime,
+          });
+          return { consumed, outcome };
+        });
+        if (signal.aborted) return;
+        if (!result) break;
+        remaining = remaining.slice(result.consumed);
+        if (!result.outcome || result.outcome.status === "nothing_new") continue;
+        if (result.outcome.status !== "done") {
+          job.status.status = "failed";
+          job.status.detail = result.outcome.run?.detail || "Reading the range failed";
+          return;
+        }
+        job.status.windowsDone += 1;
+        // Messages edited longer mid-job can need an extra call; progress never reads "3 of 2".
+        job.status.windowsTotal = Math.max(job.status.windowsTotal ?? 0, job.status.windowsDone);
+      }
+      if (signal.aborted) return;
+      if (remaining.length > 0) {
+        // Only count what is still readable: messages hidden or deleted mid-job are not "left".
+        const { settled } = await olderUnreadMessages(chatId, runtime);
+        if (signal.aborted) return;
+        const wanted = new Set(remaining);
+        const left = settled.filter((message) => wanted.has(message.id)).length;
+        if (left > 0)
+          job.status.detail = `Stopped at the safety cap of ${MAX_JOB_WINDOWS} calls; ${left} ${left === 1 ? "message" : "messages"} left`;
+      }
+      job.status.status = "done";
+    } catch (error) {
+      job.status.status = signal.aborted ? "stopped" : "failed";
+      if (!signal.aborted)
+        job.status.detail = (error instanceof Error ? error.message : String(error)) || "Reading the range failed";
+    }
+  })();
+  return { ...job.status };
+}
+
+export function startLoresmithBackfill(chatId: string): LmLoresmithBackfillJob {
+  const runtime = getLorebookManagerRuntime();
+  const compendium = assertBackfillCanStart(chatId, runtime);
   const job: BackfillJob = {
     status: { status: "running", startedAt: new Date().toISOString(), windowsDone: 0 },
     controller: new AbortController(),
@@ -1130,7 +1333,7 @@ export function startLoresmithBackfill(chatId: string): LmLoresmithBackfillJob {
   // Capture the runtime before returning: deactivation unbinds the global runtime immediately.
   job.running = (async () => {
     try {
-      while (!signal.aborted && job.status.windowsDone < 40) {
+      while (!signal.aborted && job.status.windowsDone < MAX_JOB_WINDOWS) {
         // Each window joins the queue separately, letting Run now and Scribe & Weaver take their turn.
         const result = await runInBackgroundQueue(async () => {
           if (signal.aborted) return null;

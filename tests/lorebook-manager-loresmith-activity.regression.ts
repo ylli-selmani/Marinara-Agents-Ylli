@@ -9,8 +9,26 @@ const source = readFileSync(
   "utf8",
 );
 const { code } = transformSync(source, { loader: "tsx", format: "cjs", jsx: "automatic" });
-type Element = { type: string; props: { children?: unknown; disabled?: boolean; onClick?: () => void } };
-type Job = { startedAt: string; windowsDone: number; status: string; detail?: string };
+type Element = {
+  type: string;
+  props: {
+    children?: unknown;
+    disabled?: boolean;
+    onClick?: () => void;
+    value?: string;
+    onChange?: (event: { target: { value: string } }) => void;
+  };
+};
+type Job = {
+  startedAt: string;
+  windowsDone: number;
+  status: string;
+  detail?: string;
+  range?: { from: number; to: number };
+  windowsTotal?: number;
+};
+let rangeEstimate: Record<string, unknown> | undefined;
+const rangeRequests: unknown[] = [];
 const hooks: unknown[] = [];
 let hookIndex = 0;
 let queryIndex = 0;
@@ -66,6 +84,7 @@ runInNewContext(code, {
           if (!(index in hooks)) hooks[index] = { current: initial };
           return hooks[index];
         },
+        useId: () => ":id:",
         useEffect(effect: () => (() => void) | undefined, deps: unknown[]) {
           const index = hookIndex++;
           const previous = hooks[index] as { deps: unknown[]; cleanup?: () => void } | undefined;
@@ -83,9 +102,15 @@ runInNewContext(code, {
       return {
         useQueryClient: () => queryClient,
         useQuery(options: typeof queryOptions) {
-          if (++queryIndex !== 3) return { data: [] };
+          const index = ++queryIndex;
+          if (index === 4) return { data: rangeEstimate ? { rangeEstimate } : undefined, isError: false };
+          if (index !== 3) return { data: [] };
           queryOptions = options;
-          return { data: { olderUnread, windowsEstimated: 1, job }, isError: queryError, refetch() {} };
+          return {
+            data: { olderUnread, windowsEstimated: 1, job, settledCount: 60, rangeDefault: { from: 1, to: 36 } },
+            isError: queryError,
+            refetch() {},
+          };
         },
       };
     if (name === "./api")
@@ -95,13 +120,16 @@ runInNewContext(code, {
           proposalsRoot: ["proposals"],
           graphRoot: ["graph"],
           loresmithBackfill: (id: string) => [id],
+          loresmithRange: (id: string, from: number, to: number) => [id, from, to],
         },
         runLoresmithApi: () => run.promise,
-        changeLoresmithBackfill: () => {
+        changeLoresmithBackfill: (_chatId: string, _stop: boolean, range?: unknown) => {
           requests++;
+          if (range) rangeRequests.push(range);
           return request.promise;
         },
       };
+    if (name === "./useCompactViewport") return { useCompactViewport: () => false };
     if (name === "./host-components") return { confirmWithHostOrBrowser: () => confirmation.promise };
     if (name === "sonner") return { toast: Object.assign(() => {}, { success() {}, error() {} }) };
     if (name === "lucide-react") return { Loader2: "spinner" };
@@ -198,6 +226,47 @@ async function main() {
   await new Promise<void>((resolve) => setImmediate(resolve));
   render("chat3");
   assert.equal(busy.get("chat2"), false);
+
+  // D3a: Read a range… opens on the older unread messages, shows the estimate, and starts with the typed numbers.
+  job = null;
+  tree = render("chat4");
+  button(tree, "Read a range…").props.onClick!();
+  tree = render("chat4");
+  const inputs = elements(tree).filter((element) => element.type === "input");
+  assert.deepEqual(
+    inputs.map((input) => input.props.value),
+    ["1", "36"],
+  );
+  assert.equal(button(tree, "Read again").props.disabled, true, "no estimate yet");
+  rangeEstimate = { from: 1, to: 36, messages: 36, windows: 2, capped: false };
+  tree = render("chat4");
+  assert.ok(text(tree).includes("36 messages in about 2 model calls"));
+  assert.ok(text(tree).includes("always") && text(tree).includes("wait in Review"));
+  inputs[1]!.props.onChange!({ target: { value: "70" } });
+  tree = render("chat4");
+  assert.ok(text(tree).includes("Checking…"), "the estimate for 1–36 doesn't count for 1–70");
+  assert.equal(button(tree, "Read again").props.disabled, true);
+  rangeEstimate = { from: 1, to: 70, messages: 0, windows: 0, capped: false, error: "This chat has 60 messages" };
+  tree = render("chat4");
+  assert.ok(text(tree).includes("This chat has 60 messages"));
+  assert.equal(button(tree, "Read again").props.disabled, true, "an invalid range can't start");
+  elements(tree).filter((element) => element.type === "input")[1]!.props.onChange!({ target: { value: "30" } });
+  rangeEstimate = { from: 1, to: 30, messages: 30, windows: 2, capped: false };
+  request = deferred<{ job: Job | null }>();
+  tree = render("chat4");
+  button(tree, "Read again").props.onClick!();
+  assert.equal(JSON.stringify(rangeRequests.at(-1)), JSON.stringify({ from: 1, to: 30 }), "the typed range is sent");
+  job = { startedAt: "range1", windowsDone: 0, status: "running", range: { from: 1, to: 30 }, windowsTotal: 2 };
+  request.resolve({ job });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  tree = render("chat4");
+  assert.ok(text(tree).includes("Reading 1–30: 0 of 2"), "range progress counts its own calls");
+  assert.ok(!elements(tree).some((element) => element.type === "input"), "the form closes once the job starts");
+  job = null;
+  tree = render("chat4");
+  button(tree, "Read a range…").props.onClick!();
+  assert.ok(elements(render("chat4")).some((element) => element.type === "input"));
+  assert.ok(!elements(render("chat5")).some((element) => element.type === "input"), "another chat starts closed");
 
   // ChatActivityCard & ChatSettingsPanel both expose Backfill + Run now, and ChatSettingsPanel binds Compendiums.
   let boundCompendiumId: string | null = "comp-1";

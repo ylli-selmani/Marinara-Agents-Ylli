@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
@@ -8,6 +8,7 @@ import type {
   LmProposal,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { confirmWithHostOrBrowser } from "./host-components";
+import { useCompactViewport } from "./useCompactViewport";
 import {
   fetchLoresmithBackfill,
   changeLoresmithBackfill,
@@ -48,6 +49,7 @@ function runLine(run: LmLoresmithRunRecord, proposals: readonly LmProposal[]): s
         : `${run.updates} ${run.updates === 1 ? "update" : "updates"}, ${run.creates} new ${run.creates === 1 ? "entry" : "entries"} to Review`,
   );
   if (run.skipped.length > 0) parts.push(`${run.skipped.length} left out`);
+  if (run.trigger === "range" && run.detail) parts.unshift(run.detail);
   return parts.join(" · ");
 }
 
@@ -138,6 +140,21 @@ export function LoresmithActivity({
   });
   const [running, setRunning] = useState<string | null>(null);
   const [changingBackfill, setChangingBackfill] = useState(false);
+  // Read a range… (D3a): typed message numbers; the estimate follows them. The form belongs to the chat it was opened
+  // for, so switching chats closes it.
+  const [rangeChat, setRangeChat] = useState<string | null>(null);
+  const rangeOpen = rangeChat !== null && rangeChat === chatId;
+  const [rangeFrom, setRangeFrom] = useState("");
+  const [rangeTo, setRangeTo] = useState("");
+  const fromId = useId();
+  const toId = useId();
+  const compact = useCompactViewport();
+  const tapStyle = compact ? { minHeight: 44 } : undefined;
+  const fieldStyle = compact ? { minHeight: 44, fontSize: 16 } : undefined;
+  const typedRange =
+    /^\d+$/u.test(rangeFrom.trim()) && /^\d+$/u.test(rangeTo.trim())
+      ? { from: Number(rangeFrom.trim()), to: Number(rangeTo.trim()) }
+      : null;
   const proposalsQuery = useQuery({
     queryKey: lmQueryKeys.proposalsRoot,
     queryFn: () => fetchProposals(),
@@ -151,6 +168,21 @@ export function LoresmithActivity({
       query.state.status !== "error" && query.state.data?.job?.status === "running" ? 2_000 : 15_000,
   });
   const backfill = backfillQuery.isError ? undefined : backfillQuery.data;
+  const rangeQuery = useQuery({
+    queryKey: lmQueryKeys.loresmithRange(chatId ?? "", typedRange?.from ?? 0, typedRange?.to ?? 0),
+    queryFn: () => fetchLoresmithBackfill(chatId!, typedRange!),
+    enabled: Boolean(chatId && rangeOpen && typedRange),
+  });
+  // Only an estimate for exactly the typed numbers, and not one being re-checked, can enable Read again.
+  const loadedEstimate = rangeQuery.data?.rangeEstimate;
+  const rangeEstimate =
+    loadedEstimate &&
+    typedRange &&
+    loadedEstimate.from === typedRange.from &&
+    loadedEstimate.to === typedRange.to &&
+    !rangeQuery.isFetching
+      ? loadedEstimate
+      : undefined;
   const job = backfill?.job;
   const backfilling = job?.status === "running";
   useEffect(() => {
@@ -246,6 +278,33 @@ export function LoresmithActivity({
     }
   };
 
+  const startRange = async () => {
+    if (!typedRange) return;
+    setChangingBackfill(true);
+    try {
+      const result = await changeLoresmithBackfill(chatId, false, typedRange);
+      queryClient.setQueryData(lmQueryKeys.loresmithBackfill(chatId), (old: typeof backfill) =>
+        old ? { ...old, job: result.job } : old,
+      );
+      setRangeChat(null);
+      void backfillQuery.refetch();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not read that range");
+    } finally {
+      setChangingBackfill(false);
+    }
+  };
+  const openRange = () => {
+    const start = backfill?.rangeDefault;
+    setRangeFrom(start ? String(start.from) : "1");
+    setRangeTo(start ? String(start.to) : String(backfill?.settledCount ?? 1));
+    setRangeChat(chatId);
+  };
+  const rangeProblem = !typedRange
+    ? "Type the first and last message number"
+    : (rangeEstimate?.error ?? (rangeQuery.isError ? "Could not check this range" : null));
+  const settledCount = backfill?.settledCount ?? 0;
+
   const changeBackfill = async (stop = false) => {
     setChangingBackfill(true);
     try {
@@ -258,8 +317,11 @@ export function LoresmithActivity({
         }))
       )
         return;
+      if (!stop) setRangeChat(null);
       const result = await changeLoresmithBackfill(chatId, stop);
-      queryClient.setQueryData(lmQueryKeys.loresmithBackfill(chatId), { ...backfill, job: result.job });
+      queryClient.setQueryData(lmQueryKeys.loresmithBackfill(chatId), (old: typeof backfill) =>
+        old ? { ...old, job: result.job } : old,
+      );
       void backfillQuery.refetch();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Backfill could not run");
@@ -283,32 +345,110 @@ export function LoresmithActivity({
           Run now
         </button>
       </div>
-      {showBackfill && backfill && (job || backfill.olderUnread > 0) ? (
+      {showBackfill && backfill && (job || backfill.olderUnread > 0 || settledCount > 0) ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
             {backfilling
-              ? `Backfilling: ${job.windowsDone} of ~${job.windowsDone + backfill.windowsEstimated}`
+              ? job.range
+                ? `Reading ${job.range.from}–${job.range.to}: ${job.windowsDone} of ${job.windowsTotal ?? "?"}`
+                : `Backfilling: ${job.windowsDone} of ~${job.windowsDone + backfill.windowsEstimated}`
               : job?.status === "failed"
-                ? job.detail || "Backfill failed"
+                ? job.detail || (job.range ? "Reading the range failed" : "Backfill failed")
                 : job?.status === "stopped"
                   ? "Stopped"
                   : job?.status === "done"
-                    ? job.detail || "Backfill done"
+                    ? job.detail || (job.range ? `Read ${job.range.from}–${job.range.to} again` : "Backfill done")
                     : null}
             {!backfilling && backfill.olderUnread > 0
               ? `${job ? " · " : ""}${backfill.olderUnread} older messages not read yet`
               : null}
           </span>
-          {backfilling || backfill.olderUnread > 0 ? (
+          <span className="flex flex-wrap items-center gap-1.5">
+            {backfilling || backfill.olderUnread > 0 ? (
+              <button
+                type="button"
+                disabled={changingBackfill}
+                onClick={() => void changeBackfill(backfilling)}
+                className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+                style={tapStyle}
+              >
+                {backfilling ? "Stop" : "Backfill unprocessed"}
+              </button>
+            ) : null}
+            {!backfilling && settledCount > 0 ? (
+              <button
+                type="button"
+                aria-expanded={rangeOpen}
+                disabled={changingBackfill}
+                onClick={() => (rangeOpen ? setRangeChat(null) : openRange())}
+                className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+                style={tapStyle}
+              >
+                Read a range…
+              </button>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
+      {showBackfill && backfill && rangeOpen && !backfilling && settledCount > 0 ? (
+        <div className="space-y-1.5 rounded border border-[var(--border)] p-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor={fromId}>From message</label>
+            <input
+              id={fromId}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={settledCount || undefined}
+              value={rangeFrom}
+              onChange={(event) => setRangeFrom(event.target.value)}
+              className="mari-chrome-field w-20 rounded px-2 py-1 text-base md:text-xs"
+              style={fieldStyle}
+            />
+            <label htmlFor={toId}>to</label>
+            <input
+              id={toId}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={settledCount || undefined}
+              value={rangeTo}
+              onChange={(event) => setRangeTo(event.target.value)}
+              className="mari-chrome-field w-20 rounded px-2 py-1 text-base md:text-xs"
+              style={fieldStyle}
+            />
+            <span className="text-[var(--muted-foreground)]">of {rangeQuery.data?.settledCount ?? settledCount}</span>
+          </div>
+          <p className={rangeProblem ? "text-[var(--destructive)]" : "text-[var(--muted-foreground)]"} role="status">
+            {rangeProblem ??
+              (rangeEstimate
+                ? `${rangeEstimate.messages} ${rangeEstimate.messages === 1 ? "message" : "messages"} in about ${rangeEstimate.windows} model ${rangeEstimate.windows === 1 ? "call" : "calls"}${rangeEstimate.capped ? " · one run stops after 40 calls; read the rest as a new range" : ""}`
+                : "Checking…")}
+          </p>
+          <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
+            Reads these messages again, also ones read before. What's marked as read stays as it is. Suggestions always
+            wait in Review, also in Automatic mode. Messages are numbered as the Loresmith sees them (hidden and empty
+            ones left out); the newest replies inside Read Behind can't be chosen yet.
+          </p>
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={changingBackfill}
-              onClick={() => void changeBackfill(backfilling)}
+              disabled={changingBackfill || Boolean(rangeProblem) || !rangeEstimate}
+              onClick={() => void startRange()}
               className="mari-chrome-control mari-chrome-control--small inline-flex items-center gap-1 disabled:opacity-45"
+              style={tapStyle}
             >
-              {backfilling ? "Stop" : "Backfill unprocessed"}
+              Read again
             </button>
-          ) : null}
+            <button
+              type="button"
+              onClick={() => setRangeChat(null)}
+              className="mari-chrome-control mari-chrome-control--small"
+              style={tapStyle}
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       ) : null}
       {runs.length === 0 ? (
@@ -327,8 +467,14 @@ export function LoresmithActivity({
             }
           >
             <span className="tabular-nums">{new Date(run.at).toLocaleTimeString()}</span>
-            {run.trigger === "manual" ? " · Run now" : run.trigger === "backfill" ? " · Backfill" : ""} ·{" "}
-            {runLine(run, proposals)}
+            {run.trigger === "manual"
+              ? " · Run now"
+              : run.trigger === "backfill"
+                ? " · Backfill"
+                : run.trigger === "range"
+                  ? " · Read again"
+                  : ""}{" "}
+            · {runLine(run, proposals)}
           </p>
         ))
       )}

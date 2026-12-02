@@ -39,6 +39,7 @@ import {
   runInBackgroundQueue,
   runLoresmith,
   startLoresmithBackfill,
+  startLoresmithRange,
   stopLoresmithBackfill,
 } from "./loresmith.js";
 import {
@@ -430,6 +431,21 @@ function neighboursPerCallOf(value: unknown): { neighboursPerCall?: number } {
   return { neighboursPerCall: value };
 }
 
+/** D3a range numbers: both or neither, whole message numbers (query strings or JSON numbers). */
+function messageRangeOf(from: unknown, to: unknown): { from: number; to: number } | undefined {
+  if ((from === undefined || from === null) && (to === undefined || to === null)) return undefined;
+  const whole = (value: unknown) =>
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^\d+$/u.test(value.trim())
+        ? Number(value.trim())
+        : Number.NaN;
+  const range = { from: whole(from), to: whole(to) };
+  if (!Number.isSafeInteger(range.from) || !Number.isSafeInteger(range.to))
+    throw new CompendiumStoreError("from and to must be whole message numbers", 400);
+  return range;
+}
+
 function sendRouteError(reply: FastifyReply, error: unknown) {
   if (error instanceof CompendiumStoreError) {
     return reply.code(error.statusCode).send({ error: error.message });
@@ -731,9 +747,10 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/loresmith/backfill", async (request, reply) => {
     try {
-      const chatId = (request.query as { chatId?: unknown } | undefined)?.chatId;
+      const query = (request.query ?? {}) as { chatId?: unknown; from?: unknown; to?: unknown };
+      const chatId = query.chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
-      return await getLoresmithBackfillStatus(chatId);
+      return await getLoresmithBackfillStatus(chatId, messageRangeOf(query.from, query.to));
     } catch (error) {
       return sendRouteError(reply, error);
     }
@@ -741,9 +758,13 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/loresmith/backfill", async (request, reply) => {
     try {
-      const chatId = asRecord(request.body).chatId;
+      const body = asRecord(request.body);
+      const chatId = body.chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
-      return reply.code(202).send({ job: startLoresmithBackfill(chatId) });
+      const range = messageRangeOf(body.from, body.to);
+      return reply
+        .code(202)
+        .send({ job: range ? await startLoresmithRange(chatId, range) : startLoresmithBackfill(chatId) });
     } catch (error) {
       return sendRouteError(reply, error);
     }

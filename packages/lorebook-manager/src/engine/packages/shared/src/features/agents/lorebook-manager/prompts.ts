@@ -162,6 +162,35 @@ const LIBRARIAN_INSTRUCTIONS = [
 
 const LIBRARIAN_FORMAT = 'Answer with JSON only: {"drop": ["e2"]}. Use only the ids listed.';
 
+const FILL_INSTRUCTIONS = [
+  "You complete one roleplay lorebook entry from the sources given. Return valid JSON only. No markdown fences,",
+  "commentary, or <think> tags.",
+  "Sources: the entry's own text, <card> (the character or persona card it stands for), <chat> (messages that mention",
+  "it, oldest first), <linked> (entries it is linked to, with their summaries). Use only what they state about this",
+  "entry, not about others. When <outside knowledge> says allowed, you may add what you reliably know about this exact",
+  "character, place or thing, but the sources come first, and leave a field out rather than guess.",
+  "",
+  'fields: for an entry with sheet lines, one {"field", "value"} per line you can fill: fields from its sheet or',
+  'already in its text. Fill the missing ones. Only when "replace filled lines: yes", also give a better value for a',
+  "filled line the sources contradict or extend, combining still-true details with the new ones. Values are one short",
+  'line; never "Unknown", never a guess.',
+  'content: only for an entry marked "free text: yes": the whole text rewritten, keeping every still-true detail and',
+  "adding what the sources establish. Keep its wording, line breaks and macros such as {{char}} and {{user}}",
+  "exactly; only add or correct. Leave it out when nothing new is established.",
+  "description: one plain sentence saying what the entry is (who, what or where), when its description says (none),",
+  'or when "replace filled lines: yes" and the sources show it is wrong or thin. Otherwise leave it out.',
+  "addKeys: at most 2 names or aliases the sources call it by that the entry lacks. Never descriptions or the names",
+  "of other things.",
+  "If the sources add nothing, answer {}.",
+  'Example: {"description": "Captain of the Night Watch.", "fields": [{"field": "Role", "value": "Captain"}], "addKeys": ["Cap"]}',
+].join("\n");
+
+const FILL_FORMAT = [
+  "Answer with JSON only:",
+  '{"description": "...", "fields": [{"field": "...", "value": "..."}], "addKeys": ["..."]}',
+  'For a free-text entry, use "content": "..." instead of "fields".',
+].join("\n");
+
 export const LM_PROMPTS: readonly LmPromptDefinition[] = [
   {
     key: "scribe",
@@ -194,6 +223,15 @@ export const LM_PROMPTS: readonly LmPromptDefinition[] = [
     description: "Optional pre-turn filter for shared-word and meaning matches: drops clearly irrelevant candidates.",
     instructions: LIBRARIAN_INSTRUCTIONS,
     format: LIBRARIAN_FORMAT,
+    variables: [],
+  },
+  {
+    key: "fill",
+    label: "Fill entry",
+    description:
+      "Node tools → Fill entry: completes one entry's sheet lines, summary and keys from the card, a chat and its links.",
+    instructions: FILL_INSTRUCTIONS,
+    format: FILL_FORMAT,
     variables: [],
   },
 ];

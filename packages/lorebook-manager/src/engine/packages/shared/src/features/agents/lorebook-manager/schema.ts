@@ -324,7 +324,7 @@ export interface LmScribeSettings {
 
 /** The package's global settings document (the Settings tab). */
 /** The prompts Settings → Prompts can edit. */
-export type LmPromptKey = "scribe" | "weaver" | "loresmith" | "librarian";
+export type LmPromptKey = "scribe" | "weaver" | "loresmith" | "librarian" | "fill";
 /** Edited instructions per prompt; a missing key uses the built-in text. */
 export type LmPromptOverrides = Partial<Record<LmPromptKey, string>>;
 
@@ -552,11 +552,57 @@ export interface LmScribeRunRecord {
   model: string | null;
   ms: number;
   detail?: string;
-  /** Set when the run came from Node tools: Weaver-only or Scribe + Weaver on selected entries. */
+  /** Set when the run came from Node tools: Weaver-only, Scribe + Weaver on selected entries, or Fill entry. */
   tool?: LmNodeToolMode;
 }
 
-export type LmNodeToolMode = "weaver" | "duo";
+export type LmNodeToolMode = "weaver" | "duo" | "fill";
+
+/** Fill entry's sources: the linked card/persona, one bound chat, the linked entries, the model's own knowledge. */
+export type LmFillSourceKey = "card" | "chat" | "linked" | "model";
+
+/** What a Fill entry run reads and may change. Linked entries are always read. */
+export interface LmFillOptions {
+  card: boolean;
+  /** One chat bound to the Compendium; null reads no chat. */
+  chatId: string | null;
+  /** Outside knowledge: the prompt says to prefer the sources and leave a field out rather than guess. */
+  model: boolean;
+  /** Also suggest better values for lines that already have one (each applies only while it still reads the old value). */
+  replaceFilled: boolean;
+}
+
+export interface LmFillSourceState {
+  key: LmFillSourceKey;
+  selected: boolean;
+  /** Selected but nothing to read (not linked to a card, not mentioned in the chat, no links). */
+  empty: boolean;
+  detail: string;
+}
+
+export interface LmFillChatChoice {
+  id: string;
+  name: string;
+  /** The chat's latest Loresmith run. */
+  lastReadAt: string | null;
+  boundAt: string;
+}
+
+/** Fill entry's plan step: what the call would read, built without a model call. */
+export interface LmFillPlan {
+  entryName: string;
+  isStub: boolean;
+  /** stub = the card sheet; prose = a free-text entry, rewritten whole. */
+  sheet: "stub" | "sheet" | "prose";
+  missingFields: string[];
+  filledCount: number;
+  /** Pending suggestions for this entry, laid over its text first. */
+  waiting: number;
+  sources: LmFillSourceState[];
+  chats: LmFillChatChoice[];
+  /** Why the run can't start: every selected source is empty. */
+  blocked: string | null;
+}
 
 /** What Node tools would do, built without a model call; the server rebuilds it fresh on start. */
 export interface LmNodeToolPlan {
@@ -568,6 +614,8 @@ export interface LmNodeToolPlan {
   estimatedCalls: number;
   batchSize: number;
   truncated: boolean;
+  /** Fill entry only. */
+  fill?: LmFillPlan;
 }
 
 /** An in-memory Node tools run. Terminal jobs are capped; jobs never persist across a restart. */
@@ -635,12 +683,20 @@ export interface LmProposalInput {
    * `from`) and the description. Ordinary Scribe cards only fill blanks.
    */
   fill?: boolean;
+  /** A fill's whole-text rewrite: a hash of the text the model saw. Apply refuses once the text has changed. */
+  fillBase?: string;
+  /** A fill's new summary: a hash of the summary it replaces. Apply refuses once the summary has changed. */
+  fillDescriptionBase?: string;
 }
 
-export interface LmProposal extends Required<Omit<LmProposalInput, "reason" | "reread" | "dismissedBefore" | "fill">> {
+export interface LmProposal extends Required<
+  Omit<LmProposalInput, "reason" | "reread" | "dismissedBefore" | "fill" | "fillBase" | "fillDescriptionBase">
+> {
   reread?: boolean;
   dismissedBefore?: boolean;
   fill?: boolean;
+  fillBase?: string;
+  fillDescriptionBase?: string;
   id: string;
   revision: number;
   status: LmProposalStatus;

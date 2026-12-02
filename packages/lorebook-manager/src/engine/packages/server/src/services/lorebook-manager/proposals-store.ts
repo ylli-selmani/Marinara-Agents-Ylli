@@ -5,6 +5,7 @@ import {
   parseSheetLines,
   type LmFieldEdit,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   isCardOrPersonaRef,
@@ -61,6 +62,10 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
     ...(data.reread === true ? { reread: true } : {}),
     ...(data.dismissedBefore === true ? { dismissedBefore: true } : {}),
     ...(data.fill === true ? { fill: true } : {}),
+    ...(typeof data.fillBase === "string" && data.fillBase ? { fillBase: data.fillBase } : {}),
+    ...(typeof data.fillDescriptionBase === "string" && data.fillDescriptionBase
+      ? { fillDescriptionBase: data.fillDescriptionBase }
+      : {}),
     before: data.before && typeof data.before === "object" ? asRecord(data.before) : null,
     after: data.after && typeof data.after === "object" ? asRecord(data.after) : null,
     appliedBy: data.appliedBy === "automatic" ? "automatic" : data.appliedBy === "manual" ? "manual" : null,
@@ -118,6 +123,11 @@ export function stubPlaceholderDescription(name: string, kind: "card" | "persona
   return `Linked lore entry for the ${name} ${kind}`;
 }
 const STUB_PLACEHOLDER = /^Linked lore entry for the .+ (?:card|persona)$/u;
+/** What a Fill entry rewrite saw: line endings and outer whitespace don't count as a change. */
+export function fillContentHash(content: string): string {
+  return createHash("sha256").update(content.replace(/\r\n/gu, "\n").trim()).digest("hex").slice(0, 32);
+}
+
 export function isStubPlaceholderDescription(text: string): boolean {
   return STUB_PLACEHOLDER.test(text.trim());
 }
@@ -465,6 +475,8 @@ export async function createProposal(
     ...(input.reread ? { reread: true } : {}),
     ...(input.dismissedBefore ? { dismissedBefore: true } : {}),
     ...(input.fill ? { fill: true } : {}),
+    ...(input.fillBase ? { fillBase: input.fillBase } : {}),
+    ...(input.fillDescriptionBase ? { fillDescriptionBase: input.fillDescriptionBase } : {}),
     before: null,
     after: null,
     appliedBy: null,
@@ -701,6 +713,30 @@ export async function applyProposal(
     if (staleEdit) {
       throw new CompendiumStoreError(
         `“${staleEdit.field}” changed since this suggestion was made; leave it out or dismiss the suggestion`,
+        409,
+      );
+    }
+    // A Fill entry rewrite replaces the whole text: only while the entry still reads what the model saw.
+    if (
+      proposal.fill === true &&
+      typeof fields.content === "string" &&
+      fillContentHash(content) !== proposal.fillBase
+    ) {
+      throw new CompendiumStoreError(
+        "The entry's text changed since this suggestion was made; dismiss it and fill the entry again",
+        409,
+      );
+    }
+    // A fill's summary replaces the one it saw: only while the entry still has it.
+    if (
+      proposal.fill === true &&
+      typeof fields.description === "string" &&
+      proposal.fillDescriptionBase &&
+      fillContentHash(typeof current.description === "string" ? current.description : "") !==
+        proposal.fillDescriptionBase
+    ) {
+      throw new CompendiumStoreError(
+        "The entry's summary changed since this suggestion was made; leave it out or dismiss the suggestion",
         409,
       );
     }

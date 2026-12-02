@@ -462,7 +462,7 @@ export interface LoresmithOutcome {
 }
 
 /** The messages the model can see: user and assistant, not hidden from the AI, not empty. */
-function visibleMessages(messages: readonly LorebookManagerMessageRecord[]): LorebookManagerMessageRecord[] {
+export function visibleMessages(messages: readonly LorebookManagerMessageRecord[]): LorebookManagerMessageRecord[] {
   return messages.filter((message) => {
     if (message.role !== "user" && message.role !== "assistant") return false;
     if (parseExtra(message.extra).hiddenFromAI === true) return false;

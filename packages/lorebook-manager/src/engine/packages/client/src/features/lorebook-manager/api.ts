@@ -8,6 +8,7 @@ import type {
   LmScribeRunRecord,
   LmScribeSettings,
   LmNodeToolMode,
+  LmFillOptions,
   LmNodeToolPlan,
   LmNodeToolJob,
   LmLiveStatus,
@@ -368,6 +369,7 @@ export interface NodeToolInput {
   mode: LmNodeToolMode;
   includeNeighbors: boolean;
   neighboursPerCall?: number;
+  fill?: LmFillOptions;
 }
 
 async function nodeToolWrite<T>(path: string, input: unknown): Promise<T> {

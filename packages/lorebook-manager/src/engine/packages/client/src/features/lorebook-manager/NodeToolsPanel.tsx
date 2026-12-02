@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import { LmSelect } from "./LmSelect";
-import type { LmNodeToolJob, LmNodeToolMode } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import type {
+  LmFillPlan,
+  LmFillSourceKey,
+  LmNodeToolJob,
+  LmNodeToolMode,
+} from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
   fetchActiveNodeTool,
   fetchNodeTool,
@@ -32,6 +37,61 @@ function rememberJob(compendiumId: string, id: string | null): void {
   }
 }
 
+const TOOL_LABELS: Record<LmNodeToolMode, string> = {
+  weaver: "Find links",
+  duo: "Tidy & link",
+  fill: "Fill entry",
+};
+
+// Fill entry's source choices per Compendium, like LinkedEntryModal's remembered book. Outside knowledge and Replace
+// filled lines are asked per run and never remembered.
+interface FillPrefs {
+  card: boolean | null;
+  chat: boolean | null;
+  chatId: string | null;
+}
+const fillPrefsKey = (compendiumId: string) => `lm-fill-sources:${compendiumId}`;
+function savedFillPrefs(compendiumId: string): FillPrefs {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(fillPrefsKey(compendiumId)) ?? "{}") as Partial<FillPrefs>;
+    return {
+      card: typeof raw.card === "boolean" ? raw.card : null,
+      chat: typeof raw.chat === "boolean" ? raw.chat : null,
+      chatId: typeof raw.chatId === "string" ? raw.chatId : null,
+    };
+  } catch {
+    return { card: null, chat: null, chatId: null };
+  }
+}
+function rememberFillPrefs(compendiumId: string, prefs: FillPrefs): void {
+  try {
+    window.localStorage.setItem(fillPrefsKey(compendiumId), JSON.stringify(prefs));
+  } catch {
+    /* The choice still holds while the panel is open. */
+  }
+}
+
+const SOURCE_LABELS: Record<LmFillSourceKey, string> = {
+  card: "Card / Persona data",
+  chat: "A chat",
+  linked: "Linked entries",
+  model: "What the model knows",
+};
+
+function fillSummary(plan: LmFillPlan): string {
+  const parts = [
+    plan.sheet === "prose"
+      ? "free text: rewritten whole"
+      : plan.missingFields.length > 0
+        ? `${plan.missingFields.length} missing sheet ${plan.missingFields.length === 1 ? "line" : "lines"}`
+        : "every sheet line has a value",
+    ...(plan.waiting > 0
+      ? [`${plan.waiting} ${plan.waiting === 1 ? "suggestion" : "suggestions"} already waiting`]
+      : []),
+  ];
+  return parts.join(" · ");
+}
+
 export function NodeToolsPanel({
   compendiumId,
   rootRef,
@@ -47,6 +107,12 @@ export function NodeToolsPanel({
   const [mode, setMode] = useState<LmNodeToolMode>("weaver");
   const [includeNeighbors, setIncludeNeighbors] = useState(false);
   const [neighboursPerCall, setNeighboursPerCall] = useState(5);
+  const [fillPrefs, setFillPrefs] = useState(() => savedFillPrefs(compendiumId));
+  const [useModel, setUseModel] = useState(false);
+  const [replaceFilled, setReplaceFilled] = useState(false);
+  // The last fill plan, for the source defaults; tied to its entry so a late answer for another one is ignored.
+  const [lastFill, setLastFill] = useState<{ rootRef: string; plan: LmFillPlan } | null>(null);
+  const fillPlan = lastFill?.rootRef === rootRef ? lastFill.plan : null;
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const jobKey = ["lorebook-manager", "node-tool-job", jobId] as const;
@@ -78,14 +144,49 @@ export function NodeToolsPanel({
     setJobId(active.id);
   }, [activeQuery.data, jobId, queryClient]);
   const busy = running(job);
-  const input = { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall };
+  const fill = mode === "fill";
+  // Defaults come from the last plan: the card for a stub, the most recently read bound chat when there is one.
+  const chats = fillPlan?.chats ?? [];
+  // An entry that stands for no card or persona has no card to read.
+  const useCard = fillPlan?.isStub === false ? false : (fillPrefs.card ?? fillPlan?.isStub ?? false);
+  const chatId =
+    fillPrefs.chat === false || chats.length === 0
+      ? null
+      : (chats.find((chat) => chat.id === fillPrefs.chatId)?.id ?? chats[0]!.id);
+  const fillOptions = { card: useCard, chatId, model: useModel, replaceFilled };
+  const input = fill
+    ? { compendiumId, rootRef, mode, includeNeighbors: false, fill: fillOptions }
+    : { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall };
   const planQuery = useQuery({
-    queryKey: ["lorebook-manager", "node-tool-plan", compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall],
+    queryKey: [
+      "lorebook-manager",
+      "node-tool-plan",
+      compendiumId,
+      rootRef,
+      mode,
+      ...(fill ? [useCard, chatId, useModel, replaceFilled] : [includeNeighbors, neighboursPerCall]),
+    ],
     queryFn: () => planNodeTool(input),
     enabled: open && !locked && !busy,
     staleTime: 0,
     retry: false,
+    placeholderData: (previous) => (previous?.mode === mode && previous.rootRef === rootRef ? previous : undefined),
   });
+  useEffect(() => {
+    // The query key holds the panel's root, so its data belongs to it (a card resolves to its entry in the plan).
+    if (planQuery.data?.fill) setLastFill({ rootRef, plan: planQuery.data.fill });
+  }, [planQuery.data, rootRef]);
+  // Outside knowledge and Replace filled lines are asked for per fill, never carried to another entry.
+  useEffect(() => {
+    setUseModel(false);
+    setReplaceFilled(false);
+  }, [rootRef]);
+  const updateFillPrefs = (next: Partial<FillPrefs>) => {
+    const merged = { ...fillPrefs, ...next };
+    setFillPrefs(merged);
+    rememberFillPrefs(compendiumId, merged);
+  };
+  const sourceState = (key: LmFillSourceKey) => planQuery.data?.fill?.sources.find((source) => source.key === key);
   const finished = useRef<string | null>(null);
   useEffect(() => {
     if (!job || running(job) || finished.current === job.id) return;
@@ -105,9 +206,12 @@ export function NodeToolsPanel({
       queryClient.setQueryData(activeKey, next);
       rememberJob(compendiumId, next.id);
       setJobId(next.id);
+      setUseModel(false);
+      setReplaceFilled(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not start this tool");
       void activeQuery.refetch();
+      void planQuery.refetch();
     } finally {
       setChanging(false);
     }
@@ -147,7 +251,7 @@ export function NodeToolsPanel({
           {locked ? <p>This entry is locked. Unlock it in the lorebook editor to run these tools.</p> : null}
           {job ? (
             <p className="break-words font-medium">
-              {job.mode === "weaver" ? "Find links" : "Tidy & link"} for {job.entries[0]?.name ?? "the selected entry"}
+              {TOOL_LABELS[job.mode]} for {job.entries[0]?.name ?? "the selected entry"}
               {job.compendiumId !== compendiumId ? " (another Compendium)" : ""}
             </p>
           ) : null}
@@ -187,8 +291,9 @@ export function NodeToolsPanel({
               <div className="flex flex-wrap gap-2" role="group" aria-label="Entry tool">
                 {(
                   [
-                    ["weaver", "Find links"],
-                    ["duo", "Tidy & link"],
+                    ["weaver", TOOL_LABELS.weaver],
+                    ["duo", TOOL_LABELS.duo],
+                    ["fill", TOOL_LABELS.fill],
                   ] as const
                 ).map(([value, label]) => (
                   <button
@@ -204,16 +309,81 @@ export function NodeToolsPanel({
                   </button>
                 ))}
               </div>
-              <label className="flex min-h-11 items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={includeNeighbors}
-                  disabled={changing}
-                  onChange={(event) => setIncludeNeighbors(event.target.checked)}
-                />
-                Include linked and mentioned neighbors (up to 20)
-              </label>
-              {includeNeighbors ? (
+              {fill ? (
+                <fieldset className="space-y-1" disabled={changing}>
+                  <legend className="font-medium">Fill from</legend>
+                  {(["card", "chat", "linked", "model"] as const).map((key) => {
+                    const state = sourceState(key);
+                    const checked =
+                      key === "card" ? useCard : key === "chat" ? chatId !== null : key === "linked" ? true : useModel;
+                    return (
+                      <div key={key}>
+                        <label className="flex min-h-11 items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={
+                              key === "linked" ||
+                              (key === "chat" && chats.length === 0) ||
+                              (key === "card" && fillPlan?.isStub === false)
+                            }
+                            onChange={(event) => {
+                              const on = event.target.checked;
+                              if (key === "card") updateFillPrefs({ card: on });
+                              else if (key === "chat") updateFillPrefs({ chat: on });
+                              else if (key === "model") setUseModel(on);
+                            }}
+                          />
+                          {SOURCE_LABELS[key]}
+                        </label>
+                        {state ? (
+                          <p className="break-words pl-6 text-[var(--muted-foreground)]">
+                            {key === "model" && !checked ? "Off: only the entry and the sources above" : state.detail}
+                          </p>
+                        ) : null}
+                        {key === "chat" && chatId !== null && chats.length > 1 ? (
+                          <div className="flex min-h-11 flex-wrap items-center gap-2 pl-6" data-lm-fill-chat>
+                            <style>{`[data-lm-fill-chat] [role="combobox"], [data-lm-fill-chat] select { min-height: 44px !important; font-size: 16px !important; }`}</style>
+                            <LmSelect
+                              label="Chat to read"
+                              disabled={changing}
+                              value={chatId}
+                              onChange={(next) => updateFillPrefs({ chat: true, chatId: next })}
+                              className="mari-chrome-field min-h-11 rounded px-2 text-base"
+                              options={chats.map((chat) => ({ value: chat.id, label: chat.name }))}
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  <label className="flex min-h-11 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={replaceFilled}
+                      onChange={(event) => setReplaceFilled(event.target.checked)}
+                    />
+                    Replace filled lines
+                  </label>
+                  <p className="pl-6 text-[var(--muted-foreground)]">
+                    {fillPlan?.sheet === "prose"
+                      ? "Also suggest a better summary when the entry has one."
+                      : "Also suggest better values for lines that have one. Each applies only while the line still reads what it did."}
+                  </p>
+                </fieldset>
+              ) : null}
+              {fill ? null : (
+                <label className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={includeNeighbors}
+                    disabled={changing}
+                    onChange={(event) => setIncludeNeighbors(event.target.checked)}
+                  />
+                  Include linked and mentioned neighbors (up to 20)
+                </label>
+              )}
+              {includeNeighbors && !fill ? (
                 <div className="flex min-h-11 flex-wrap items-center gap-2" data-lm-neighbours>
                   <style>{`[data-lm-neighbours] [role="combobox"], [data-lm-neighbours] select { min-height: 44px !important; font-size: 16px !important; }`}</style>
                   <span>Neighbors per batch</span>
@@ -237,10 +407,18 @@ export function NodeToolsPanel({
                 </div>
               ) : null}
               <p className="text-[var(--muted-foreground)]">
-                The selected entry runs first. Neighbors are fixed when the job starts; new suggestions do not expand
-                the job.
+                {fill
+                  ? "One model call on the Scribe's connection. The suggestion waits in Review; nothing changes until you apply it."
+                  : "The selected entry runs first. Neighbors are fixed when the job starts; new suggestions do not expand the job."}
               </p>
-              {planQuery.data ? (
+              {planQuery.data?.fill ? (
+                <div className="space-y-1">
+                  <p className="break-words">
+                    {planQuery.data.fill.entryName} · {fillSummary(planQuery.data.fill)}
+                  </p>
+                  {planQuery.data.fill.blocked ? <p role="alert">{planQuery.data.fill.blocked}</p> : null}
+                </div>
+              ) : planQuery.data && !fill ? (
                 <div className="space-y-1">
                   <p>
                     {planQuery.data.entries.length} {planQuery.data.entries.length === 1 ? "entry" : "entries"} · up to{" "}
@@ -257,7 +435,7 @@ export function NodeToolsPanel({
                   </details>
                 </div>
               ) : null}
-              {planQuery.isFetching ? <p role="status">Planning entries…</p> : null}
+              {planQuery.isFetching ? <p role="status">{fill ? "Reading sources…" : "Planning entries…"}</p> : null}
               {planQuery.isError ? (
                 <div role="alert">
                   <p>{planQuery.error.message}</p>
@@ -279,6 +457,8 @@ export function NodeToolsPanel({
                   locked ||
                   changing ||
                   !planQuery.data ||
+                  planQuery.data.mode !== mode ||
+                  Boolean(planQuery.data.fill?.blocked) ||
                   planQuery.isError ||
                   planQuery.isFetching ||
                   Boolean(jobId && (jobQuery.isPending || jobQuery.isError)) ||

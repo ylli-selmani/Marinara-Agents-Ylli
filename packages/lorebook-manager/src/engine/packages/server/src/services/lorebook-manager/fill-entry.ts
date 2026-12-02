@@ -1,0 +1,712 @@
+import {
+  isStubRelationships,
+  parseEntityRef,
+  representedEntityRefs,
+} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
+import { composePrompt } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
+import type {
+  LmCompendium,
+  LmEntryNode,
+  LmFillChatChoice,
+  LmFillOptions,
+  LmFillPlan,
+  LmFillSourceState,
+  LmGraphPayload,
+  LmScribeRunRecord,
+} from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import {
+  applyFieldEdits,
+  normalizeFieldEdits,
+  parseSheetLines,
+  sheetFieldEdits,
+} from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
+import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
+import { backgroundModelSignal, listLoresmithRuns, settledMessages, visibleMessages } from "./loresmith.js";
+import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
+import { comparableFact, createProposal, fillContentHash, listProposals } from "./proposals-store.js";
+import { groundedSheetValue, NO_WORD_GAPS, recordRun, scribeSheetFields, summaryText } from "./scribe-weaver.js";
+
+// ── Fill entry (D3b-2): one Scribe call completes one chosen entry from the sources the user ticks. ──
+// Sources: the card/persona the entry stands for (an allowlist of its fields), one chat bound to the Compendium (the
+// settled messages that mention the entry), the entries it is linked to, and, only when asked, the model's own
+// knowledge. The answer becomes one pending `fill` card: sheet lines (a filled one only with Replace filled lines), a
+// summary and up to two keys, or a whole-text rewrite for a free-text entry. Nothing is ever applied here.
+
+type CompendiumSettings = ReturnType<typeof resolveCompendiumSettings>;
+
+/** Chat text read for one fill, newest mentions first: about one Loresmith window. */
+const CHAT_CHARS = 12_000;
+const MESSAGE_CHARS = 4_000;
+/** One card field, so a huge description can't push the chat out. */
+const CARD_FIELD_CHARS = 2_000;
+const MAX_LINKED = 12;
+const LINKED_SUMMARY_CHARS = 200;
+/** The entry's own text as the model reads it. */
+const ENTRY_CHARS = 8_000;
+/** A rewritten free-text entry, as long as Review lets you edit. */
+const FILL_CONTENT_CHARS = 60_000;
+const DESCRIPTION_CHARS = 240;
+const MAX_KEYS_ADDED = 2;
+const LEFT_OUT_SHOWN = 4;
+const MAX_KEYS_TOTAL = 12;
+const VAGUE_VALUE = /^(?:unknown|none|n\/a|unspecified|unstated|-|—|\?)$/iu;
+
+export interface FillContext {
+  compendium: LmCompendium;
+  payload: LmGraphPayload;
+  /** The entry being filled, resolved and checked (unlocked, enabled) by the caller just now. */
+  root: LmEntryNode;
+  settings: CompendiumSettings;
+}
+
+/** What the model is told about the entry: plain data, so Create & fill (D3b-3) can pass a new entry the same way. */
+export interface FillSubject {
+  name: string;
+  /** The entry's text with waiting suggestions laid over it. */
+  content: string;
+  description: string;
+  keys: readonly string[];
+  /** Its sheet lines; empty = a free-text entry, rewritten whole. */
+  template: readonly string[];
+}
+
+export interface FillSourceTexts {
+  card: string;
+  chat: string;
+  linked: string;
+  /** Outside knowledge allowed. */
+  model: boolean;
+}
+
+export interface FillGathered {
+  plan: LmFillPlan;
+  subject: FillSubject;
+  /** The entry's stored text: line edits' `from` and a rewrite's baseline come from it, not from the overlay. */
+  storedContent: string;
+  sources: FillSourceTexts;
+  /** How the card's reason names its sources. */
+  usedLabels: string[];
+}
+
+export interface FillOutcome {
+  status: "done" | "failed" | "stopped";
+  proposalId: string | null;
+  detail: string | null;
+}
+
+export function normalizeFillOptions(raw: unknown): LmFillOptions {
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const chatId = typeof record.chatId === "string" ? record.chatId.trim() : "";
+  return {
+    card: record.card === true,
+    chatId: chatId || null,
+    model: record.model === true,
+    replaceFilled: record.replaceFilled === true,
+  };
+}
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const cleanText = (value: unknown, max: number): string =>
+  typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * A card's or persona's text for a fill, from an allowlist only: name, description, personality, scenario and the
+ * appearance/backstory extensions (V1 or V2 `data.data`), or a persona's description and appearance. System prompts,
+ * post-history instructions, creator notes, embedded lorebooks, greetings and example messages never reach the model.
+ */
+export function cardSourceText(rawData: unknown, kind: "char" | "persona"): string {
+  // The Engine returns a card fetched by id with its data still as JSON text.
+  let parsed = rawData;
+  if (typeof rawData === "string") {
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return "";
+    }
+  }
+  const top = asRecord(parsed);
+  const inner = asRecord(top.data);
+  const source = kind === "char" && Object.keys(inner).length > 0 ? inner : top;
+  const pick = (field: string) => str(source[field]);
+  const extensions = asRecord(source.extensions);
+  const fields: Array<[string, string]> =
+    kind === "char"
+      ? [
+          ["Name", pick("name")],
+          ["Description", pick("description")],
+          ["Personality", pick("personality")],
+          ["Scenario", pick("scenario")],
+          ["Appearance", str(extensions.appearance)],
+          ["Backstory", str(extensions.backstory)],
+        ]
+      : [
+          ["Name", pick("name")],
+          ["Description", pick("description")],
+          ["Appearance", pick("appearance")],
+        ];
+  const lines = fields
+    .filter(([, value]) => value)
+    .map(([label, value]) => `${label}: ${value.slice(0, CARD_FIELD_CHARS)}`);
+  // A card with nothing but a name says nothing a fill can use.
+  return lines.some((line) => !line.startsWith("Name: ")) ? lines.join("\n") : "";
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/** The entry's name and keys as whole words; a term in a script without word gaps (CJK, Thai) matches anywhere. */
+export function mentionMatcher(terms: readonly string[]): (text: string) => boolean {
+  const unique = [
+    ...new Set(terms.map((term) => term.trim()).filter((term) => term.length >= 2 || NO_WORD_GAPS.test(term))),
+  ];
+  const gapless = unique.filter((term) => NO_WORD_GAPS.test(term)).map((term) => term.toLowerCase());
+  const spaced = unique.filter((term) => !NO_WORD_GAPS.test(term));
+  const pattern =
+    spaced.length > 0
+      ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${spaced.map(escapeRegExp).join("|")})(?![\\p{L}\\p{N}])`, "iu")
+      : null;
+  return (text) => {
+    if (pattern?.test(text)) return true;
+    const lower = text.toLowerCase();
+    return gapless.some((term) => lower.includes(term));
+  };
+}
+
+const messageText = (message: LorebookManagerMessageRecord) =>
+  (message.agentContent ?? message.content ?? "").trim().slice(0, MESSAGE_CHARS);
+
+/**
+ * The messages that mention the entry, each followed by the one before it, newest first until the budget is spent, shown
+ * in chat order.
+ */
+export function chatExcerpt(
+  messages: readonly LorebookManagerMessageRecord[],
+  mentions: (text: string) => boolean,
+  budget = CHAT_CHARS,
+): { text: string; mentionCount: number } {
+  const hits: number[] = [];
+  messages.forEach((message, index) => {
+    if (mentions(messageText(message))) hits.push(index);
+  });
+  const picked = new Set<number>();
+  let used = 0;
+  outer: for (const index of [...hits].reverse()) {
+    for (const at of [index, index - 1]) {
+      if (at < 0 || picked.has(at)) continue;
+      const length = messageText(messages[at]!).length;
+      if (used + length > budget && picked.size > 0) {
+        if (at === index) break outer;
+        continue;
+      }
+      picked.add(at);
+      used += length;
+    }
+  }
+  const text = [...picked]
+    .sort((a, b) => a - b)
+    .map((at) => `${messages[at]!.role === "user" ? "User" : "Assistant"}: ${messageText(messages[at]!)}`)
+    .join("\n\n");
+  return { text, mentionCount: hits.length };
+}
+
+/** Chats bound to this Compendium that still exist, the latest Loresmith read first, then the newest binding. */
+export async function boundChats(compendiumId: string): Promise<LmFillChatChoice[]> {
+  const runtime = getLorebookManagerRuntime();
+  const [bindings, runs] = await Promise.all([
+    runtime.persistence.documents.list(LOREBOOK_MANAGER_PACKAGE_ID, CHAT_BINDING_DOC_KIND),
+    listLoresmithRuns(),
+  ]);
+  const lastRead = new Map<string, string>();
+  for (const run of runs) {
+    if (run.compendiumId !== null && run.compendiumId !== compendiumId) continue;
+    if (!lastRead.has(run.chatId)) lastRead.set(run.chatId, run.at);
+  }
+  const seen = new Set<string>();
+  const chats: LmFillChatChoice[] = [];
+  for (const doc of bindings) {
+    const data = asRecord(doc.data);
+    const chatId = str(data.chatId);
+    if (!chatId || str(data.compendiumId) !== compendiumId || seen.has(chatId)) continue;
+    seen.add(chatId);
+    const chat =
+      typeof runtime.persistence.getChat === "function"
+        ? await runtime.persistence.getChat(chatId)
+        : { name: undefined };
+    if (!chat) continue;
+    chats.push({
+      id: chatId,
+      name: str(chat.name) || "Untitled chat",
+      lastReadAt: lastRead.get(chatId) ?? null,
+      boundAt: doc.updatedAt || doc.createdAt,
+    });
+  }
+  return chats.sort(
+    (a, b) =>
+      (b.lastReadAt ?? "").localeCompare(a.lastReadAt ?? "") || (b.boundAt ?? "").localeCompare(a.boundAt ?? ""),
+  );
+}
+
+/** The entries the entry is linked to (either direction), each with its summary or the start of its text. */
+function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string; count: number } {
+  const nodesByRef = new Map(payload.nodes.map((node) => [node.ref, node] as const));
+  const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const edge of payload.explicitEdges) {
+    const outgoing = edge.sourceRef === root.ref;
+    if (!outgoing && edge.targetRef !== root.ref) continue;
+    const otherRef = parseEntityRef(outgoing ? edge.targetRef : edge.sourceRef)?.ref ?? "";
+    const other = nodesByRef.get(otherRef);
+    if (!other || other.nodeType === "lorebook" || otherRef === root.ref || represented.has(otherRef)) continue;
+    if (seen.has(`${otherRef}:${edge.relation}`)) continue;
+    seen.add(`${otherRef}:${edge.relation}`);
+    const summary =
+      other.nodeType === "lore"
+        ? summaryText(other.description) || other.content.replace(/\s+/gu, " ").trim()
+        : other.description.replace(/\s+/gu, " ").trim();
+    const relation = edge.relation.replace(/_/gu, " ");
+    const link = outgoing ? `${root.name} ${relation} ${other.name}` : `${other.name} ${relation} ${root.name}`;
+    lines.push(`- ${link}${summary ? `: ${summary.slice(0, LINKED_SUMMARY_CHARS)}` : ""}`);
+    if (lines.length >= MAX_LINKED) break;
+  }
+  return { text: lines.join("\n"), count: lines.length };
+}
+
+/** Template lines with no value yet (absent, or "Age:" left blank). */
+export function fillMissingFields(content: string, template: readonly string[]): string[] {
+  const present = new Set(
+    parseSheetLines(content)
+      .filter((line) => comparableFact(line.value) !== "")
+      .map((line) => line.field.toLowerCase()),
+  );
+  return template.filter((field) => !present.has(field.toLowerCase()));
+}
+
+/**
+ * Everything a fill reads, without a model call: the plan step shows it, and the job gathers it again right before
+ * its call. A chosen chat must be bound to this Compendium.
+ */
+export async function gatherFill(ctx: FillContext, options: LmFillOptions): Promise<FillGathered> {
+  const runtime = getLorebookManagerRuntime();
+  const { compendium, payload, root, settings } = ctx;
+  const storedContent = root.content;
+  const template = scribeSheetFields(root, settings.sheets, settings.placement);
+  const isStub = isStubRelationships(root.relationships);
+
+  // Waiting suggestions for this entry are laid over its text, so the model doesn't suggest them twice.
+  const waitingCards = (await listProposals(runtime.persistence.documents, "pending")).filter(
+    (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === root.id,
+  );
+  let overlay = storedContent;
+  let overlayDescription = root.description;
+  const overlayKeys = [...root.keys];
+  // Oldest first (the store lists newest first), so the latest waiting value wins.
+  for (const card of [...waitingCards].reverse()) {
+    const edits = normalizeFieldEdits(card.patch.fieldEdits);
+    if (edits.length > 0) overlay = applyFieldEdits(overlay, edits);
+    if (typeof card.patch.description === "string" && card.patch.description.trim()) {
+      overlayDescription = card.patch.description;
+    }
+    for (const key of Array.isArray(card.patch.addKeys) ? card.patch.addKeys : []) {
+      if (
+        typeof key === "string" &&
+        key.trim() &&
+        !overlayKeys.some((known) => comparableFact(known) === comparableFact(key))
+      ) {
+        overlayKeys.push(key.trim());
+      }
+    }
+  }
+
+  // Card / persona: every card or persona the entry stands for, also ones outside the Compendium's cast.
+  const represented = representedEntityRefs(root.relationships);
+  const charIds = represented.filter((entity) => entity.kind === "char").map((entity) => entity.id);
+  const personaIds = represented.filter((entity) => entity.kind === "persona").map((entity) => entity.id);
+  let card = "";
+  let cardsFound = 0;
+  const cardNames: string[] = [];
+  if (represented.length > 0) {
+    const [characters, personas] = await Promise.all([
+      charIds.length > 0 ? runtime.resources.listCharacters(charIds) : Promise.resolve([]),
+      personaIds.length > 0 ? runtime.resources.listPersonas(personaIds) : Promise.resolve([]),
+    ]);
+    const blocks: string[] = [];
+    for (const row of characters) {
+      if (!charIds.includes(row.id)) continue;
+      cardsFound += 1;
+      const text = cardSourceText(row.data, "char");
+      if (text) blocks.push(text);
+    }
+    for (const row of personas) {
+      if (!personaIds.includes(row.id)) continue;
+      cardsFound += 1;
+      const text = cardSourceText(row.data, "persona");
+      if (text) blocks.push(text);
+    }
+    card = blocks.join("\n\n");
+    for (const block of blocks) cardNames.push(/^Name: (.+)$/mu.exec(block)?.[1] ?? "the card");
+  }
+
+  // Chat: the settled messages (Read Behind's unread replies may still be swiped) that mention the entry.
+  const chats = await boundChats(compendium.id);
+  let chat = "";
+  let mentionCount = 0;
+  const chosen = options.chatId ? chats.find((candidate) => candidate.id === options.chatId) : undefined;
+  if (options.chatId && !chosen) throw new CompendiumStoreError("That chat isn't bound to this Compendium", 400);
+  if (chosen && typeof runtime.persistence.listMessages === "function") {
+    const messages = settledMessages(
+      visibleMessages(await runtime.persistence.listMessages(chosen.id)),
+      settings.loresmith.readBehind,
+    );
+    const excerpt = chatExcerpt(messages, mentionMatcher([root.name, ...root.keys]));
+    chat = excerpt.text;
+    mentionCount = excerpt.mentionCount;
+  }
+
+  const linked = linkedText(payload, root);
+
+  const sources: LmFillSourceState[] = [
+    {
+      key: "card",
+      selected: options.card,
+      empty: !card,
+      detail:
+        represented.length === 0
+          ? "Not linked to a card or persona"
+          : card
+            ? `From ${cardNames.join(", ")}`
+            : cardsFound === 0
+              ? "The linked card is gone"
+              : "The card has nothing but a name",
+    },
+    {
+      key: "chat",
+      selected: Boolean(chosen),
+      empty: !chat,
+      detail:
+        chats.length === 0
+          ? "No chat is bound to this Compendium"
+          : !chosen
+            ? "No chat chosen"
+            : chat
+              ? `${plural(mentionCount, "message mentions", "messages mention")} it in “${chosen.name}”`
+              : `Not mentioned in “${chosen.name}”`,
+    },
+    {
+      key: "linked",
+      selected: true,
+      empty: linked.count === 0,
+      detail: linked.count === 0 ? "No linked entries" : plural(linked.count, "linked entry", "linked entries"),
+    },
+    {
+      key: "model",
+      selected: options.model,
+      empty: false,
+      detail: options.model ? "Outside knowledge allowed; the sources come first" : "Off",
+    },
+  ];
+  const selected = sources.filter((source) => source.selected);
+  const blocked =
+    !options.model && selected.every((source) => source.empty)
+      ? `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}`
+      : null;
+  const missingFields = fillMissingFields(overlay, template);
+
+  const usedLabels = [
+    ...(options.card && card ? [`${cardNames.join(", ")}'s card`] : []),
+    ...(chat && chosen ? [`the chat “${chosen.name}”`] : []),
+    ...(linked.count > 0 ? [plural(linked.count, "linked entry", "linked entries")] : []),
+    ...(options.model ? ["what the model knows"] : []),
+  ];
+  return {
+    plan: {
+      entryName: root.name,
+      isStub,
+      sheet: template.length === 0 ? "prose" : isStub ? "stub" : "sheet",
+      missingFields,
+      filledCount: template.length - missingFields.length,
+      waiting: waitingCards.length,
+      sources,
+      chats,
+      blocked,
+    },
+    subject: {
+      name: root.name,
+      content: overlay,
+      description: summaryText(overlayDescription),
+      keys: overlayKeys,
+      template,
+    },
+    storedContent,
+    sources: { card: options.card ? card : "", chat, linked: linked.text, model: options.model },
+    usedLabels,
+  };
+}
+
+/** What a fill left out, for the job's status line: the first few, each with why. */
+export function leftOutText(skipped: ReadonlyArray<{ name: string; why: string }>): string {
+  const shown = skipped.slice(0, LEFT_OUT_SHOWN).map((item) => `${item.name} (${item.why})`);
+  const more = skipped.length - shown.length;
+  return `${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** The user message of a fill call. */
+export function fillUserPrompt(subject: FillSubject, sources: FillSourceTexts, replaceFilled: boolean): string {
+  const prose = subject.template.length === 0;
+  const missing = fillMissingFields(subject.content, subject.template);
+  const content =
+    subject.content.length > ENTRY_CHARS ? `${subject.content.slice(0, ENTRY_CHARS)}…` : subject.content.trim();
+  const entry = [
+    `name: ${subject.name}`,
+    `description: ${subject.description || "(none)"}`,
+    `keys: ${subject.keys.join(", ") || "(none)"}`,
+    prose ? "free text: yes" : `sheet lines: ${subject.template.join(", ")}`,
+    ...(prose ? [] : [`missing sheet lines: ${missing.join(", ") || "(none)"}`]),
+    `replace filled lines: ${replaceFilled ? "yes" : "no"}`,
+    "text:",
+    content || "(empty)",
+  ].join("\n");
+  return [
+    `<entry>\n${entry}\n</entry>`,
+    ...(sources.card ? [`<card>\n${sources.card}\n</card>`] : []),
+    ...(sources.chat ? [`<chat>\n${sources.chat}\n</chat>`] : []),
+    ...(sources.linked ? [`<linked>\n${sources.linked}\n</linked>`] : []),
+    `<outside knowledge>${
+      sources.model
+        ? "allowed: prefer the sources above; leave a field out rather than guess"
+        : "not allowed: use only the entry and the sources above"
+    }</outside knowledge>`,
+  ].join("\n\n");
+}
+
+/**
+ * The card's patch from the model's answer. Line edits read `from` from the stored text (Apply's stale check compares
+ * it); a value already shown (stored or waiting) is left out. Without outside knowledge, a line or key must be in the
+ * entry or the sources.
+ */
+export function fillPatch(input: {
+  subject: FillSubject;
+  storedContent: string;
+  storedDescription: string;
+  answer: Record<string, unknown>;
+  replaceFilled: boolean;
+  /** The entry and its sources, to check lines and keys against; null when outside knowledge is allowed. */
+  groundText: string | null;
+}): { patch: Record<string, unknown>; skipped: Array<{ name: string; why: string }> } {
+  const { subject, answer, replaceFilled, groundText } = input;
+  const patch: Record<string, unknown> = {};
+  const skipped: Array<{ name: string; why: string }> = [];
+  const grounded = (value: string) =>
+    groundText === null ? !VAGUE_VALUE.test(value.trim()) : groundedSheetValue(value, groundText);
+
+  if (subject.template.length === 0) {
+    const text =
+      typeof answer.content === "string"
+        ? answer.content.replace(/\r\n/gu, "\n").trim().slice(0, FILL_CONTENT_CHARS)
+        : "";
+    const unchanged = (other: string) => text === other.replace(/\r\n/gu, "\n").trim();
+    // A rewrite that loses a {{macro}} ({{char}}, {{user}}) would break the entry in play: left out, and said so.
+    const lost = [...new Set(input.storedContent.match(/\{\{[^{}]+\}\}/g) ?? [])].filter(
+      (macro) => text && !text.includes(macro),
+    );
+    if (lost.length > 0) skipped.push({ name: "text", why: `the rewrite dropped ${lost.join(", ")}` });
+    else if (text && !unchanged(input.storedContent) && !unchanged(subject.content)) patch.content = text;
+  } else {
+    const shown = new Map<string, string>();
+    for (const line of parseSheetLines(subject.content)) {
+      if (!shown.has(line.field.toLowerCase())) shown.set(line.field.toLowerCase(), line.value);
+    }
+    const order = new Map(subject.template.map((field, index) => [field.toLowerCase(), index] as const));
+    const rank = (field: string) => order.get(field.toLowerCase()) ?? subject.template.length;
+    const fieldEdits = sheetFieldEdits(input.storedContent, subject.template, answer.fields)
+      .filter((edit) => {
+        const filled = edit.from !== null && comparableFact(edit.from) !== "";
+        if (filled && !replaceFilled) {
+          skipped.push({ name: edit.field, why: "already filled; Replace filled lines is off" });
+          return false;
+        }
+        const current = shown.get(edit.field.toLowerCase());
+        if (current !== undefined && comparableFact(current) === comparableFact(edit.to)) return false;
+        if (!grounded(edit.to)) {
+          skipped.push({ name: edit.field, why: groundText === null ? "no real value" : "not in the sources" });
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => rank(a.field) - rank(b.field));
+    if (fieldEdits.length > 0) patch.fieldEdits = fieldEdits;
+  }
+
+  const description = cleanText(answer.description, DESCRIPTION_CHARS);
+  const currentDescription = summaryText(input.storedDescription);
+  if (
+    description &&
+    (!currentDescription || replaceFilled) &&
+    comparableFact(description) !== comparableFact(currentDescription) &&
+    comparableFact(description) !== comparableFact(subject.description)
+  ) {
+    patch.description = description;
+  }
+
+  const known = new Set(subject.keys.map(comparableFact));
+  const addKeys: string[] = [];
+  for (const raw of Array.isArray(answer.addKeys) ? answer.addKeys : []) {
+    const key = cleanText(raw, 60);
+    const comparable = comparableFact(key);
+    if (!comparable || known.has(comparable)) continue;
+    if (addKeys.length >= MAX_KEYS_ADDED || subject.keys.length + addKeys.length >= MAX_KEYS_TOTAL) break;
+    if (!grounded(key)) {
+      skipped.push({ name: `key ${key}`, why: groundText === null ? "no real value" : "not in the sources" });
+      continue;
+    }
+    known.add(comparable);
+    addKeys.push(key);
+  }
+  if (addKeys.length > 0) patch.addKeys = addKeys;
+  return { patch, skipped };
+}
+
+function parseAnswer(raw: string): Record<string, unknown> | null {
+  const json = getLorebookManagerRuntime().json;
+  try {
+    const parsed: unknown = json ? json.parseJsonish(raw) : JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One fill call on the Scribe's connection (falling back to the Loresmith's) and its pending card. The run is recorded
+ * with Scribe & Weaver's runs (`tool: "fill"`), lines left out included; Redo last batch skips it.
+ */
+export async function runFill(
+  ctx: FillContext,
+  gathered: FillGathered,
+  options: LmFillOptions,
+  signal: AbortSignal,
+): Promise<FillOutcome> {
+  const startedAt = Date.now();
+  const runtime = getLorebookManagerRuntime();
+  const documents = runtime.persistence.documents;
+  const { compendium, root, settings } = ctx;
+  let modelName: string | null = null;
+  const record = async (
+    status: LmScribeRunRecord["status"],
+    detail: string | null,
+    proposalIds: string[],
+    skipped: LmScribeRunRecord["skipped"],
+  ) => {
+    await recordRun(documents, {
+      at: new Date().toISOString(),
+      compendiumId: compendium.id,
+      compendiumName: compendium.name,
+      status,
+      trigger: "manual",
+      entryCount: 1,
+      entryIds: [root.id],
+      proposals: proposalIds.length,
+      remaining: 0,
+      skipped,
+      proposalIds,
+      model: modelName,
+      ms: Date.now() - startedAt,
+      tool: "fill",
+      ...(detail ? { detail } : {}),
+    });
+  };
+  const failed = async (detail: string): Promise<FillOutcome> => {
+    await record("failed", detail, [], []);
+    return { status: "failed", proposalId: null, detail };
+  };
+
+  const languageModels = runtime.languageModels;
+  if (!languageModels) return failed("This Engine has no language model host");
+  let answer: Record<string, unknown> | null;
+  try {
+    let chatConnectionId: string | null = null;
+    if (options.chatId && typeof runtime.persistence.getChat === "function") {
+      chatConnectionId = (await runtime.persistence.getChat(options.chatId))?.connectionId ?? null;
+    }
+    const model = await languageModels.resolveForRequest({
+      connectionId: settings.scribe.connectionId ?? settings.loresmith.connectionId,
+      chatConnectionId,
+    });
+    modelName = model.model;
+    if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
+    const completion = await model.chatComplete(
+      [
+        { role: "system", content: composePrompt("fill", settings.prompts) },
+        { role: "user", content: fillUserPrompt(gathered.subject, gathered.sources, options.replaceFilled) },
+      ],
+      {
+        ...(settings.scribe.temperature === null ? {} : { temperature: settings.scribe.temperature }),
+        maxTokens: settings.scribe.maxTokens,
+        signal: backgroundModelSignal(signal),
+      },
+    );
+    if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
+    if (completion.finishReason === "length") {
+      return failed("The model's answer was cut off: raise Max tokens in Settings → Scribe & Weaver");
+    }
+    answer = completion.content ? parseAnswer(completion.content) : null;
+  } catch (error) {
+    if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
+    return failed(error instanceof Error ? error.message.slice(0, 200) : String(error));
+  }
+  if (!answer) return failed("The model's answer wasn't readable");
+
+  const groundText = options.model
+    ? null
+    : [
+        gathered.subject.name,
+        gathered.storedContent,
+        gathered.subject.content,
+        gathered.subject.description,
+        gathered.subject.keys.join("\n"),
+        gathered.sources.card,
+        gathered.sources.chat,
+        gathered.sources.linked,
+      ].join("\n");
+  const { patch, skipped } = fillPatch({
+    subject: gathered.subject,
+    storedContent: gathered.storedContent,
+    storedDescription: root.description,
+    answer,
+    replaceFilled: options.replaceFilled,
+    groundText,
+  });
+  const left = skipped.length > 0 ? `; left out ${leftOutText(skipped)}` : "";
+  if (Object.keys(patch).length === 0) {
+    const detail = `Nothing new to suggest for “${root.name}”${left}`;
+    await record("nothing_to_do", detail, [], skipped);
+    return { status: "done", proposalId: null, detail };
+  }
+  // Last point where Stop still means "nothing saved".
+  if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
+  const proposal = await createProposal(documents, {
+    kind: "update_entry",
+    lorebookId: root.lorebookId,
+    targetEntryId: root.id,
+    entryName: root.name,
+    patch,
+    reason: `Fill entry, from ${gathered.usedLabels.join(", ")}`,
+    source: "scribe_weaver",
+    fill: true,
+    ...(typeof patch.content === "string" ? { fillBase: fillContentHash(gathered.storedContent) } : {}),
+    ...(typeof patch.description === "string" ? { fillDescriptionBase: fillContentHash(root.description) } : {}),
+    compendiumId: compendium.id,
+    chatId: null,
+  });
+  await record("done", left ? left.slice(2) : null, [proposal.id], skipped);
+  runtime.logger.debug(
+    "[lorebook-manager] Fill entry %s: 1 suggestion, %d left out, %d ms",
+    root.name,
+    skipped.length,
+    Date.now() - startedAt,
+  );
+  return { status: "done", proposalId: proposal.id, detail: left ? `Made one suggestion${left}` : null };
+}

@@ -55,6 +55,7 @@ import {
 } from "./scribe-weaver.js";
 import { refreshLiveClaimsSafely } from "./live-claims.js";
 import { clearLiveRuns, listLiveRuns } from "./live-retrieval.js";
+import { normalizeFillOptions } from "./fill-entry.js";
 import { getActiveNodeToolJob, getNodeToolJob, planNodeTool, startNodeToolJob, stopNodeToolJob } from "./node-tools.js";
 import {
   applyProposal,
@@ -418,14 +419,15 @@ function nodeToolInput(body: Record<string, unknown>) {
   const mode = body.mode;
   if (!compendiumId) throw new CompendiumStoreError("compendiumId is required", 400);
   if (!rootRef) throw new CompendiumStoreError("rootRef is required", 400);
-  if (mode !== "weaver" && mode !== "duo") {
-    throw new CompendiumStoreError('mode must be "weaver" or "duo"', 400);
+  if (mode !== "weaver" && mode !== "duo" && mode !== "fill") {
+    throw new CompendiumStoreError('mode must be "weaver", "duo" or "fill"', 400);
   }
   return {
     compendiumId,
     rootRef,
     mode,
     includeNeighbors: body.includeNeighbors === true,
+    ...(mode === "fill" ? { fill: normalizeFillOptions(body.fill) } : {}),
     ...neighboursPerCallOf(body.neighboursPerCall),
   };
 }

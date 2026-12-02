@@ -5,14 +5,18 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import type {
   LmEntryNode,
+  LmFillOptions,
   LmNodeToolJob,
   LmNodeToolMode,
   LmNodeToolPlan,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { CompendiumStoreError, getCompendium } from "./compendiums-store.js";
+import { gatherFill, normalizeFillOptions, runFill, type FillContext } from "./fill-entry.js";
 import { runInBackgroundQueue } from "./loresmith.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { compendiumGraph, runScribeWeaver } from "./scribe-weaver.js";
+import { getSettings } from "./settings-store.js";
 
 // ── Node tools (D2): Weaver-only or Scribe + Weaver on one selected entry, optionally its immediate neighbours. ──
 // Plans and frontiers are built from the fresh compendium graph without a model call. A job freezes that frontier,
@@ -34,6 +38,8 @@ export interface NodeToolInput {
   includeNeighbors: boolean;
   /** 1–20; defaults to DEFAULT_NEIGHBOURS_PER_CALL. */
   neighboursPerCall?: number;
+  /** Fill entry's sources and Replace filled lines. */
+  fill?: LmFillOptions;
 }
 
 interface NodeToolJobState {
@@ -161,8 +167,12 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
   const rootRef = input.rootRef.trim();
   if (!compendiumId) throw new CompendiumStoreError("compendiumId is required", 400);
   if (!rootRef) throw new CompendiumStoreError("rootRef is required", 400);
-  if (input.mode !== "weaver" && input.mode !== "duo") {
-    throw new CompendiumStoreError('mode must be "weaver" or "duo"', 400);
+  if (input.mode !== "weaver" && input.mode !== "duo" && input.mode !== "fill") {
+    throw new CompendiumStoreError('mode must be "weaver", "duo" or "fill"', 400);
+  }
+  if (input.mode === "fill") {
+    // One entry, one call: neighbours never join a fill.
+    return { compendiumId, rootRef, mode: "fill", includeNeighbors: false, fill: normalizeFillOptions(input.fill) };
   }
   const perCall = Number(input.neighboursPerCall ?? DEFAULT_NEIGHBOURS_PER_CALL);
   const neighboursPerCall = Number.isFinite(perCall)
@@ -171,19 +181,42 @@ function checkedInput(input: NodeToolInput): NodeToolInput {
   return { ...input, compendiumId, rootRef, neighboursPerCall };
 }
 
-/** What a job would do, from the compendium graph as it is now; no model call. */
-export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan> {
-  const { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall } = checkedInput(input);
+/** The fresh graph, the Compendium's settings and the checked entry: lock, existence and enabled state as they are now. */
+async function fillContext(compendiumId: string, rootRef: string): Promise<FillContext> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
   if (!compendium) throw new CompendiumStoreError("Compendium not found", 404);
   if (compendium.lorebookIds.length === 0) {
     throw new CompendiumStoreError("This Compendium has no lorebooks", 400);
   }
-  const payload = await compendiumGraph(compendium, true);
+  const [payload, globalSettings] = await Promise.all([compendiumGraph(compendium, true), getSettings(documents)]);
   const compendiumBooks = new Set(compendium.lorebookIds);
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
   const root = resolveRoot(payload, compendiumBooks, enabledBooks, rootRef);
+  return { compendium, payload, root, settings: resolveCompendiumSettings(globalSettings, compendium.overrides) };
+}
+
+/** What a job would do, from the compendium graph as it is now; no model call. */
+export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan> {
+  const { compendiumId, rootRef, mode, includeNeighbors, neighboursPerCall, fill } = checkedInput(input);
+  if (mode === "fill") {
+    const ctx = await fillContext(compendiumId, rootRef);
+    const { plan } = await gatherFill(ctx, fill!);
+    return {
+      compendiumId: ctx.compendium.id,
+      rootRef: ctx.root.ref,
+      mode,
+      includeNeighbors: false,
+      entries: planEntries([ctx.root]),
+      estimatedCalls: plan.blocked ? 0 : 1,
+      batchSize: 1,
+      truncated: false,
+      fill: plan,
+    };
+  }
+  const { compendium, payload, root } = await fillContext(compendiumId, rootRef);
+  const compendiumBooks = new Set(compendium.lorebookIds);
+  const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
   const allNeighbours = includeNeighbors ? neighbourEntries(payload, root, compendiumBooks, enabledBooks) : [];
   const neighbours = allNeighbours.slice(0, MAX_NEIGHBOURS);
   const batchSize = neighboursPerCall ?? DEFAULT_NEIGHBOURS_PER_CALL;
@@ -210,13 +243,61 @@ function batchesOf(plan: LmNodeToolPlan): LmNodeToolPlan["entries"][] {
   return batches;
 }
 
-async function executeJob(state: NodeToolJobState, plan: LmNodeToolPlan): Promise<void> {
+/** Fill entry: the entry and its sources are read again right before the one call. */
+async function executeFill(state: NodeToolJobState, rootRef: string, options: LmFillOptions): Promise<void> {
+  const job = state.job;
+  const stopped = () => state.stopRequested || state.controller.signal.aborted;
+  let ctx: FillContext;
+  let gathered: Awaited<ReturnType<typeof gatherFill>>;
+  try {
+    ctx = await fillContext(job.compendiumId, rootRef);
+    gathered = await gatherFill(ctx, options);
+  } catch (error) {
+    if (stopped()) {
+      settle(state, "cancelled", "Stopped");
+      return;
+    }
+    job.skippedEntries = 1;
+    settle(state, "failed", error instanceof Error ? error.message : String(error));
+    return;
+  }
+  if (stopped()) {
+    settle(state, "cancelled", "Stopped");
+    return;
+  }
+  if (gathered.plan.blocked) {
+    job.skippedEntries = 1;
+    settle(state, "failed", gathered.plan.blocked);
+    return;
+  }
+  job.currentEntryNames = [ctx.root.name];
+  const outcome = await runFill(ctx, gathered, options, state.controller.signal);
+  if (outcome.proposalId) job.proposalCount = 1;
+  if (outcome.status === "stopped" || (stopped() && !outcome.proposalId)) {
+    settle(state, "cancelled", "Stopped");
+    return;
+  }
+  if (outcome.status === "failed") {
+    job.skippedEntries = 1;
+    settle(state, "failed", outcome.detail);
+    return;
+  }
+  job.completedEntries = 1;
+  const savedBeforeStop = stopped() && outcome.proposalId ? "The suggestion was saved before Stop" : null;
+  settle(state, "done", [outcome.detail, savedBeforeStop].filter(Boolean).join(". ") || null);
+}
+
+async function executeJob(state: NodeToolJobState, plan: LmNodeToolPlan, fill?: LmFillOptions): Promise<void> {
   const job = state.job;
   if (state.stopRequested || state.controller.signal.aborted) {
     settle(state, "cancelled", "Cancelled before it started");
     return;
   }
   job.status = "running";
+  if (job.mode === "fill") {
+    await executeFill(state, plan.rootRef, fill!);
+    return;
+  }
   for (const batch of batchesOf(plan)) {
     if (state.stopRequested || state.controller.signal.aborted) {
       settle(state, "cancelled", "Stopped");
@@ -259,6 +340,7 @@ export async function startNodeToolJob(input: NodeToolInput): Promise<LmNodeTool
   if (activeJob()) throw new CompendiumStoreError("Node tools already have a job running", 409);
   // Build the frontier from the graph as it is at start, not from the client's earlier plan.
   const plan = await planNodeTool(checked);
+  if (plan.fill?.blocked) throw new CompendiumStoreError(plan.fill.blocked, 400);
   if (activeJob()) throw new CompendiumStoreError("Node tools already have a job running", 409);
   const now = new Date().toISOString();
   const job: LmNodeToolJob = {
@@ -278,7 +360,7 @@ export async function startNodeToolJob(input: NodeToolInput): Promise<LmNodeTool
   };
   const state: NodeToolJobState = { job, controller: new AbortController(), stopRequested: false };
   jobs.set(job.id, state);
-  runInBackgroundQueue(() => executeJob(state, plan)).catch((error: unknown) => {
+  runInBackgroundQueue(() => executeJob(state, plan, checked.fill)).catch((error: unknown) => {
     settle(
       state,
       state.stopRequested ? "cancelled" : "failed",

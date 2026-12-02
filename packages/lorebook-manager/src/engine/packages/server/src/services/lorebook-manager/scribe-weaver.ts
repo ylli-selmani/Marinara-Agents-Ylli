@@ -45,7 +45,8 @@ import {
 } from "./proposals-store.js";
 
 /** An entry's own summary: a stub's placeholder ("Linked lore entry for the X card") counts as none. */
-const summaryText = (description: string) => (isStubPlaceholderDescription(description) ? "" : description.trim());
+export const summaryText = (description: string) =>
+  isStubPlaceholderDescription(description) ? "" : description.trim();
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";
 import { getSettings } from "./settings-store.js";
@@ -89,7 +90,7 @@ const LADDER_RELATIONS = new Set(["is_a", "member_of", "located_in"]);
 /** Tries for a summary before an entry is left as it is, so a model that keeps skipping one can't hold the queue. */
 const MAX_SUMMARY_TRIES = 2;
 /** Scripts with no spaces between words: whole words would stop such a key from matching inside a sentence. */
-const NO_WORD_GAPS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+export const NO_WORD_GAPS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
 const FIELD_STOPWORDS = new Set("a an the of and or in on at to for with by from is was".split(" "));
 
 /** A sheet fill must use the entry's own words, with every number accounted for. */
@@ -136,7 +137,7 @@ const SCRIBE_RULES_VERSION = 4;
 type ScribeEntry = Pick<LmEntryNode, "name" | "content"> &
   Partial<Pick<LmEntryNode, "id" | "tag" | "outletName" | "position" | "family" | "inferredFamily" | "relationships">>;
 
-function scribeSheetFields(
+export function scribeSheetFields(
   entry: ScribeEntry,
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
@@ -309,7 +310,7 @@ export async function resetScribeState(compendiumId: string): Promise<{ cleared:
   return { cleared };
 }
 
-async function recordRun(documents: LorebookManagerDocumentStore, record: LmScribeRunRecord): Promise<void> {
+export async function recordRun(documents: LorebookManagerDocumentStore, record: LmScribeRunRecord): Promise<void> {
   // Best effort, like the retrieval runs: a failed Activity write never changes the run's outcome.
   try {
     await writeRun(documents, record);
@@ -628,7 +629,10 @@ export interface ScribeWeaverRunOptions {
    * dismissed only once the run is done, so a failed model call loses nothing.
    */
   replacing?: readonly string[];
-  /** Recheck batch: allow entries with pending Scribe & Weaver suggestions to join this batch and replace their old card on finish. */
+  /**
+   * Recheck batch: allow entries with pending Scribe & Weaver suggestions to join this batch and replace their old card
+   * on finish. A Fill entry card was asked for on purpose and stays.
+   */
   force?: boolean;
   /**
    * Node tools: the exact entryIds are the source, whether or not they are tidied or already have a suggestion waiting.
@@ -736,6 +740,7 @@ export async function runScribeWeaver(
       ? everyPending.filter(
           (proposal) =>
             proposal.source === "scribe_weaver" &&
+            !proposal.fill &&
             proposal.kind === "update_entry" &&
             proposal.targetEntryId &&
             compendiumBooks.has(proposal.lorebookId),

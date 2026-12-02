@@ -517,7 +517,9 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   const blocked =
     createBlock ??
     (!options.model && selected.every((source) => source.empty)
-      ? `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}`
+      ? ctx.create
+        ? `Nothing to fill from: ${sources.find((source) => source.key === "chat")!.detail}. Pick a chat that mentions it, or tick “What the model knows”`
+        : `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}`
       : null);
   const missingFields = fillMissingFields(overlay, template);
 

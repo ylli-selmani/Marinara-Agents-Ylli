@@ -753,7 +753,7 @@ async function main() {
     );
     assert.equal(
       (await createPlan(options({ create: create("Ferry Inn") }))).fill!.blocked,
-      "Nothing to fill from: A new entry has no links yet",
+      "Nothing to fill from: No chat chosen. Pick a chat that mentions it, or tick “What the model knows”",
       "no chat and no outside knowledge: nothing to fill from",
     );
     assert.equal(prompts.length, callsBeforeCreate, "plans never call the model");

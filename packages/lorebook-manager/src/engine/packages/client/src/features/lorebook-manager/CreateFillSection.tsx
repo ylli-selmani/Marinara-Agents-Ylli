@@ -92,6 +92,7 @@ export function CreateFillSection({
   useEffect(() => {
     if (!job || running(job) || finished.current === job.id) return;
     finished.current = job.id;
+    setUseModel(false);
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.scribeRuns });
   }, [job, queryClient]);
@@ -105,7 +106,6 @@ export function CreateFillSection({
       const next = await startNodeTool(input);
       queryClient.setQueryData(["lorebook-manager", "node-tool-job", next.id], next);
       setJobId(next.id);
-      setUseModel(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not start Create & fill");
       void planQuery.refetch();
@@ -170,7 +170,7 @@ export function CreateFillSection({
           {useModel ? (source("model")?.detail ?? MODEL_ON) : "Off: the model uses only the chat"}
         </p>
       </fieldset>
-      {plan && !awaitingChat ? (
+      {plan && !awaitingChat && !busy ? (
         plan.blocked ? (
           <p role="alert">{plan.blocked}</p>
         ) : (
@@ -226,7 +226,7 @@ export function CreateFillSection({
         <p role="status">
           {job.status === "done" ? "Finished" : job.status === "cancelled" ? "Stopped" : "Failed"}:{" "}
           {job.proposalCount === 1 ? "the new entry waits in Review" : "no suggestion made"}
-          {job.detail ? `. ${job.detail}` : ""}
+          {job.detail && job.detail !== "Stopped" ? `. ${job.detail}` : ""}
         </p>
       ) : null}
     </div>

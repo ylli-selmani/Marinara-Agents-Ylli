@@ -485,7 +485,7 @@ export function NodeToolsPanel({
               {job.compendiumId !== compendiumId ? " (another Compendium)" : ""}.{" "}
               {job.status === "done" ? "Finished" : job.status === "cancelled" ? "Stopped" : "Failed"}:{" "}
               {job.completedEntries} of {job.entries.length} entries · {job.proposalCount} suggestions in Review
-              {job.detail ? `. ${job.detail}` : ""}
+              {job.detail && job.detail !== "Stopped" ? `. ${job.detail}` : ""}
             </p>
           ) : null}
           {jobQuery.isError ? (

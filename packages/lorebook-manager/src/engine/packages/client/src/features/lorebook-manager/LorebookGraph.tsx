@@ -295,16 +295,30 @@ export const GRAPH_STYLE = `
   flex-direction: column;
   align-items: stretch;
 }
-[data-lm-graph-compact] [data-lm-graph-toolbar] button,
-[data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"],
-[data-lm-graph-compact] [data-lm-graph-zoom] button,
-[data-lm-graph-compact] [data-lm-graph-create] {
-  min-width: 2.75rem;
-  min-height: 2.75rem;
-  font-size: 0.8125rem;
+/* Touch sizes on touch screens only: a docked inspector narrows the canvas on a laptop too, and the controls grew
+   from 30 to 47 px there and covered nodes (H2-6.7). */
+@media (pointer: coarse) {
+  [data-lm-graph-compact] [data-lm-graph-toolbar] button,
+  [data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"],
+  [data-lm-graph-compact] [data-lm-graph-zoom] button,
+  [data-lm-graph-compact] [data-lm-graph-create] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    font-size: 0.8125rem;
+  }
+  [data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"] {
+    font-size: 1rem;
+  }
 }
-[data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"] {
-  font-size: 1rem;
+/* The inspector's header buttons on a phone: 44 px, on their own row below the name when they don't fit beside it. */
+@media (pointer: coarse) and (max-width: 639px) {
+  [data-lm-inspector-actions] button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  [data-lm-inspector-title] {
+    flex-basis: 12rem;
+  }
 }
 [data-lm-graph-compact] [data-lm-graph-options]:not([hidden]) {
   max-height: 40dvh;
@@ -1455,6 +1469,15 @@ export function LorebookGraph({
   const activeNode = selectedNodeRef
     ? (nodesByRef.get(selectedNodeRef) ?? allNodesByRef.get(selectedNodeRef))
     : undefined;
+  // On a phone the docked inspector sits below the canvas, mostly off screen, so a tap seemed to do nothing (H2-6.5).
+  // "nearest" leaves a card that is already in view alone.
+  useEffect(() => {
+    if (!compact || floating || !selectedNodeRef) return;
+    wrap
+      ?.closest("[data-lm-graph]")
+      ?.querySelector<HTMLElement>("[data-lm-graph-card]")
+      ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [compact, floating, selectedNodeRef, wrap]);
   const activeId = hoverRef ?? (activeNode ? activeNode.ref : null);
   const pairRefsByRef = useMemo(() => {
     const groups = new Map<string, Set<string>>();
@@ -2061,6 +2084,7 @@ export function LorebookGraph({
               type="button"
               className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
               aria-pressed={!hidden}
+              title={hidden ? `Show ${pillLabel} in the graph` : `Hide ${pillLabel} from the graph`}
               onClick={() => toggleCategory(family)}
             >
               <span
@@ -2086,6 +2110,7 @@ export function LorebookGraph({
               type="button"
               className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
               aria-pressed={!hidden}
+              title={hidden ? `Show ${group.label} in the graph` : `Hide ${group.label} from the graph`}
               onClick={() => toggleCategory(group.id)}
             >
               <span

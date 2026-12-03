@@ -563,7 +563,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
       ...compendiums.map((c) => ({
         value: c.id,
         label: c.name,
-        description: `${c.lorebookIds.length} books · ${c.characterIds.length} cards · ${c.personaIds.length} personas`,
+        description: `${c.lorebookIds.length} book${c.lorebookIds.length === 1 ? "" : "s"} · ${c.characterIds.length} card${c.characterIds.length === 1 ? "" : "s"} · ${c.personaIds.length} persona${c.personaIds.length === 1 ? "" : "s"}`,
       })),
     ],
     [compendiums],
@@ -823,7 +823,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                           {comp.lorebookIds.length} lorebook{comp.lorebookIds.length === 1 ? "" : "s"} ·{" "}
                           {comp.characterIds.length} card{comp.characterIds.length === 1 ? "" : "s"} ·{" "}
                           {comp.personaIds.length} persona{comp.personaIds.length === 1 ? "" : "s"} ·{" "}
-                          {comp.retrievalSettings.tokenBudget} tok budget
+                          {comp.retrievalSettings.tokenBudget.toLocaleString()} token budget
                         </div>
 
                         {bookNames.length > 0 ? (
@@ -872,11 +872,11 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                             </button>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 max-sm:gap-3">
                           <button
                             type="button"
                             aria-label={`Edit ${comp.name}`}
-                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
+                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon max-sm:min-h-[44px]! max-sm:min-w-[44px]!"
                             onClick={() => setCompendiumModal({ open: true, editing: comp })}
                           >
                             <Pencil aria-hidden="true" size="0.75rem" />
@@ -885,7 +885,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                             type="button"
                             disabled={savingCompendium}
                             aria-label={`Delete ${comp.name}`}
-                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon text-[var(--destructive)]"
+                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon text-[var(--destructive)] max-sm:min-h-[44px]! max-sm:min-w-[44px]!"
                             onClick={() => void handleDeleteFromLibraryCard(comp)}
                           >
                             <Trash2 aria-hidden="true" size="0.75rem" />
@@ -1140,8 +1140,9 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                 })}
                 {activeCompendium ? (
                   <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
-                    · {activeCompendium.characterIds.length} cards · {activeCompendium.personaIds.length} personas ·{" "}
-                    {activeCompendium.retrievalSettings.tokenBudget} tok budget
+                    · {activeCompendium.characterIds.length} card{activeCompendium.characterIds.length === 1 ? "" : "s"}{" "}
+                    · {activeCompendium.personaIds.length} persona{activeCompendium.personaIds.length === 1 ? "" : "s"}{" "}
+                    · {activeCompendium.retrievalSettings.tokenBudget.toLocaleString()} token budget
                   </span>
                 ) : managedLorebookIds !== null && managedSet.size === 0 ? (
                   <span className="text-[0.6875rem] text-[var(--muted-foreground)]">

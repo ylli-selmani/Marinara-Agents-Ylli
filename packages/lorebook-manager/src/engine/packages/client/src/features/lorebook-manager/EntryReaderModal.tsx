@@ -659,7 +659,7 @@ export function EntryReaderModal({
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
             />
           </label>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
             <div className="flex gap-1.5">
               <LmSelect
@@ -1213,7 +1213,7 @@ export function CreateEntryModal({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
           <div className="flex gap-1.5">
             <LmSelect

@@ -360,7 +360,7 @@ export function LoresmithActivity({
                     ? job.detail || (job.range ? `Read ${job.range.from}–${job.range.to} again` : "Backfill done")
                     : null}
             {!backfilling && backfill.olderUnread > 0
-              ? `${job ? " · " : ""}${backfill.olderUnread} older messages not read yet`
+              ? `${job ? " · " : ""}${backfill.olderUnread} older message${backfill.olderUnread === 1 ? "" : "s"} not read yet`
               : null}
           </span>
           <span className="flex flex-wrap items-center gap-1.5">

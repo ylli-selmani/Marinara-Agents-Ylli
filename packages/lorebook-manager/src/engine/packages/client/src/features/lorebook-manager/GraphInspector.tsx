@@ -967,7 +967,7 @@ export function GraphInspector({
       aria-label="Selected node details"
     >
       <div
-        className={`flex items-start justify-between gap-2 ${floating ? "cursor-grab active:cursor-grabbing select-none" : ""}`}
+        className={`flex flex-wrap items-start justify-between gap-2 ${floating ? "cursor-grab active:cursor-grabbing select-none" : ""}`}
         onPointerDown={(event) => {
           if (!floating || !canvasWrap || !cardRef.current) return;
           if ((event.target as Element | null)?.closest("button")) return;
@@ -1006,7 +1006,7 @@ export function GraphInspector({
           dragCard.current = null;
         }}
       >
-        <div className="min-w-0 flex-1">
+        <div data-lm-inspector-title="" className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--muted-foreground)]">
             <span className="inline-block size-2 rounded-full" style={{ background: nodeColour }} />
             <span className="truncate">
@@ -1021,7 +1021,7 @@ export function GraphInspector({
           </div>
           <h3 className="mt-0.5 break-words text-sm font-semibold">{activeNode.name}</h3>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div data-lm-inspector-actions="" className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             disabled={!canGoBack}

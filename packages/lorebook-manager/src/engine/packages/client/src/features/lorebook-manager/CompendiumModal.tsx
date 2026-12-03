@@ -554,7 +554,7 @@ export function CompendiumModal({
               type="button"
               disabled={saving}
               onClick={() => void handleDelete()}
-              className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)]"
+              className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)] max-sm:min-h-[44px]!"
             >
               <Trash2 size="0.75rem" />
               Delete Compendium
@@ -566,7 +566,7 @@ export function CompendiumModal({
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="mari-chrome-control mari-chrome-control--small"
+            className="mari-chrome-control mari-chrome-control--small max-sm:min-h-[44px]!"
           >
             Cancel
           </button>
@@ -574,7 +574,7 @@ export function CompendiumModal({
             type="submit"
             disabled={saving || discoveringCast || !name.trim()}
             title={discoveringCast ? "Wait for the linked cast scan to finish" : undefined}
-            className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-50"
+            className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-50 max-sm:min-h-[44px]!"
           >
             {saving ? <Loader2 size="0.75rem" className="animate-spin" /> : <Save size="0.75rem" />}
             {compendium ? "Save Compendium" : "Create Compendium"}

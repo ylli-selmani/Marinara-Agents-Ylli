@@ -41,7 +41,7 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
         ...compendiums.map((comp) => ({
           value: comp.id,
           label: comp.name,
-          description: `${comp.lorebookIds.length} lorebooks · ${comp.characterIds.length} cards`,
+          description: `${comp.lorebookIds.length} lorebook${comp.lorebookIds.length === 1 ? "" : "s"} · ${comp.characterIds.length} card${comp.characterIds.length === 1 ? "" : "s"}`,
         })),
       ];
 

@@ -71,6 +71,17 @@ function gateLine(gate: NonNullable<LmLiveRunRecord["gate"]>): string {
 
 function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: (ref: string) => void }) {
   const semantic = run.semantic && run.semantic.status !== "off" ? run.semantic : null;
+  // Past the Engine's 5 s contributor limit the Engine scanned the books itself, so this run's lore wasn't used.
+  const overLimit = run.totalMs !== undefined && run.totalMs > 5000;
+  const gateWarns = run.gate ? run.gate.status === "error" || run.gate.status === "timeout" : false;
+  const gateDetail = run.gate ? (
+    <p
+      className={gateWarns ? "text-amber-400" : undefined}
+      title={[run.gate.model, run.gate.detail].filter(Boolean).join(" · ") || undefined}
+    >
+      {gateLine(run.gate)}
+    </p>
+  ) : null;
   return (
     <div className="space-y-1.5 rounded border border-[var(--border)] bg-[var(--background)]/40 px-2.5 py-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -92,19 +103,14 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
               {run.relatedSummaryCount} related summaries (~{run.relatedSummaryTokens ?? 0} tok)
             </span>
           ) : null}
-          {/* Past the Engine's 5 s contributor limit the Engine scanned the books itself, so this run's lore wasn't used. */}
-          <span
-            className={run.totalMs !== undefined && run.totalMs > 5000 ? "text-amber-400" : undefined}
-            title={
-              run.totalMs === undefined
-                ? undefined
-                : run.totalMs > 5000
-                  ? `Over the Engine's 5 s limit: the Engine used its own lorebook scan this turn (Stage 1 ${run.durationMs} ms)`
-                  : `Stage 1 ${run.durationMs} ms, whole turn ${run.totalMs} ms`
-            }
-          >
-            {run.totalMs ?? run.durationMs} ms
-          </span>
+          {overLimit ? (
+            <span
+              className="text-amber-400"
+              title={`Over the Engine's 5 s limit: the Engine used its own lorebook scan this turn (Stage 1 ${run.durationMs} ms)`}
+            >
+              {run.totalMs} ms
+            </span>
+          ) : null}
         </div>
       </div>
       {run.reused ? (
@@ -112,24 +118,31 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
           Same moment as the run before (a swipe, or the send after Peek): the same lore, nothing ran again.
         </p>
       ) : null}
-      {semantic ? (
-        <p className="text-[0.6875rem] text-[var(--muted-foreground)]" title={semantic.detail ?? undefined}>
-          {semantic.status === "no_vectors" && semantic.detail
-            ? `Meaning match: ${semantic.detail}`
-            : SEMANTIC_STATUS_LABEL[semantic.status]}
-          {semantic.status === "used" || semantic.status === "timeout" ? ` · ${semantic.embedMs} ms` : ""}
-          {semantic.vectorCount > 0 ? ` · ${semantic.vectorCount} vectors` : ""}
-          {semantic.missingCount > 0 ? ` · ${semantic.missingCount} still vectorizing` : ""}
-        </p>
-      ) : null}
-      {run.gate ? (
-        <p
-          className={`text-[0.6875rem] ${run.gate.status === "error" || run.gate.status === "timeout" ? "text-amber-400" : "text-[var(--muted-foreground)]"}`}
-          title={[run.gate.model, run.gate.detail].filter(Boolean).join(" · ") || undefined}
-        >
-          {gateLine(run.gate)}
-        </p>
-      ) : null}
+      {gateWarns ? <div className="text-[0.6875rem]">{gateDetail}</div> : null}
+      {/* Precedent: SimulatePanel's "Heading / content preview" fold. */}
+      <details className="text-[0.6875rem] text-[var(--muted-foreground)]">
+        <summary className="cursor-pointer">Details</summary>
+        <div className="mt-1 space-y-1">
+          {run.totalMs !== undefined ? (
+            <p className="tabular-nums">
+              Stage 1 {run.durationMs} ms, whole turn {run.totalMs} ms
+            </p>
+          ) : (
+            <p className="tabular-nums">{run.durationMs} ms</p>
+          )}
+          {semantic ? (
+            <p title={semantic.detail ?? undefined}>
+              {semantic.status === "no_vectors" && semantic.detail
+                ? `Meaning match: ${semantic.detail}`
+                : SEMANTIC_STATUS_LABEL[semantic.status]}
+              {semantic.status === "used" || semantic.status === "timeout" ? ` · ${semantic.embedMs} ms` : ""}
+              {semantic.vectorCount > 0 ? ` · ${semantic.vectorCount} vectors` : ""}
+              {semantic.missingCount > 0 ? ` · ${semantic.missingCount} still vectorizing` : ""}
+            </p>
+          ) : null}
+          {gateWarns ? null : gateDetail}
+        </div>
+      </details>
       {run.location ? (
         <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
           {run.location.source === "world_maps" ? "World Maps" : "World State"}: {run.location.text || "unnamed place"}
@@ -247,7 +260,12 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
       />
 
       {chats.length > 0 ? (
-        <div className="flex flex-nowrap items-center gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+        <div
+          role="group"
+          aria-label="Chat"
+          className="flex flex-nowrap items-center gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
+        >
+          <span className="shrink-0 pr-0.5 text-[0.6875rem] text-[var(--muted-foreground)]">Chat:</span>
           {chats.map((chat) => (
             <button
               key={chat.chatId}

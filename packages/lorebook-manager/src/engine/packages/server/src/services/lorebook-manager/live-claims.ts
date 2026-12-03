@@ -1,3 +1,4 @@
+import { asRecord } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import type { LmCompendium } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CHAT_BINDING_DOC_KIND, LOREBOOK_MANAGER_PACKAGE_ID, listCompendiums } from "./compendiums-store.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
@@ -11,10 +12,6 @@ import { getLorebookManagerRuntime } from "./package-runtime.js";
  */
 let compendiumByChat = new Map<string, LmCompendium>();
 let refreshGeneration = 0;
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
 
 export async function refreshLiveClaims(): Promise<void> {
   const generation = ++refreshGeneration;

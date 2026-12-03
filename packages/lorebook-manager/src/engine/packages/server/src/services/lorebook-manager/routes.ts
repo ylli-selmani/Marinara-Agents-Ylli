@@ -69,7 +69,7 @@ import { forbidProposal, listForbidden, unforbidName } from "./forbid-store.js";
 import { getSettings, resetSettings, saveSettings, type SaveSettingsInput } from "./settings-store.js";
 import { entryVectorSource, indexLorebooks, semanticScoresFor, type EntryVectorSource } from "./semantic-index.js";
 
-function asRecord(value: unknown): Record<string, unknown> {
+function asJsonRecord(value: unknown): Record<string, unknown> {
   if (typeof value === "string") {
     try {
       const parsed = JSON.parse(value) as unknown;
@@ -139,7 +139,7 @@ function uniqueNonEmpty(single: unknown, list: unknown): string[] {
 }
 
 function parseRelationships(value: unknown): Record<string, string> {
-  const record = asRecord(value);
+  const record = asJsonRecord(value);
   const result: Record<string, string> = {};
   for (const [key, rel] of Object.entries(record)) {
     if (key.trim() && typeof rel === "string" && rel.trim()) {
@@ -155,10 +155,10 @@ function extractCharacterFields(rawData: unknown): {
   aliases: string[];
   scanText: string;
 } {
-  const top = asRecord(rawData);
-  const inner = asRecord(top.data);
+  const top = asJsonRecord(rawData);
+  const inner = asJsonRecord(top.data);
   const source = Object.keys(inner).length > 0 ? inner : top;
-  const extensions = asRecord(source.extensions ?? top.extensions);
+  const extensions = asJsonRecord(source.extensions ?? top.extensions);
   const name = asString(source.name, asString(top.name, "Unnamed character")).trim() || "Unnamed character";
   const description = asString(source.description, asString(top.description)).trim();
   const aliases = [
@@ -185,7 +185,7 @@ function extractPersonaFields(rawData: unknown): {
   aliases: string[];
   scanText: string;
 } {
-  const source = asRecord(rawData);
+  const source = asJsonRecord(rawData);
   const name = asString(source.name, "Unnamed persona").trim() || "Unnamed persona";
   const description = asString(source.description).trim();
   const aliases = parseStringArray(source.nameAliases);
@@ -272,7 +272,7 @@ export async function buildLorebookManagerGraph(
   const entryNodes: LmEntryNode[] = [];
 
   for (const rawBook of rawLorebooks) {
-    const bookData = asRecord(rawBook.data);
+    const bookData = asJsonRecord(rawBook.data);
     const bookName = asString(bookData.name, "Untitled lorebook");
     const bookCategory = asString(bookData.category, "uncategorized");
     const entries = Array.isArray(rawBook.entries) ? rawBook.entries : [];
@@ -297,7 +297,7 @@ export async function buildLorebookManagerGraph(
     if (!loaded) continue;
 
     for (const rawEntry of entries) {
-      const entry = asRecord(rawEntry);
+      const entry = asJsonRecord(rawEntry);
       const id = asString(entry.id).trim();
       if (!id) continue;
       if (options.vectorSources) {
@@ -492,7 +492,7 @@ const creatingLinkedEntries = new Set<string>();
 export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   app.post("/entries/remap-links", async (request, reply) => {
     try {
-      const body = asRecord(request.body);
+      const body = asJsonRecord(request.body);
       const oldEntryId = asString(body.oldEntryId).trim();
       const newEntryId = asString(body.newEntryId).trim();
       if (!oldEntryId || !newEntryId || oldEntryId === newEntryId) {
@@ -506,11 +506,11 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const candidates: Array<{ bookId: string; id: string }> = [];
       for (const book of books) {
         for (const rawEntry of book.entries) {
-          const entry = asRecord(rawEntry);
+          const entry = asJsonRecord(rawEntry);
           const id = asString(entry.id);
           if (!id || id === oldEntryId || id === newEntryId) continue;
-          const data = entry.data === undefined ? entry : asRecord(entry.data);
-          const relationships = asRecord(data.relationships);
+          const data = entry.data === undefined ? entry : asJsonRecord(entry.data);
+          const relationships = asJsonRecord(data.relationships);
           if (
             Object.keys(relationships).some((key) => {
               const ref = parseEntityRef(key);
@@ -528,11 +528,11 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
         // Re-read just before patching so an unrelated edit made mid-loop stays intact.
         const freshBooks = await runtime.resources.listLorebooks([bookId]);
         const freshBook = freshBooks.find((book) => book.id === bookId) ?? freshBooks[0];
-        const freshRaw = freshBook?.entries.find((rawEntry) => asString(asRecord(rawEntry).id) === id);
+        const freshRaw = freshBook?.entries.find((rawEntry) => asString(asJsonRecord(rawEntry).id) === id);
         if (!freshRaw) continue;
-        const freshEntry = asRecord(freshRaw);
-        const freshData = freshEntry.data === undefined ? freshEntry : asRecord(freshEntry.data);
-        const relationships = asRecord(freshData.relationships);
+        const freshEntry = asJsonRecord(freshRaw);
+        const freshData = freshEntry.data === undefined ? freshEntry : asJsonRecord(freshEntry.data);
+        const relationships = asJsonRecord(freshData.relationships);
         const keys = Object.keys(relationships).filter((key) => {
           const ref = parseEntityRef(key);
           return ref?.kind === "lore" && ref.id === oldEntryId;
@@ -575,7 +575,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/entries", async (request, reply) => {
     try {
-      const body = asRecord(request.body);
+      const body = asJsonRecord(request.body);
       const lorebookId = asString(body.lorebookId).trim();
       const name = asString(body.name).trim();
       if (!lorebookId || !name) throw new CompendiumStoreError("lorebookId and name are required", 400);
@@ -614,7 +614,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/linked-entries", async (request, reply) => {
     try {
-      const body = asRecord(request.body);
+      const body = asJsonRecord(request.body);
       const compendiumId = asString(body.compendiumId).trim();
       const characterId = asString(body.characterId).trim();
       const personaId = asString(body.personaId).trim();
@@ -759,7 +759,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   // Loresmith: Run now reads the chat's settled messages past its watermark at once (any mode, any interval).
   app.post("/loresmith/run", async (request, reply) => {
     try {
-      const chatId = asRecord(request.body).chatId;
+      const chatId = asJsonRecord(request.body).chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
       const outcome = await runInBackgroundQueue(() => runLoresmith(chatId, { force: true }));
       return { status: outcome.status, run: outcome.run };
@@ -781,7 +781,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/loresmith/backfill", async (request, reply) => {
     try {
-      const body = asRecord(request.body);
+      const body = asJsonRecord(request.body);
       const chatId = body.chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
       const range = messageRangeOf(body.from, body.to);
@@ -795,7 +795,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/loresmith/backfill/stop", async (request, reply) => {
     try {
-      const chatId = asRecord(request.body).chatId;
+      const chatId = asJsonRecord(request.body).chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
       return { job: stopLoresmithBackfill(chatId) };
     } catch (error) {
@@ -838,7 +838,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/scribe/run", async (request, reply) => {
     try {
-      const body = asRecord(request.body);
+      const body = asJsonRecord(request.body);
       const compendiumId = body.compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
@@ -855,7 +855,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/scribe/stop", async (request, reply) => {
     try {
-      const compendiumId = asRecord(request.body).compendiumId;
+      const compendiumId = asJsonRecord(request.body).compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
       const controller = manualScribeRuns.get(compendiumId);
@@ -869,7 +869,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   // Redo last batch: the newest finished batch's waiting suggestions are dismissed and its entries asked again.
   app.post("/scribe/redo", async (request, reply) => {
     try {
-      const compendiumId = asRecord(request.body).compendiumId;
+      const compendiumId = asJsonRecord(request.body).compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId)
         throw new CompendiumStoreError("compendiumId is required", 400);
       const outcome = await withManualScribeRun(compendiumId, (signal) => redoLastScribe(compendiumId, { signal }));
@@ -882,7 +882,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/scribe/reset", async (request, reply) => {
     try {
-      const compendiumId = asRecord(request.body).compendiumId;
+      const compendiumId = asJsonRecord(request.body).compendiumId;
       if (typeof compendiumId !== "string" || !compendiumId.trim())
         throw new CompendiumStoreError("compendiumId is required", 400);
       if (!(await getCompendium(getLorebookManagerRuntime().persistence.documents, compendiumId)))
@@ -914,7 +914,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
               .map((id) => id.trim())
               .filter(Boolean)
           : [];
-      const compendiumId = asString(asRecord(request.query).compendiumId).trim() || undefined;
+      const compendiumId = asString(asJsonRecord(request.query).compendiumId).trim() || undefined;
       return { entryIds: await untidiedEntryIds(lorebookIds, compendiumId) };
     } catch (error) {
       return sendRouteError(reply, error);
@@ -935,7 +935,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   // Node tools: plan a selected root (and optionally its frozen one-hop neighbourhood), then run it in the queue.
   app.post("/node-tools/plan", async (request, reply) => {
     try {
-      return { plan: await planNodeTool(nodeToolInput(asRecord(request.body))) };
+      return { plan: await planNodeTool(nodeToolInput(asJsonRecord(request.body))) };
     } catch (error) {
       return sendRouteError(reply, error);
     }
@@ -943,7 +943,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/node-tools/start", async (request, reply) => {
     try {
-      return { job: await startNodeToolJob(nodeToolInput(asRecord(request.body))) };
+      return { job: await startNodeToolJob(nodeToolInput(asJsonRecord(request.body))) };
     } catch (error) {
       return sendRouteError(reply, error);
     }
@@ -971,7 +971,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/node-tools/stop", async (request, reply) => {
     try {
-      const jobId = asString(asRecord(request.body).jobId).trim();
+      const jobId = asString(asJsonRecord(request.body).jobId).trim();
       if (!jobId) throw new CompendiumStoreError("jobId is required", 400);
       return { job: stopNodeToolJob(jobId) };
     } catch (error) {

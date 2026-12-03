@@ -1,3 +1,5 @@
+import { parseModelJson, prependRunRecord } from "./writer-helpers.js";
+import { asRecord, cleanText } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import {
   isStubRelationships,
   representedCardIds,
@@ -407,41 +409,20 @@ async function recordRun(
 ): Promise<void> {
   // Best effort, like the retrieval runs: a failed Activity write never changes the run's outcome.
   try {
-    await writeRun(documents, record);
+    await prependRunRecord(
+      documents,
+      {
+        id: runDocId(record.chatId),
+        kind: LORESMITH_RUN_DOC_KIND,
+        name: `Chat ${record.chatId} Loresmith runs`,
+        owner: { chatId: record.chatId },
+      },
+      record,
+      MAX_RECORDED_RUNS,
+    );
   } catch (error) {
     logger.warn("[lorebook-manager] Could not record a run: %s", error);
   }
-}
-
-async function writeRun(documents: LorebookManagerDocumentStore, record: LmLoresmithRunRecord): Promise<void> {
-  const id = runDocId(record.chatId);
-  const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
-  const previous = Array.isArray((existing?.data as { runs?: unknown } | undefined)?.runs)
-    ? ((existing!.data as { runs: LmLoresmithRunRecord[] }).runs ?? [])
-    : [];
-  const runs = [record, ...previous].slice(0, MAX_RECORDED_RUNS);
-  if (!existing) {
-    await documents.create({
-      id,
-      packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-      kind: LORESMITH_RUN_DOC_KIND,
-      name: `Chat ${record.chatId} Loresmith runs`,
-      description: "",
-      data: { chatId: record.chatId, runs },
-      createdAt: record.at,
-      updatedAt: record.at,
-    });
-    return;
-  }
-  await documents.update({
-    id,
-    packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-    expectedRevision: existing.revision,
-    name: existing.name,
-    description: "",
-    data: { chatId: record.chatId, runs },
-    updatedAt: record.at,
-  });
 }
 
 export async function listLoresmithRuns(): Promise<LmLoresmithRunRecord[]> {
@@ -602,21 +583,6 @@ function configuredCategories(placement?: LmPlacementSettings): {
   }
   return { categories, tagToCategory };
 }
-
-function safeParse(raw: string): unknown {
-  const json = getLorebookManagerRuntime().json;
-  try {
-    return json ? json.parseJsonish(raw) : JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-const asRecord = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-
-const cleanText = (value: unknown, max: number): string =>
-  typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
 
 /** Names that are the same thing: equal once normalized, or one is the other plus whole words ("Kakashi Hatake"). */
 export function sameName(a: string, b: string): boolean {
@@ -902,7 +868,7 @@ export async function runLoresmith(
     if (completion.finishReason === "length") {
       return failed("The model's answer was cut off: raise Max tokens in Settings → Loresmith", modelName);
     }
-    answer = completion.content ? safeParse(completion.content) : null;
+    answer = completion.content ? parseModelJson(completion.content) : null;
   } catch (error) {
     if (options.signal?.aborted) return { status: "failed", run: null };
     return failed(error instanceof Error ? error.message.slice(0, 200) : String(error), modelName);

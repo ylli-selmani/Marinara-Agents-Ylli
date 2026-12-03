@@ -1,3 +1,4 @@
+import { prependRunRecord } from "./writer-helpers.js";
 import {
   planLorebookPlacement,
   type LmPlannedPlacementItem,
@@ -411,34 +412,12 @@ function liveRunDocId(chatId: string): string {
 /** Keep the chat's last runs for the Activity tab. Best effort: a lost write costs one log line, never the turn. */
 async function recordLiveRun(chatId: string, record: LmLiveRunRecord): Promise<void> {
   const documents = getLorebookManagerRuntime().persistence.documents;
-  const id = liveRunDocId(chatId);
-  const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
-  const previous = Array.isArray((existing?.data as { runs?: unknown } | undefined)?.runs)
-    ? ((existing!.data as { runs: LmLiveRunRecord[] }).runs ?? [])
-    : [];
-  const runs = [record, ...previous].slice(0, MAX_RECORDED_RUNS);
-  if (!existing) {
-    await documents.create({
-      id,
-      packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-      kind: LIVE_RUN_DOC_KIND,
-      name: `Chat ${chatId} retrieval runs`,
-      description: "",
-      data: { chatId, runs },
-      createdAt: record.at,
-      updatedAt: record.at,
-    });
-    return;
-  }
-  await documents.update({
-    id,
-    packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-    expectedRevision: existing.revision,
-    name: existing.name,
-    description: "",
-    data: { chatId, runs },
-    updatedAt: record.at,
-  });
+  await prependRunRecord(
+    documents,
+    { id: liveRunDocId(chatId), kind: LIVE_RUN_DOC_KIND, name: `Chat ${chatId} retrieval runs`, owner: { chatId } },
+    record,
+    MAX_RECORDED_RUNS,
+  );
 }
 
 /**

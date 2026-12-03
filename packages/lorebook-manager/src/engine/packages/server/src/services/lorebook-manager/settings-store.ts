@@ -1,3 +1,4 @@
+import { asRecord } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import { normalizePlacementSettings } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   normalizeSheetOverrides,
@@ -34,10 +35,6 @@ export interface SaveSettingsInput {
   placement?: LmSettings["placement"];
   /** The revision the caller saw (0 = never saved). A newer one answers 409. */
   expectedRevision?: number;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function toSettings(doc: LorebookManagerDocumentRecord | null): LmSettings {

@@ -1,3 +1,10 @@
+import { parseModelJson, prependRunRecord, MAX_KEYS_ADDED, MAX_KEYS_TOTAL } from "./writer-helpers.js";
+import {
+  asRecord,
+  cleanText,
+  summaryText,
+} from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
+export { summaryText } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import {
   isStubRelationships,
   parseEntityRef,
@@ -37,17 +44,8 @@ import {
 } from "./compendiums-store.js";
 import { compendiumForChat } from "./live-claims.js";
 import { getLorebookManagerRuntime, type LorebookManagerDocumentStore } from "./package-runtime.js";
-import {
-  comparableFact,
-  createProposal,
-  dismissProposal,
-  isStubPlaceholderDescription,
-  listProposals,
-} from "./proposals-store.js";
+import { comparableFact, createProposal, dismissProposal, listProposals } from "./proposals-store.js";
 
-/** An entry's own summary: a stub's placeholder ("Linked lore entry for the X card") counts as none. */
-export const summaryText = (description: string) =>
-  isStubPlaceholderDescription(description) ? "" : description.trim();
 import { buildLorebookManagerGraph, buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";
 import { getSettings } from "./settings-store.js";
@@ -64,9 +62,6 @@ const CONTENT_CHARS = 1_500;
 const MAX_LINK_TARGETS = 12;
 // Enough ids for the largest batch (50) with every entry's full list (12 mentions + 4 by meaning).
 const MAX_TARGETS = 800;
-// Every added key is a trusted match: few, and only names the story uses.
-const MAX_KEYS_ADDED = 2;
-const MAX_KEYS_TOTAL = 12;
 const MAX_LINKS_ADDED = 3;
 const DESCRIPTION_CHARS = 240;
 /** The Weaver links call reads a shorter text: the summary carries most of it. */
@@ -318,42 +313,20 @@ export async function resetScribeState(compendiumId: string): Promise<{ cleared:
 export async function recordRun(documents: LorebookManagerDocumentStore, record: LmScribeRunRecord): Promise<void> {
   // Best effort, like the retrieval runs: a failed Activity write never changes the run's outcome.
   try {
-    await writeRun(documents, record);
+    await prependRunRecord(
+      documents,
+      {
+        id: runDocId(record.compendiumId),
+        kind: SCRIBE_RUN_DOC_KIND,
+        name: `Compendium ${record.compendiumId} Scribe & Weaver runs`,
+        owner: { compendiumId: record.compendiumId },
+      },
+      record,
+      MAX_RECORDED_RUNS,
+    );
   } catch (error) {
     getLorebookManagerRuntime().logger.warn("[lorebook-manager] Could not record a run: %s", error);
   }
-}
-
-async function writeRun(documents: LorebookManagerDocumentStore, record: LmScribeRunRecord): Promise<void> {
-  const id = runDocId(record.compendiumId);
-  const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
-  const previous = Array.isArray((existing?.data as { runs?: unknown } | undefined)?.runs)
-    ? ((existing!.data as { runs: LmScribeRunRecord[] }).runs ?? [])
-    : [];
-  const runs = [record, ...previous].slice(0, MAX_RECORDED_RUNS);
-  const data = { compendiumId: record.compendiumId, runs };
-  if (!existing) {
-    await documents.create({
-      id,
-      packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-      kind: SCRIBE_RUN_DOC_KIND,
-      name: `Compendium ${record.compendiumId} Scribe & Weaver runs`,
-      description: "",
-      data,
-      createdAt: record.at,
-      updatedAt: record.at,
-    });
-    return;
-  }
-  await documents.update({
-    id,
-    packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-    expectedRevision: existing.revision,
-    name: existing.name,
-    description: "",
-    data,
-    updatedAt: record.at,
-  });
 }
 
 export async function listScribeRuns(): Promise<LmScribeRunRecord[]> {
@@ -599,21 +572,6 @@ export function weaverLinksPrompt(
   });
   return `<entries>\n${blocks.join("\n\n")}\n</entries>`;
 }
-
-function safeParse(raw: string): unknown {
-  const json = getLorebookManagerRuntime().json;
-  try {
-    return json ? json.parseJsonish(raw) : JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-const asRecord = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-
-const cleanText = (value: unknown, max: number): string =>
-  typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
 
 /** A link Weaver suggests; `key` is what `entry.relationships` stores, `name` is for Review. */
 export interface WeaverLink {
@@ -866,7 +824,7 @@ export async function runScribeWeaver(
             "The model's answer was cut off: raise Max tokens or lower Entries per run in Settings → Scribe & Weaver",
         };
       }
-      const parsed = asRecord(completion.content ? safeParse(completion.content) : null);
+      const parsed = asRecord(completion.content ? parseModelJson(completion.content) : null);
       if (!Array.isArray(parsed.entries)) return { ok: false, detail: "The model's answer wasn't readable" };
       return { ok: true, parsed };
     } catch (error) {

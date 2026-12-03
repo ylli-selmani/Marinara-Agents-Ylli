@@ -1,3 +1,4 @@
+import { parseModelJson } from "./writer-helpers.js";
 import { compareMutexCandidates } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import {
   entryNeedsGates,
@@ -281,7 +282,7 @@ async function librarianRejects(
     { temperature: 0, maxTokens: 600, signal },
   );
   if (completion.finishReason === "length") return "unreadable";
-  const parsed = completion.content ? safeParse(completion.content) : null;
+  const parsed = completion.content ? parseModelJson(completion.content) : null;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unreadable";
   const allowedIds = new Set(candidates.map((_item, index) => `e${index + 1}`));
   const record = parsed as { drop?: unknown; keep?: unknown };
@@ -306,15 +307,6 @@ async function librarianRejects(
     rejected: candidates.filter((_item, index) => !kept.has(`e${index + 1}`)).map((item) => item.entry.ref),
     model: model.model,
   };
-}
-
-function safeParse(raw: string): unknown {
-  const json = getLorebookManagerRuntime().json;
-  try {
-    return json ? json.parseJsonish(raw) : JSON.parse(raw);
-  } catch {
-    return null;
-  }
 }
 
 /**

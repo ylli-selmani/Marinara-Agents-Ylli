@@ -1,4 +1,12 @@
 import {
+  asRecord,
+  isStubPlaceholderDescription,
+} from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
+export {
+  stubPlaceholderDescription,
+  isStubPlaceholderDescription,
+} from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
+import {
   isPopulatedSheetValue,
   applyFieldEdits,
   foldFieldEdits,
@@ -31,10 +39,6 @@ import { advanceScribeFill, scribeHash, scribeSettingsForProposal } from "./scri
  */
 export const PROPOSAL_DOC_KIND = "proposal";
 const PROPOSAL_STATUSES: readonly LmProposalStatus[] = ["pending", "applied", "dismissed", "undone"];
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
 
 function toProposal(id: string, revision: number, raw: unknown): LmProposal | null {
   const data = asRecord(raw);
@@ -118,18 +122,9 @@ export function mergeNewFacts(content: string, facts: readonly string[]): string
   return base ? `${base}\n\n${fresh.join(" ")}` : fresh.join(" ");
 }
 
-/** The description a new linked lore entry (stub) starts with. Scribe treats it as blank. */
-export function stubPlaceholderDescription(name: string, kind: "card" | "persona"): string {
-  return `Linked lore entry for the ${name} ${kind}`;
-}
-const STUB_PLACEHOLDER = /^Linked lore entry for the .+ (?:card|persona)$/u;
 /** What a Fill entry rewrite saw: line endings and outer whitespace don't count as a change. */
 export function fillContentHash(content: string): string {
   return createHash("sha256").update(content.replace(/\r\n/gu, "\n").trim()).digest("hex").slice(0, 32);
-}
-
-export function isStubPlaceholderDescription(text: string): boolean {
-  return STUB_PLACEHOLDER.test(text.trim());
 }
 
 /** Longest entry text Review accepts as an edit. */
@@ -153,7 +148,7 @@ function resolveScribeAdditions(
     // suggestion waited stays. A fill was asked for on purpose, so it may replace the summary.
     for (const field of ["description", "tag"] as const) {
       const now = typeof current[field] === "string" ? (current[field] as string).trim() : "";
-      const blank = !now || (field === "description" && STUB_PLACEHOLDER.test(now));
+      const blank = !now || (field === "description" && isStubPlaceholderDescription(now));
       if (field in resolved && !blank && !(field === "description" && proposal.fill)) delete resolved[field];
     }
   }

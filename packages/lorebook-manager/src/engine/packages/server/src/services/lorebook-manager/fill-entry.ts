@@ -1,3 +1,9 @@
+import { parseModelObject, MAX_KEYS_ADDED, MAX_KEYS_TOTAL } from "./writer-helpers.js";
+import {
+  asRecord,
+  cleanText,
+  summaryText,
+} from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import {
   isStubRelationships,
   parseEntityRef,
@@ -35,7 +41,7 @@ import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_I
 import { backgroundModelSignal, listLoresmithRuns, sameName, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
 import { comparableFact, createProposal, fillContentHash, listProposals, mergeNewFacts } from "./proposals-store.js";
-import { groundedSheetValue, NO_WORD_GAPS, recordRun, scribeSheetFields, summaryText } from "./scribe-weaver.js";
+import { groundedSheetValue, NO_WORD_GAPS, recordRun, scribeSheetFields } from "./scribe-weaver.js";
 
 // ── Fill entry (D3b-2): one Scribe call completes one chosen entry from the sources the user ticks. ──
 // Sources: the card/persona the entry stands for (an allowlist of its fields), one chat bound to the Compendium (the
@@ -56,9 +62,7 @@ const ENTRY_CHARS = 8_000;
 /** A rewritten free-text entry, as long as Review lets you edit. */
 const FILL_CONTENT_CHARS = 60_000;
 const DESCRIPTION_CHARS = 240;
-const MAX_KEYS_ADDED = 2;
 const LEFT_OUT_SHOWN = 4;
-const MAX_KEYS_TOTAL = 12;
 const VAGUE_VALUE = /^(?:unknown|none|n\/a|unspecified|unstated|-|—|\?)$/iu;
 const INSTRUCTIONS_CHARS = 1_200;
 const DRAFT_CHARS = 8_000;
@@ -217,11 +221,7 @@ export function createFillRoot(
   } as unknown as LmEntryNode;
 }
 
-const asRecord = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
-const cleanText = (value: unknown, max: number): string =>
-  typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /**
@@ -923,16 +923,6 @@ export function fillPatch(input: {
   return { patch, skipped };
 }
 
-function parseAnswer(raw: string): Record<string, unknown> | null {
-  const json = getLorebookManagerRuntime().json;
-  try {
-    const parsed: unknown = json ? json.parseJsonish(raw) : JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 type RecordRun = (
   status: LmScribeRunRecord["status"],
   detail: string | null,
@@ -1072,7 +1062,7 @@ export async function runFill(
     if (completion.finishReason === "length") {
       return failed("The model's answer was cut off: raise Max tokens in Settings → Scribe & Weaver");
     }
-    answer = completion.content ? parseAnswer(completion.content) : null;
+    answer = completion.content ? parseModelObject(completion.content) : null;
   } catch (error) {
     if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
     return failed(error instanceof Error ? error.message.slice(0, 200) : String(error));

@@ -1,3 +1,4 @@
+import { asRecord } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import { randomUUID } from "node:crypto";
 import {
   diffRecallSettings,
@@ -72,10 +73,6 @@ export interface UpdateCompendiumInput {
    */
   retrievalSettings?: Partial<LmCompendiumRetrievalSettings>;
   expectedRevision?: number;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function uniqueStrings(value: unknown): string[] {

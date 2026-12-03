@@ -1,3 +1,4 @@
+import { asRecord } from "./text-helpers.js";
 import { normalizePlacementSettings } from "./placement.js";
 import { normalizeStopwordList } from "./retrieval.js";
 import { normalizeSheetOverrides } from "./sheets.js";
@@ -125,10 +126,6 @@ const STAGE2_GATES: readonly LmStage2Gate[] = ["instant", "decision", "librarian
 const BM25_STRICTNESS: readonly LmBm25Strictness[] = ["loose", "normal", "strict"];
 const LORESMITH_MODES: readonly LmLoresmithMode[] = ["off", "suggest", "automatic"];
 const SCRIBE_TRIGGERS: readonly LmScribeTrigger[] = ["after_loresmith", "on_demand"];
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
 
 function toNumber(value: unknown): number {
   return typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;

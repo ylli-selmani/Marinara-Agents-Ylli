@@ -44,25 +44,15 @@ import type {
   LmGraphEdge,
   LmGraphNode,
   LmGraphPayload,
+  LmPlacementGroupConfig,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type { LmEntryPatch } from "./api";
 import { LinkTargetPicker, RelationPicker, type LinkTargetOption } from "./pickers";
+import { tagOptions } from "./tag-options";
 
 export const RELATION_PRESETS = LM_RELATION_VALUES;
 
-const TAG_OVERRIDES = [
-  "",
-  "lore",
-  "character",
-  "location",
-  "faction",
-  "item",
-  "creature",
-  "species",
-  "ability",
-  "quest",
-] as const;
 const SECTION_AUTO_COLLAPSE = 6;
 
 type PromoteDirection = "outgoing" | "incoming" | "both";
@@ -152,6 +142,8 @@ export interface GraphInspectorProps {
     updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }>,
   ) => Promise<boolean>;
   onUpdateEntry: (entry: LmEntryNode, patch: LmEntryPatch) => Promise<void>;
+  /** The Compendium's categories, for the tag pickers' custom choices. */
+  placementGroups?: readonly LmPlacementGroupConfig[];
 }
 
 export function GraphInspector({
@@ -180,6 +172,7 @@ export function GraphInspector({
   onSaveRelationships,
   onBatchSaveRelationships,
   onUpdateEntry,
+  placementGroups,
 }: GraphInspectorProps) {
   const [stubCard, setStubCard] = useState<LmEntityNode | null>(null);
   const stubByEntityRef = useMemo(() => {
@@ -859,7 +852,10 @@ export function GraphInspector({
 
   const activeTags = activeNode.nodeType === "lore" ? parseCommaSeparatedList(activeNode.tag) : [];
   const primaryTag = activeTags[0] ?? "";
-  const extraTagChoices = TAG_OVERRIDES.filter((token) => token && !activeTags.includes(token));
+  // The same choices as Edit and New entry: a custom category under the tag that puts an entry in it.
+  const tagChoices = tagOptions(placementGroups);
+  const primaryListed = tagChoices.some((choice) => choice.value === primaryTag);
+  const extraTagChoices = tagChoices.filter((choice) => choice.value && !activeTags.includes(choice.value));
 
   const totalMentionsForActive =
     mentionGroups.mutual.length + mentionGroups.outgoing.length + mentionGroups.incoming.length;
@@ -1080,7 +1076,7 @@ export function GraphInspector({
               <LmSelect
                 label="Entry primary tag override"
                 disabled={savingRefs.has(activeNode.ref)}
-                value={TAG_OVERRIDES.includes(primaryTag as (typeof TAG_OVERRIDES)[number]) ? primaryTag : "__custom__"}
+                value={primaryListed ? primaryTag : "__custom__"}
                 onChange={(nextValue) => {
                   const nextFirst = nextValue;
                   if (nextFirst === "__custom__") return;
@@ -1089,13 +1085,8 @@ export function GraphInspector({
                 }}
                 className="mari-chrome-field h-6 rounded px-1.5 text-[0.6875rem] text-[var(--foreground)]"
                 options={[
-                  ...TAG_OVERRIDES.map((tag) => ({
-                    value: tag,
-                    label: tag === "" ? "Untagged (auto)" : tag === "lore" ? "lore (explicit)" : tag,
-                  })),
-                  ...(primaryTag && !TAG_OVERRIDES.includes(primaryTag as (typeof TAG_OVERRIDES)[number])
-                    ? [{ value: "__custom__", label: primaryTag }]
-                    : []),
+                  ...tagChoices,
+                  ...(primaryTag && !primaryListed ? [{ value: "__custom__", label: primaryTag }] : []),
                 ]}
               />
             </label>
@@ -1111,10 +1102,7 @@ export function GraphInspector({
                   void onUpdateEntry(activeNode, { tag: nextTags.join(", ") });
                 }}
                 className="mari-chrome-field h-6 rounded px-1 text-[0.6875rem] text-[var(--muted-foreground)]"
-                options={[
-                  { value: "", label: "+ tag…" },
-                  ...extraTagChoices.map((choice) => ({ value: choice, label: choice })),
-                ]}
+                options={[{ value: "", label: "+ tag…" }, ...extraTagChoices]}
               />
             ) : null}
             {!activeNode.enabled ? (

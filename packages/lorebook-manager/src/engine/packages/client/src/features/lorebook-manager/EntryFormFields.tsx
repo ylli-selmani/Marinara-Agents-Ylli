@@ -1,6 +1,7 @@
-import { useCallback, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
+import { useCallback, useId, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import { EntryPlacementFields, entryPlacement, type EntryPlacement } from "./PlacementFields";
 import { LmSelect } from "./LmSelect";
+import { tagOptions } from "./tag-options";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmEntryNode,
@@ -28,49 +29,6 @@ export function toEngineSelectiveLogic(value: LmEntryNode["selectiveLogic"]): En
   if (value === "notAny") return "not";
   if (value === "notAll") return "not_all";
   return "and";
-}
-
-const TAG_PRESETS = [
-  { value: "", label: "Untagged (auto)" },
-  { value: "lore", label: "lore" },
-  { value: "character", label: "character" },
-  { value: "location", label: "location" },
-  { value: "faction", label: "faction" },
-  { value: "item", label: "item" },
-  { value: "creature", label: "creature" },
-  { value: "species", label: "species" },
-  { value: "ability", label: "ability" },
-  { value: "quest", label: "quest" },
-] as const;
-
-function buildTagPresetOptions(placementGroups?: readonly LmPlacementGroupConfig[]) {
-  const builtinValues = new Set<string>(TAG_PRESETS.map((p) => p.value).filter(Boolean));
-  const builtinOptions = TAG_PRESETS.map((preset) => {
-    if (!preset.value) return { value: preset.value, label: preset.label };
-    const group = placementGroups?.find((g) => g.id === preset.value);
-    const label = group?.label?.trim();
-    const defaultTitle = preset.value[0]!.toUpperCase() + preset.value.slice(1);
-    return {
-      value: preset.value,
-      label:
-        label && label !== defaultTitle && label.toLowerCase() !== preset.value
-          ? `${label} (${preset.value})`
-          : preset.value,
-    };
-  });
-  const customOptions = (placementGroups ?? [])
-    .filter((group) => group.custom && !builtinValues.has(group.id.toLowerCase()))
-    .map((group) => {
-      const value = group.outletName.trim() || group.id;
-      return {
-        value,
-        label:
-          group.label.trim() && group.label.trim().toLowerCase() !== value.toLowerCase()
-            ? `${group.label.trim()} (${value})`
-            : value,
-      };
-    });
-  return [...builtinOptions, ...customOptions];
 }
 
 export interface EntryFieldValues {
@@ -199,22 +157,23 @@ export function SheetTemplateButton({
   );
 }
 
+/** The tag picker and free tag text, in Edit and New entry. `children` go under the hint (the sheet button). */
 export function TagField({
   tag,
   setTag,
   disabled,
   placementGroups,
-  hint,
   children,
 }: {
   tag: string;
   setTag: Dispatch<SetStateAction<string>>;
   disabled: boolean;
   placementGroups?: readonly LmPlacementGroupConfig[];
-  hint: boolean;
   children?: ReactNode;
 }) {
-  const tagOptions = buildTagPresetOptions(placementGroups);
+  const options = tagOptions(placementGroups);
+  const listed = options.some((option) => option.value === tag);
+  const id = useId();
   return (
     <div className="min-w-0 space-y-1">
       <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
@@ -222,25 +181,20 @@ export function TagField({
         <LmSelect
           label="Tag preset"
           disabled={disabled}
-          value={tagOptions.some((p) => p.value === tag) ? tag : "__custom__"}
+          value={listed ? tag : "__custom__"}
           onChange={(nextValue) => {
             if (nextValue !== "__custom__") setTag(nextValue);
           }}
           className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs disabled:opacity-60"
-          options={[
-            ...tagOptions,
-            ...(!tagOptions.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
-          ]}
+          options={[...options, ...(listed ? [] : [{ value: "__custom__", label: "custom" }])]}
         />
-        {hint ? (
-          <label htmlFor="lm-entry-custom-tag" className="sr-only">
-            Custom tags
-          </label>
-        ) : null}
+        <label htmlFor={id + "-custom"} className="sr-only">
+          Custom tags
+        </label>
         <input
-          {...(hint
-            ? { id: "lm-entry-custom-tag", "aria-describedby": "lm-entry-tag-hint", type: "text" }
-            : { type: "text", "aria-label": "Custom tag" })}
+          id={id + "-custom"}
+          aria-describedby={id + "-hint"}
+          type="text"
           disabled={disabled}
           value={tag}
           placeholder="custom tag…"
@@ -248,11 +202,9 @@ export function TagField({
           className="mari-chrome-field h-8 min-w-0 flex-1 rounded px-2 text-xs disabled:opacity-60"
         />
       </div>
-      {hint ? (
-        <p id="lm-entry-tag-hint" className="text-[0.625rem] text-[var(--muted-foreground)]">
-          Comma-separate for multi-tags (e.g. location, faction)
-        </p>
-      ) : null}
+      <p id={id + "-hint"} className="text-[0.625rem] text-[var(--muted-foreground)]">
+        Comma-separate for multi-tags (e.g. location, faction)
+      </p>
       {children}
     </div>
   );

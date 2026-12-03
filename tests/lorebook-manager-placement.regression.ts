@@ -28,6 +28,7 @@ import type {
   LmRetrievalInput,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import { configureLorebookManagerRuntime } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
+import { tagOptions } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/tag-options.js";
 import {
   resetGateVerdicts,
   runStage2Gate,
@@ -437,6 +438,35 @@ assert.equal(
   ).length,
   1,
 );
+
+// One tag list for Edit, New entry and the inspector (H2-5.5): a custom category is offered under the tag that puts an
+// entry in it (`categoryMatchedTags`), not its id once its tags were edited; one with no tag, or a tag already offered,
+// isn't offered; a renamed family shows its name.
+const tagChoices = tagOptions(
+  normalizePlacementSettings({
+    groups: [
+      { id: "location", label: "Places" },
+      { id: "custom-1", label: "Gods", custom: true, outletName: "custom-1", tags: ["Deity", "god"] },
+      { id: "custom-2", label: "custom-2", custom: true, outletName: "custom-2" },
+      { id: "custom-3", label: "Empty", custom: true, tags: [] },
+      { id: "custom-4", label: "Twin", custom: true, tags: ["deity"] },
+      { id: "custom-5", label: "Spots", custom: true, tags: ["location"] },
+    ],
+  }).groups,
+);
+assert.deepEqual(tagChoices.slice(0, 2), [
+  { value: "", label: "Untagged (auto)" },
+  { value: "lore", label: "lore" },
+]);
+assert.deepEqual(
+  tagChoices.find((choice) => choice.value === "location"),
+  { value: "location", label: "Places (location)" },
+);
+assert.deepEqual(tagChoices.slice(10), [
+  { value: "deity", label: "Gods (deity)" },
+  { value: "custom-2", label: "custom-2" },
+]);
+assert.equal(tagChoices.length, 12);
 
 async function gateFallback() {
   const release = configureLorebookManagerRuntime({

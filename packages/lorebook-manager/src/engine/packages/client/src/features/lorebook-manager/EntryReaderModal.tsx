@@ -577,7 +577,7 @@ export function EntryReaderModal({
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
             />
           </label>
-          <TagField tag={form.tag} setTag={form.setTag} disabled={busy} placementGroups={placementGroups} hint>
+          <TagField tag={form.tag} setTag={form.setTag} disabled={busy} placementGroups={placementGroups}>
             <SheetTemplateButton template={editTemplate} disabled={busy} setContent={form.setContent} />
           </TagField>
         </div>
@@ -966,16 +966,9 @@ export function CreateEntryModal({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <TagField
-          tag={form.tag}
-          setTag={form.setTag}
-          disabled={blocked}
-          placementGroups={placementGroups}
-          hint={false}
-        />
-        <div className="flex items-end">
+        <TagField tag={form.tag} setTag={form.setTag} disabled={blocked} placementGroups={placementGroups}>
           <SheetTemplateButton template={template} disabled={blocked} setContent={form.setContent} />
-        </div>
+        </TagField>
       </div>
 
       <EntryFormFields form={form} disabled={blocked} contentRows={6} />

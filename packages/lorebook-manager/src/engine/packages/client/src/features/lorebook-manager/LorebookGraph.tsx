@@ -2070,6 +2070,7 @@ export function LorebookGraph({
       onSaveRelationships={onSaveRelationships}
       onBatchSaveRelationships={onBatchSaveRelationships}
       onUpdateEntry={onUpdateEntry}
+      placementGroups={placement.groups}
     />
   ) : null;
 

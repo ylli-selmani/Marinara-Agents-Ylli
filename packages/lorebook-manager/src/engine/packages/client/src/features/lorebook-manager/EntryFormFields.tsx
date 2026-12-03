@@ -1,7 +1,7 @@
 import { useCallback, useId, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import { EntryPlacementFields, entryPlacement, type EntryPlacement } from "./PlacementFields";
 import { LmSelect } from "./LmSelect";
-import { tagOptions } from "./tag-options";
+import { CUSTOM_TAG_VALUE, findTagOption, tagOptions } from "./tag-options";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmEntryNode,
@@ -172,7 +172,7 @@ export function TagField({
   children?: ReactNode;
 }) {
   const options = tagOptions(placementGroups);
-  const listed = options.some((option) => option.value === tag);
+  const listed = findTagOption(options, tag);
   const id = useId();
   return (
     <div className="min-w-0 space-y-1">
@@ -181,12 +181,12 @@ export function TagField({
         <LmSelect
           label="Tag preset"
           disabled={disabled}
-          value={listed ? tag : "__custom__"}
+          value={listed ? listed.value : CUSTOM_TAG_VALUE}
           onChange={(nextValue) => {
-            if (nextValue !== "__custom__") setTag(nextValue);
+            if (nextValue !== CUSTOM_TAG_VALUE) setTag(nextValue);
           }}
           className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs disabled:opacity-60"
-          options={[...options, ...(listed ? [] : [{ value: "__custom__", label: "custom" }])]}
+          options={[...options, ...(listed ? [] : [{ value: CUSTOM_TAG_VALUE, label: "custom" }])]}
         />
         <label htmlFor={id + "-custom"} className="sr-only">
           Custom tags

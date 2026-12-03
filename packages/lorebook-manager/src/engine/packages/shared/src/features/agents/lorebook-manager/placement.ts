@@ -183,6 +183,21 @@ export function normalizePlacementSettings(raw: unknown): LmPlacementSettings {
   };
 }
 
+/** A category that lists `tag` among its own tags; these win over a family's or outlet's implied tag. */
+function explicitTagOwner(groups: readonly LmPlacementGroupConfig[], tag: string): LmPlacementGroupConfig | undefined {
+  return groups.find((group) => (group.tags ?? []).some((candidate) => key(candidate) === tag));
+}
+
+/** The category an entry tagged only `tag` lands in, as `resolveEntryPlacementGroup` decides it from tags. */
+export function placementGroupForTag(
+  groups: readonly LmPlacementGroupConfig[],
+  tag: string,
+): LmPlacementGroupConfig | undefined {
+  const wanted = key(tag);
+  if (!wanted) return undefined;
+  return explicitTagOwner(groups, wanted) ?? groups.find((group) => categoryMatchedTags(group).includes(wanted));
+}
+
 export function resolveEntryPlacementGroup(entry: LmEntryNode, placement: LmPlacementSettings): LmPlacementGroupConfig {
   const assignedId = placement.entryGroups?.[entry.id];
   const assigned =
@@ -205,9 +220,7 @@ export function resolveEntryPlacementGroup(entry: LmEntryNode, placement: LmPlac
   const entryTags = entry.tag.split(",").map(key).filter(Boolean);
   if (entryTags.length > 0) {
     for (const tag of entryTags) {
-      const explicitMatch = placement.groups.find((group) =>
-        (group.tags ?? []).some((candidate) => key(candidate) === tag),
-      );
+      const explicitMatch = explicitTagOwner(placement.groups, tag);
       if (explicitMatch) return explicitMatch;
     }
     for (const tag of entryTags) {

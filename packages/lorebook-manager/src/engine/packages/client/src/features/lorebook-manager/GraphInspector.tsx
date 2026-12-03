@@ -49,7 +49,7 @@ import type {
 import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type { LmEntryPatch } from "./api";
 import { LinkTargetPicker, RelationPicker, type LinkTargetOption } from "./pickers";
-import { tagOptions } from "./tag-options";
+import { CUSTOM_TAG_VALUE, findTagOption, sameTag, tagOptions } from "./tag-options";
 
 export const RELATION_PRESETS = LM_RELATION_VALUES;
 
@@ -854,8 +854,10 @@ export function GraphInspector({
   const primaryTag = activeTags[0] ?? "";
   // The same choices as Edit and New entry: a custom category under the tag that puts an entry in it.
   const tagChoices = tagOptions(placementGroups);
-  const primaryListed = tagChoices.some((choice) => choice.value === primaryTag);
-  const extraTagChoices = tagChoices.filter((choice) => choice.value && !activeTags.includes(choice.value));
+  const primaryChoice = findTagOption(tagChoices, primaryTag);
+  const extraTagChoices = tagChoices.filter(
+    (choice) => choice.value && !activeTags.some((tag) => sameTag(tag, choice.value)),
+  );
 
   const totalMentionsForActive =
     mentionGroups.mutual.length + mentionGroups.outgoing.length + mentionGroups.incoming.length;
@@ -1076,17 +1078,19 @@ export function GraphInspector({
               <LmSelect
                 label="Entry primary tag override"
                 disabled={savingRefs.has(activeNode.ref)}
-                value={primaryListed ? primaryTag : "__custom__"}
+                value={primaryChoice ? primaryChoice.value : CUSTOM_TAG_VALUE}
                 onChange={(nextValue) => {
                   const nextFirst = nextValue;
-                  if (nextFirst === "__custom__") return;
-                  const nextTags = nextFirst ? [nextFirst, ...activeTags.slice(1).filter((t) => t !== nextFirst)] : [];
+                  if (nextFirst === CUSTOM_TAG_VALUE) return;
+                  const nextTags = nextFirst
+                    ? [nextFirst, ...activeTags.slice(1).filter((t) => !sameTag(t, nextFirst))]
+                    : [];
                   void onUpdateEntry(activeNode, { tag: nextTags.join(", ") });
                 }}
                 className="mari-chrome-field h-6 rounded px-1.5 text-[0.6875rem] text-[var(--foreground)]"
                 options={[
                   ...tagChoices,
-                  ...(primaryTag && !primaryListed ? [{ value: "__custom__", label: primaryTag }] : []),
+                  ...(primaryTag && !primaryChoice ? [{ value: CUSTOM_TAG_VALUE, label: primaryTag }] : []),
                 ]}
               />
             </label>
@@ -1143,8 +1147,7 @@ export function GraphInspector({
           ) : null}
           {activeNode.inferredFamily ? (
             <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-              Hatched hint from {activeNode.lorebookCategory} book — pick <strong>lore (explicit)</strong> or another
-              tag.
+              Hatched hint from {activeNode.lorebookCategory} book — pick <strong>lore</strong> or another tag.
             </p>
           ) : null}
         </div>

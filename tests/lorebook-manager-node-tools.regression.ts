@@ -242,11 +242,20 @@ function captureRoutes() {
 // write keeps what the other saved, so picking a chat in the Scribe never forgets Fill entry's card choice.
 function fillSourceChoices() {
   const store = new Map<string, string>();
+  const changed: string[] = [];
+  let blocked = false;
   const host = globalThis as { window?: unknown };
   host.window = {
     localStorage: {
       getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new Error("QuotaExceededError");
+        store.set(key, value);
+      },
+    },
+    dispatchEvent: (event: Event) => {
+      changed.push(String((event as CustomEvent<unknown>).detail));
+      return true;
     },
   };
   try {
@@ -269,6 +278,22 @@ function fillSourceChoices() {
       rememberFillSources("c3", { card: true }),
       { card: true, chat: null, chatId: null },
       "a broken save",
+    );
+    // What is saved wins over what a panel showed, since the Scribe may have saved since (H2-5.5 review).
+    assert.deepEqual(
+      savedFillSources("c1", { card: true, chat: true, chatId: "chat-9" }),
+      { card: false, chat: false, chatId: "chat-2" },
+      "saved choices win",
+    );
+    // Each save tells the open panels, so Fill entry follows a chat picked in the Scribe.
+    assert.deepEqual(changed, ["c1", "c1", "c1", "c3"], "every save is announced");
+    // Storage that refuses the write keeps the panel's earlier choices instead of the defaults.
+    store.clear();
+    blocked = true;
+    assert.deepEqual(
+      rememberFillSources("c4", { chat: false }, { card: false, chat: null, chatId: null }),
+      { card: false, chat: false, chatId: null },
+      "blocked storage keeps the panel's choices",
     );
   } finally {
     delete host.window;

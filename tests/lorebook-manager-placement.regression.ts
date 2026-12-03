@@ -28,7 +28,10 @@ import type {
   LmRetrievalInput,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import { configureLorebookManagerRuntime } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
-import { tagOptions } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/tag-options.js";
+import {
+  findTagOption,
+  tagOptions,
+} from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/tag-options.js";
 import {
   resetGateVerdicts,
   runStage2Gate,
@@ -458,15 +461,55 @@ assert.deepEqual(tagChoices.slice(0, 2), [
   { value: "", label: "Untagged (auto)" },
   { value: "lore", label: "lore" },
 ]);
+// "Spots" claims the location tag, so that is where a location-tagged entry goes, and what the option says.
 assert.deepEqual(
   tagChoices.find((choice) => choice.value === "location"),
-  { value: "location", label: "Places (location)" },
+  { value: "location", label: "Spots (location)" },
 );
 assert.deepEqual(tagChoices.slice(10), [
   { value: "deity", label: "Gods (deity)" },
   { value: "custom-2", label: "custom-2" },
 ]);
 assert.equal(tagChoices.length, 12);
+
+// Every offered tag puts an entry in the category it names (H2-5.5 review): a tag another category claims first is
+// passed over for the category's next tag, a category left with none isn't offered, a built-in tag a custom category
+// claims is named after that category, and the picker's own "__custom__" value is never a tag.
+const claimed = normalizePlacementSettings({
+  groups: [
+    { id: "location", label: "Places", tags: ["realm"] },
+    { id: "custom-1", label: "Realms", custom: true, tags: ["realm"] },
+    { id: "custom-2", label: "Gods", custom: true, tags: ["deity"] },
+    { id: "custom-3", label: "Titans", custom: true, tags: ["deity", "titan"] },
+    { id: "custom-4", label: "Relics", custom: true, tags: ["item"] },
+    { id: "custom-5", label: "Odd", custom: true, tags: ["__custom__"] },
+  ],
+});
+const claimedChoices = tagOptions(claimed.groups);
+assert.deepEqual(
+  claimedChoices
+    .filter((choice) => choice.value)
+    .map((choice) => [choice.value, resolveEntryPlacementGroup(entry("t", { tag: choice.value }), claimed).id]),
+  [
+    ["lore", "lore"],
+    ["character", "character"],
+    ["location", "location"],
+    ["faction", "faction"],
+    ["item", "custom-4"],
+    ["creature", "creature"],
+    ["species", "species"],
+    ["ability", "ability"],
+    ["quest", "quest"],
+    ["deity", "custom-2"],
+    ["titan", "custom-3"],
+  ],
+);
+assert.equal(findTagOption(claimedChoices, "item")?.label, "Relics (item)");
+assert.equal(findTagOption(claimedChoices, "location")?.label, "Places (location)", "a renamed family shows its name");
+assert.equal(findTagOption(claimedChoices, "titan")?.label, "Titans (titan)");
+// An entry tagged before the list followed the category's tag (an outlet name in its own case) still finds it.
+assert.equal(findTagOption(claimedChoices, " Titan ")?.value, "titan");
+assert.equal(findTagOption(claimedChoices, "realm"), undefined);
 
 async function gateFallback() {
   const release = configureLorebookManagerRuntime({

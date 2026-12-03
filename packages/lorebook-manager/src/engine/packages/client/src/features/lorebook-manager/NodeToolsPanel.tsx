@@ -17,7 +17,7 @@ import {
   startNodeTool,
   stopNodeTool,
 } from "./api";
-import { rememberFillSources, savedFillSources, type FillSources } from "./fill-sources";
+import { rememberFillSources, savedFillSources, watchFillSources, type FillSources } from "./fill-sources";
 
 // Inspector actions and LoresmithActivity's job card supply the existing chrome and progress pattern.
 const running = (job: LmNodeToolJob | undefined) => job?.status === "running" || job?.status === "queued";
@@ -159,8 +159,13 @@ export function NodeToolsPanel({
     setReplaceFilled(false);
     setError(null); // The last entry's error isn't this one's.
   }, [rootRef]);
-  // Merged with what is saved, so a chat picked in the Scribe meanwhile is kept (`fill-sources.ts`).
-  const updateFillPrefs = (next: Partial<FillSources>) => setFillPrefs(rememberFillSources(compendiumId, next));
+  // Follows a chat picked in the Scribe (or another tab) while this panel stays open (`fill-sources.ts`).
+  useEffect(
+    () => watchFillSources(compendiumId, () => setFillPrefs((shown) => savedFillSources(compendiumId, shown))),
+    [compendiumId],
+  );
+  const updateFillPrefs = (next: Partial<FillSources>) =>
+    setFillPrefs(rememberFillSources(compendiumId, next, fillPrefs));
   const sourceState = (key: LmFillSourceKey) => planQuery.data?.fill?.sources.find((source) => source.key === key);
   const finished = useRef<string | null>(null);
   useEffect(() => {

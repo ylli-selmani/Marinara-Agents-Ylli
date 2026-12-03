@@ -203,7 +203,6 @@ export function TagField({
   tag,
   setTag,
   disabled,
-  dim,
   placementGroups,
   hint,
   children,
@@ -211,13 +210,11 @@ export function TagField({
   tag: string;
   setTag: Dispatch<SetStateAction<string>>;
   disabled: boolean;
-  dim: boolean;
   placementGroups?: readonly LmPlacementGroupConfig[];
   hint: boolean;
   children?: ReactNode;
 }) {
   const tagOptions = buildTagPresetOptions(placementGroups);
-  const dimClass = dim ? " disabled:opacity-60" : "";
   return (
     <div className="min-w-0 space-y-1">
       <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
@@ -229,7 +226,7 @@ export function TagField({
           onChange={(nextValue) => {
             if (nextValue !== "__custom__") setTag(nextValue);
           }}
-          className={"mari-chrome-field h-8 w-36 rounded px-1.5 text-xs" + dimClass}
+          className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs disabled:opacity-60"
           options={[
             ...tagOptions,
             ...(!tagOptions.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
@@ -248,7 +245,7 @@ export function TagField({
           value={tag}
           placeholder="custom tag…"
           onChange={(event) => setTag(event.target.value)}
-          className={"mari-chrome-field h-8 min-w-0 flex-1 rounded px-2 text-xs" + dimClass}
+          className="mari-chrome-field h-8 min-w-0 flex-1 rounded px-2 text-xs disabled:opacity-60"
         />
       </div>
       {hint ? (
@@ -264,17 +261,12 @@ export function TagField({
 export function EntryFormFields({
   form,
   disabled,
-  logicDisabled,
-  dim,
   contentRows,
 }: {
   form: ReturnType<typeof useEntryFields>;
   disabled: boolean;
-  logicDisabled: boolean;
-  dim: boolean;
   contentRows: number;
 }) {
-  const dimClass = dim ? " disabled:opacity-60" : "";
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -285,7 +277,7 @@ export function EntryFormFields({
             disabled={disabled}
             value={form.keysText}
             onChange={(event) => form.setKeysText(event.target.value)}
-            className={"mari-chrome-field h-8 w-full rounded px-2 text-xs" + dimClass}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
           />
         </label>
         <label className="space-y-1">
@@ -295,7 +287,7 @@ export function EntryFormFields({
             disabled={disabled}
             value={form.secondaryKeysText}
             onChange={(event) => form.setSecondaryKeysText(event.target.value)}
-            className={"mari-chrome-field h-8 w-full rounded px-2 text-xs" + dimClass}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
           />
         </label>
       </div>
@@ -314,10 +306,10 @@ export function EntryFormFields({
           <span className="block font-medium text-[var(--muted-foreground)]">Selective logic</span>
           <LmSelect
             label="Selective logic"
-            disabled={logicDisabled || !form.selective}
+            disabled={disabled || !form.selective}
             value={form.selectiveLogic}
             onChange={(nextValue) => form.setSelectiveLogic(nextValue as EngineSelectiveLogic)}
-            className={"mari-chrome-field h-8 w-full rounded px-2 text-xs" + dimClass}
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
             options={SELECTIVE_LOGIC_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
           />
         </label>
@@ -330,7 +322,7 @@ export function EntryFormFields({
           disabled={disabled}
           value={form.description}
           onChange={(event) => form.setDescription(event.target.value)}
-          className={"mari-chrome-field w-full rounded p-2 text-xs" + dimClass}
+          className="mari-chrome-field w-full rounded p-2 text-xs disabled:opacity-60"
         />
       </label>
 
@@ -342,7 +334,7 @@ export function EntryFormFields({
           disabled={disabled}
           value={form.content}
           onChange={(event) => form.setContent(event.target.value)}
-          className={"mari-chrome-field w-full rounded p-2 text-xs leading-relaxed" + dimClass}
+          className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed disabled:opacity-60"
         />
       </label>
     </>

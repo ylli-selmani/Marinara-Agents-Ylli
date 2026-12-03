@@ -577,12 +577,12 @@ export function EntryReaderModal({
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
             />
           </label>
-          <TagField tag={form.tag} setTag={form.setTag} disabled={busy} dim placementGroups={placementGroups} hint>
+          <TagField tag={form.tag} setTag={form.setTag} disabled={busy} placementGroups={placementGroups} hint>
             <SheetTemplateButton template={editTemplate} disabled={busy} setContent={form.setContent} />
           </TagField>
         </div>
 
-        <EntryFormFields form={form} disabled={busy} logicDisabled={busy} dim contentRows={8} />
+        <EntryFormFields form={form} disabled={busy} contentRows={8} />
         {scribe.result ? (
           <ScribeResultBar
             acceptLabel="Accept and save"
@@ -948,7 +948,7 @@ export function CreateEntryModal({
             disabled={blocked}
             value={lorebookId}
             onChange={setLorebookId}
-            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
             options={lorebooks.map((book) => ({ value: book.id, label: book.name }))}
           />
         </label>
@@ -960,7 +960,7 @@ export function CreateEntryModal({
             value={form.name}
             placeholder="e.g. North Harbor"
             onChange={(event) => form.setName(event.target.value)}
-            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
+            className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
           />
         </label>
       </div>
@@ -970,7 +970,6 @@ export function CreateEntryModal({
           tag={form.tag}
           setTag={form.setTag}
           disabled={blocked}
-          dim={false}
           placementGroups={placementGroups}
           hint={false}
         />
@@ -979,7 +978,7 @@ export function CreateEntryModal({
         </div>
       </div>
 
-      <EntryFormFields form={form} disabled={blocked} logicDisabled={saving} dim={false} contentRows={6} />
+      <EntryFormFields form={form} disabled={blocked} contentRows={6} />
       {scribe.result ? (
         <ScribeResultBar
           acceptLabel="Accept and create"

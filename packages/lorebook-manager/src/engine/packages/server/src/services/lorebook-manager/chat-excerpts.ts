@@ -21,9 +21,21 @@ export const CHAT_SPEAKERS: ChatSpeakers = { user: "User", assistant: "Assistant
 export const messageBody = (message: LorebookManagerMessageRecord): string =>
   (message.agentContent ?? message.content ?? "").trim();
 
-/** `text` cut to `chars`, never inside a surrogate pair. */
-export function clipText(text: string, chars: number): string {
-  return truncateText(text, chars);
+const LOW_SURROGATE = /[\uDC00-\uDFFF]/u;
+
+/**
+ * `text` cut to `chars`, never inside a surrogate pair. With `around` (a position in `text`, such as a mention) past
+ * the first half, the cut is a window centred on it instead, with "…" where text was left out; the result is still at
+ * most `chars` long.
+ */
+export function clipText(text: string, chars: number, around?: number): string {
+  if (text.length <= chars) return text;
+  if (around === undefined || around < chars / 2) return truncateText(text, chars);
+  const room = chars - 1; // the leading "…"
+  let start = Math.max(0, Math.min(around - Math.floor(chars / 2), text.length - room));
+  if (LOW_SURROGATE.test(text[start] ?? "")) start++;
+  const rest = text.slice(start);
+  return rest.length <= room ? `…${rest}` : `…${truncateText(rest, room - 1)}…`;
 }
 
 /** Messages as a prompt block, in the order given: "Speaker: text", a blank line between. */

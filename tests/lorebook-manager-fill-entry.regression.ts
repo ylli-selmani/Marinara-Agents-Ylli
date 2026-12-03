@@ -13,7 +13,7 @@ import {
 import {
   cardSourceText,
   chatExcerpt,
-  mentionMatcher,
+  mentionFinder,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/fill-entry.js";
 import {
   getNodeToolJob,
@@ -28,6 +28,7 @@ import {
   listProposals,
   stubPlaceholderDescription,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
+import { clipText } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/chat-excerpts.js";
 import { runInBackgroundQueue } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/loresmith.js";
 import {
   listScribeRuns,
@@ -207,7 +208,13 @@ async function main() {
     cardSourceText({ name: "Me", description: "The player.", appearance: "Tall", comment: SENTINEL }, "persona"),
     "Name: Me\nDescription: The player.\nAppearance: Tall",
   );
+  const mentionMatcher = (terms: string[]) => {
+    const find = mentionFinder(terms);
+    return (text: string) => find(text) >= 0;
+  };
   const wrenMention = mentionMatcher(["Wren"]);
+  const findWren = mentionFinder(["Wren"]);
+  assert.equal(findWren("Ask Wren, then wren."), 4, "the first mention's position");
   assert.equal(wrenMention("Bring the Wrench."), false, "whole words only");
   assert.equal(wrenMention("Ask Kwren."), false, "whole words on both sides");
   assert.equal(wrenMention("Ask wren."), true, "case does not matter");
@@ -219,15 +226,15 @@ async function main() {
   assert.equal(wrenMention("Meet at Wren_Hall."), false, "_ joins a word, as in Stage 1 and the graph");
   assert.equal(mentionMatcher(["/wren.*/i"])("The /wren.*/i sign."), false, "a regex key is not text");
   assert.equal(mentionMatcher(["Wren", "/wren.*/i"])("Ask Wren."), true, "the other terms still count");
-  const excerpt = chatExcerpt(chatMessages.c1!.slice(0, 3), wrenMention, 10_000);
+  const excerpt = chatExcerpt(chatMessages.c1!.slice(0, 3), findWren, 10_000);
   assert.equal(excerpt.mentionCount, 2);
   assert.match(excerpt.text, /^User: Bring the Wrench/u, "a mention brings the message before it");
-  const tight = chatExcerpt(chatMessages.c1!.slice(0, 3), wrenMention, 30);
+  const tight = chatExcerpt(chatMessages.c1!.slice(0, 3), findWren, 30);
   assert.match(tight.text, /Where is Wren now\?/u, "the newest mention comes first when the budget is short");
   assert.equal(tight.text.includes("Bring the Wrench"), false);
   const oversized = chatExcerpt(
     [message("o1", "user", "Wren a"), message("o2", "assistant", "x".repeat(500)), message("o3", "user", "Wren b")],
-    wrenMention,
+    findWren,
     100,
   );
   assert.equal(
@@ -235,6 +242,18 @@ async function main() {
     "User: Wren a\n\nUser: Wren b",
     "an oversized neighbour is skipped, older mentions still fit",
   );
+  // A mention past the message cut (H2-5.8): only the first 4,000 characters were searched, so a long reply that names
+  // Wren late was never read. Now the whole message is searched and the excerpt is the text around the mention.
+  const late = chatExcerpt(
+    [message("l1", "assistant", "x ".repeat(2_250) + "Wren waits by the gate. " + "y ".repeat(1_000))],
+    findWren,
+  );
+  assert.equal(late.mentionCount, 1, "a mention past 4,000 characters counts");
+  assert.match(late.text, /^Assistant: …(?:x )+Wren waits by the gate. (?:y )+y?…$/u, "the text around it is shown");
+  assert.ok(late.text.length <= "Assistant: ".length + 4_000, "within the message's share");
+  assert.equal(clipText("🙂".repeat(10), 7, 14), "…🙂🙂…", "a window never splits an emoji at either end");
+  assert.equal(clipText("abcdefghij", 6, 2), "abcdef", "a mention in the first half keeps the start");
+  assert.equal(clipText("abcdefghij", 6, 9), "…fghij", "a mention at the end keeps the end");
 
   // ── Runtime ──
   const documents = makeMemoryDocStore();

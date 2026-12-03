@@ -245,33 +245,44 @@ export function cardSourceText(rawData: unknown, kind: "char" | "persona"): stri
   return fields.map((field) => `${field.label}: ${truncateText(field.value, CARD_FIELD_CHARS)}`).join("\n");
 }
 
-/** The entry's name and keys in a chat message: the graph's terms, with the chat's shorter limits. */
-export function mentionMatcher(terms: readonly string[]): (text: string) => boolean {
+/**
+ * Where the entry's name or a key first appears in a chat message (-1 when it doesn't): the graph's terms, with the
+ * chat's shorter limits.
+ */
+export function mentionFinder(terms: readonly string[]): (text: string) => number {
   const compiled = compileMentionTerms(terms, CHAT_MENTION_TERMS);
-  return (text) => compiled.some((term) => term.regex.test(text));
+  return (text) => {
+    let first = -1;
+    for (const term of compiled) {
+      const at = text.search(term.regex);
+      if (at >= 0 && (first < 0 || at < first)) first = at;
+    }
+    return first;
+  };
 }
-
-const messageText = (message: LorebookManagerMessageRecord) => clipText(messageBody(message), MESSAGE_CHARS);
 
 /**
  * The messages that mention the entry, each followed by the one before it, newest first until the budget is spent, shown
- * in chat order.
+ * in chat order. The whole message is searched; one longer than its share shows the text around the mention.
  */
 export function chatExcerpt(
   messages: readonly LorebookManagerMessageRecord[],
-  mentions: (text: string) => boolean,
+  findMention: (text: string) => number,
   budget = CHAT_CHARS,
 ): { text: string; mentionCount: number } {
-  const hits: number[] = [];
+  const mentionAt = new Map<number, number>();
   messages.forEach((message, index) => {
-    if (mentions(messageText(message))) hits.push(index);
+    const at = findMention(messageBody(message));
+    if (at >= 0) mentionAt.set(index, at);
   });
+  const hits = [...mentionAt.keys()];
+  const messageText = (at: number) => clipText(messageBody(messages[at]!), MESSAGE_CHARS, mentionAt.get(at));
   const picked = new Set<number>();
   let used = 0;
   outer: for (const index of [...hits].reverse()) {
     for (const at of [index, index - 1]) {
       if (at < 0 || picked.has(at)) continue;
-      const length = messageText(messages[at]!).length;
+      const length = messageText(at).length;
       if (used + length > budget && picked.size > 0) {
         if (at === index) break outer;
         continue;
@@ -281,7 +292,7 @@ export function chatExcerpt(
     }
   }
   const text = formatChatMessages(
-    [...picked].sort((a, b) => a - b).map((at) => ({ role: messages[at]!.role, text: messageText(messages[at]!) })),
+    [...picked].sort((a, b) => a - b).map((at) => ({ role: messages[at]!.role, text: messageText(at) })),
     CHAT_SPEAKERS,
   );
   return { text, mentionCount: hits.length };
@@ -632,7 +643,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       visibleMessages(await runtime.persistence.listMessages(chosen.id)),
       settings.loresmith.readBehind,
     );
-    const excerpt = chatExcerpt(messages, mentionMatcher([root.name, ...root.keys]));
+    const excerpt = chatExcerpt(messages, mentionFinder([root.name, ...root.keys]));
     chat = excerpt.text;
     mentionCount = excerpt.mentionCount;
   }

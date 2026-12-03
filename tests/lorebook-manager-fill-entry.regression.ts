@@ -30,6 +30,7 @@ import {
   stubPlaceholderDescription,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import { clipText } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/chat-excerpts.js";
+import { normalizeFieldEdits } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
 import { runInBackgroundQueue } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/loresmith.js";
 import {
   listScribeRuns,
@@ -289,7 +290,7 @@ async function main() {
     "Wren\nRole: \nHome: \nUser: Wren is the Oakvale smith.",
   );
   assert.deepEqual(
-    checked.patch.fieldEdits?.map?.((edit: { field: string; to: string }) => `${edit.field}: ${edit.to}`),
+    normalizeFieldEdits(checked.patch.fieldEdits).map((edit) => `${edit.field}: ${edit.to}`),
     ["Role: Oakvale smith"],
     "a line only the chat source backs stands",
   );
@@ -313,7 +314,7 @@ async function main() {
     null,
   );
   assert.deepEqual(
-    outside.patch.fieldEdits?.map?.((edit: { field: string; to: string }) => `${edit.field}: ${edit.to}`),
+    normalizeFieldEdits(outside.patch.fieldEdits).map((edit) => `${edit.field}: ${edit.to}`),
     ["Home: Mars"],
     "outside knowledge: an unbacked line stands",
   );

@@ -27,7 +27,7 @@ import {
   startNodeTool,
   stopNodeTool,
 } from "./api";
-import { rememberFillSources, savedFillSources } from "./fill-sources";
+import { rememberFillSources, savedFillSources, watchFillSources } from "./fill-sources";
 
 // Write with the Scribe (D3b-4), in New entry (creates the entry) and Edit entry (fills the saved one). Same job as
 // Fill entry in Node tools, plus what only a person can give: instructions, a draft (New entry's Content) and picked
@@ -146,6 +146,16 @@ export function ScribeFillSection({
   const [saved] = useState(() => savedFillSources(compendiumId));
   const [useChat, setUseChat] = useState(saved.chat !== false);
   const [pickedChatId, setPickedChatId] = useState<string | null>(saved.chatId);
+  // New entry stays mounted between opens: a chat choice saved in Fill entry meanwhile shows here too.
+  useEffect(
+    () =>
+      watchFillSources(compendiumId, () => {
+        const now = savedFillSources(compendiumId);
+        setUseChat(now.chat !== false);
+        setPickedChatId(now.chatId);
+      }),
+    [compendiumId],
+  );
   const [useModel, setUseModel] = useState(false);
   const [instructions, setInstructions] = useState("");
   const [picked, setPicked] = useState<string[]>([]);

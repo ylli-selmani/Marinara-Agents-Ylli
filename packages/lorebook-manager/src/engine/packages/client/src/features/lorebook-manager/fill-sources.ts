@@ -35,7 +35,8 @@ export function savedFillSources(compendiumId: string, shown: FillSources = NO_C
 
 /**
  * Saves the choices given over the saved rest, so one panel's choice never wipes another's, and tells the open panels
- * (`watchFillSources`). Returns what now holds: with storage blocked or full, the panel's `shown` choices plus these.
+ * (`watchFillSources`). Returns what now holds. With storage unavailable (nothing saved for this Compendium), that is
+ * the panel's `shown` choices plus these; a choice saved before still wins over `shown`.
  */
 export function rememberFillSources(
   compendiumId: string,

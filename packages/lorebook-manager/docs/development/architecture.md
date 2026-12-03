@@ -95,7 +95,7 @@ Targeted Scribe & Weaver bypasses ordinary tidy fingerprints and pending filters
 - **Fill entry** reads the messages that mention the entry, each with the one before it, newest first within `CHAT_CHARS = 12_000`, as User / Assistant. It searches the whole message (`mentionFinder`), and a message over `MESSAGE_CHARS = 4_000` shows the text around the mention.
 - **Live retrieval** reads `messageBody` for the gate's recent messages.
 
-Which messages count at all is `visibleMessages` in `loresmith.ts` (user and assistant, not hidden from the AI, not empty).
+Which messages count at all is `visibleMessages` in `loresmith.ts` for Loresmith and Fill (user and assistant, not hidden from the AI, not empty); live retrieval's `recentQueryMessages` applies the same rule inline.
 
 The one mechanical check that a model's value comes from its sources is `groundedSheetValue` (`scribe-weaver.ts`): two thirds of the value's words must appear in the source text, every number as a whole word, and a placeholder ("Unknown", "N/A") never passes. Scripts without word gaps (Chinese, Japanese, Thai) need the whole value. What each writer checks with it:
 
@@ -107,7 +107,7 @@ The one mechanical check that a model's value comes from its sources is `grounde
 | Loresmith (`loresmith.ts`) | Nothing. A new entry's name is checked against forbidden names and duplicates only. | Sheet updates, a new entry's text and keys. In automatic mode they apply without Review. |
 | Apply (`proposals-store.ts`) | Never the sources: it re-checks that the card isn't stale and that a name isn't taken. | — |
 
-The regressions pin each row, including the unchecked cells (`fill-entry`, `scribe-weaver` and `loresmith` suites, "Which writer checks what"), so a change to what is checked shows up as a test change.
+The regressions pin every checked cell, and these unchecked ones: Fill's summary and free-text rewrite, a Scribe key and a Loresmith sheet update (`fill-entry`, `scribe-weaver` and `loresmith` suites, "Which writer checks what"), so a change there shows up as a test change. The Scribe's summary and tag and Loresmith's new-entry text and keys are not pinned.
 
 ### Proposals and undo
 

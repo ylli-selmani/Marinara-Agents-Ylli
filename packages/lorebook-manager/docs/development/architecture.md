@@ -87,6 +87,28 @@ Targeted Scribe & Weaver bypasses ordinary tidy fingerprints and pending filters
 
 `scribe-weaver.ts` queues background tidy (Scribe) and link (Weaver) jobs per Compendium (`AFTER_LORESMITH_WAIT_MS = 20_000`, waiting up to `AFTER_LORESMITH_MAX_WAITS = 3` cycles after Loresmith applies). It produces keyword, summary, grounded sheet-fill (`groundedSheetValue()` verifies numbers and source vocabulary), and relationship proposals, avoiding redundant `LADDER_RELATIONS` (`is_a`, `member_of`, `located_in`) shortcuts when an intermediate rung already connects them.
 
+### Chat excerpts and which writer checks what
+
+`chat-excerpts.ts` holds how a message is read for a prompt (`messageBody`: the agent's version when there is one), cut (`clipText`: never inside an emoji, and around a mention when given one) and written (`formatChatMessages`). Each writer keeps its own window and speaker names:
+
+- **Loresmith** reads the unread messages that fit `MAX_WINDOW_CHARS = 16_000` (each cut to that too), as Player / Story.
+- **Fill entry** reads the messages that mention the entry, each with the one before it, newest first within `CHAT_CHARS = 12_000`, as User / Assistant. It searches the whole message (`mentionFinder`), and a message over `MESSAGE_CHARS = 4_000` shows the text around the mention.
+- **Live retrieval** reads `messageBody` for the gate's recent messages.
+
+Which messages count at all is `visibleMessages` in `loresmith.ts` (user and assistant, not hidden from the AI, not empty).
+
+The one mechanical check that a model's value comes from its sources is `groundedSheetValue` (`scribe-weaver.ts`): two thirds of the value's words must appear in the source text, every number as a whole word, and a placeholder ("Unknown", "N/A") never passes. Scripts without word gaps (Chinese, Japanese, Thai) need the whole value. What each writer checks with it:
+
+| Writer | Checked against its sources | Not checked |
+| --- | --- | --- |
+| Scribe (`scribe-weaver.ts`) | Sheet lines it fills, against the entry's own text; dropped as "not in the entry's text". The six-line cap counts after the check. | Keys, summary and tag: the prompt asks for the entry's own words, nothing checks. A placeholder rename is checked only for name collisions. |
+| Weaver (`scribe-weaver.ts`) | Links, by construction: only offered targets and known relations. | — |
+| Fill entry and Write with the Scribe (`fill-entry.ts`) | Sheet lines and keys, against the entry (name, text, summary, keys) and every source given (card, chat excerpt, linked entries, instructions, references), not the world background; dropped as "not in the sources". With outside knowledge allowed, only placeholders are refused ("no real value"). | The summary, and a free-text rewrite (only its `{{macros}}` are kept). |
+| Loresmith (`loresmith.ts`) | Nothing. A new entry's name is checked against forbidden names and duplicates only. | Sheet updates, a new entry's text and keys. In automatic mode they apply without Review. |
+| Apply (`proposals-store.ts`) | Never the sources: it re-checks that the card isn't stale and that a name isn't taken. | — |
+
+The regressions pin each row, including the unchecked cells (`fill-entry`, `scribe-weaver` and `loresmith` suites, "Which writer checks what"), so a change to what is checked shows up as a test change.
+
 ### Proposals and undo
 
 Accepted proposals flow through `proposals-store.ts`: updates apply `patch` diffs to Engine entries, store prior field values and link states in `undoSnapshot`, notify `advanceScribeFill`, and move status from `pending` to `applied` (`dismiss` skips without writing and never blocks the name later; `forbid` stores the name in `loresmith_forbid:<compendiumId>`, then dismisses; `undo` restores prior fields and links). Every decision holds the in-memory `deciding` lock for its proposal. Undo has no rollback when its write fails halfway (a known gap). New suggestions retain their source `compendiumId`, so Scribe fill hashes use the proposing world's templates even after its recorded run expires. Missing field names contribute to unfinished-sheet fingerprints; changing required fields makes those entries eligible for another pass.

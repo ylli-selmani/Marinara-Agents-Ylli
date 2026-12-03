@@ -62,7 +62,7 @@ import {
 
 // ── The Loresmith: Lookup-then-Diff after the turn, in the background (Long-Term Memory's auto-import pattern). ──
 // The contributor arms a job per chat; after a quiet period the job reads the settled messages past its watermark,
-// looks up the entries they touch (Stage 1 over the window), and asks one model for new facts and new entries.
+// looks up the entries they touch (Stage 1 over the window), and asks one model for sheet updates and new entries.
 // Automatic follows the chat's Review Agent Outputs switch; other changes wait in Review.
 
 /** A job waits this long after the last turn in its chat... */

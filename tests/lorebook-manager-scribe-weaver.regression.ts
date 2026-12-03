@@ -430,7 +430,9 @@ async function main() {
     answer = (text) =>
       isLinks(text)
         ? "not json"
-        : JSON.stringify({ entries: [{ id: shortId(text, "Unseelie Court"), addKeys: ["Night Court"] }] });
+        : JSON.stringify({
+            entries: [{ id: shortId(text, "Unseelie Court"), addKeys: ["Night Court", "Moonless Host"] }],
+          });
     // An edited Scribe prompt is what the first call sends (Settings → Prompts); Weaver keeps its built-in text.
     await saveSettings(documents, { prompts: { scribe: "Tidy the Fae books gently." } });
     const linksFailed = await runScribeWeaver(compendium.id);
@@ -447,7 +449,9 @@ async function main() {
     const keysKept = (await listProposals(documents, "pending")).find(
       (p) => p.source === "scribe_weaver" && p.targetEntryId === "unseelie",
     )!;
-    assert.deepEqual(keysKept.patch, { addKeys: ["Night Court"] }, "the keys stand without the links");
+    // Keys aren't checked against the entry's text, only asked for in the prompt (H2-5.8; architecture.md, "Which
+    // writer checks what"): "Moonless Host" is nowhere in it and stands.
+    assert.deepEqual(keysKept.patch, { addKeys: ["Night Court", "Moonless Host"] }, "the keys stand without the links");
     // Its links were never asked, so it isn't tidied: once the suggestion is decided, the next run asks again.
     await dismissProposal(documents, keysKept.id);
     answer = () => JSON.stringify({ entries: [] });

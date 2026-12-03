@@ -13,6 +13,7 @@ import {
 import {
   cardSourceText,
   chatExcerpt,
+  fillPatch,
   mentionFinder,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/fill-entry.js";
 import {
@@ -254,6 +255,74 @@ async function main() {
   assert.equal(clipText("🙂".repeat(10), 7, 14), "…🙂🙂…", "a window never splits an emoji at either end");
   assert.equal(clipText("abcdefghij", 6, 2), "abcdef", "a mention in the first half keeps the start");
   assert.equal(clipText("abcdefghij", 6, 9), "…fghij", "a mention at the end keeps the end");
+
+  // What Fill checks against its sources (H2-5.8; architecture.md, "Which writer checks what"): sheet lines and keys,
+  // against the entry and every source it was given, not only the entry; never the summary or a free-text rewrite. With
+  // outside knowledge allowed there is nothing to check against, and only a placeholder answer is refused.
+  const sheetSubject = {
+    name: "Wren",
+    content: "Role: \nHome: ",
+    description: "",
+    keys: ["Wren"],
+    template: ["Role", "Home"],
+  };
+  const fillOf = (answer: Record<string, unknown>, groundText: string | null, subject = sheetSubject) =>
+    fillPatch({
+      subject,
+      storedContent: subject.content,
+      storedDescription: "",
+      answer,
+      replaceFilled: false,
+      groundText,
+    });
+  const whySkipped = (result: ReturnType<typeof fillPatch>) =>
+    result.skipped.map((item) => `${item.name}: ${item.why}`);
+  const checked = fillOf(
+    {
+      description: "A smith the ballads forgot.",
+      fields: [
+        { field: "Role", value: "Oakvale smith" },
+        { field: "Home", value: "Mars" },
+      ],
+      addKeys: ["Oakvale smith", "Comet"],
+    },
+    "Wren\nRole: \nHome: \nUser: Wren is the Oakvale smith.",
+  );
+  assert.deepEqual(
+    checked.patch.fieldEdits?.map?.((edit: { field: string; to: string }) => `${edit.field}: ${edit.to}`),
+    ["Role: Oakvale smith"],
+    "a line only the chat source backs stands",
+  );
+  assert.deepEqual(checked.patch.addKeys, ["Oakvale smith"]);
+  assert.equal(checked.patch.description, "A smith the ballads forgot.", "the summary isn't checked");
+  assert.deepEqual(whySkipped(checked), ["Home: not in the sources", "key Comet: not in the sources"]);
+  const rewrite = fillOf({ content: "Wren once sailed to Mars." }, "Wren\nWren mills grain.", {
+    ...sheetSubject,
+    content: "Wren mills grain.",
+    template: [],
+  });
+  assert.equal(rewrite.patch.content, "Wren once sailed to Mars.", "a free-text rewrite isn't checked");
+  const outside = fillOf(
+    {
+      fields: [
+        { field: "Role", value: "N/A" },
+        { field: "Home", value: "Mars" },
+      ],
+      addKeys: ["Unknown", "Comet"],
+    },
+    null,
+  );
+  assert.deepEqual(
+    outside.patch.fieldEdits?.map?.((edit: { field: string; to: string }) => `${edit.field}: ${edit.to}`),
+    ["Home: Mars"],
+    "outside knowledge: an unbacked line stands",
+  );
+  assert.deepEqual(outside.patch.addKeys, ["Comet"]);
+  assert.deepEqual(
+    whySkipped(outside),
+    ["Role: no real value", "key Unknown: no real value"],
+    "placeholders are refused",
+  );
 
   // ── Runtime ──
   const documents = makeMemoryDocStore();

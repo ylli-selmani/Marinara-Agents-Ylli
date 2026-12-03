@@ -2005,6 +2005,9 @@ async function main() {
     assert.deepEqual(normalizeFieldEdits(dayWatch.patch.fieldEdits), [
       { field: "Affiliation", from: "Night Watch", to: "Day Watch" },
     ]);
+    // Loresmith's values aren't checked against the chat (H2-5.8; architecture.md, "Which writer checks what"):
+    // "Day Watch" was nowhere in what the model read, and the edit still stands.
+    assert.equal(racedPrompt.includes("Day Watch"), false, "the value came from nowhere in the prompt");
     await applyProposal(runtime, dayWatch.id);
     assert.match(String(books[0]!.entries.find((entry) => entry.id === "mirel")!.content), /Affiliation: Day Watch/);
     answer = () => emptyAnswer;

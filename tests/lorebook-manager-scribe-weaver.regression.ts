@@ -1254,6 +1254,42 @@ ${content}`)
       () => applyProposal(runtime, collisionProp.id),
       /Another entry in this lorebook already has that title/,
     );
+    // A title a waiting card will give, another entry's rename or a new entry in the same book, is taken too: two
+    // cards in Review can't both end up with one title (H2-5.3).
+    await dismissProposal(documents, collisionProp.id);
+    answer = (prompt) =>
+      isLinks(prompt)
+        ? JSON.stringify({ entries: [] })
+        : JSON.stringify({
+            entries: [...prompt.matchAll(/\[(e\d+)\] ([^\n]+)\n/g)].map((m) => ({
+              id: m[1],
+              ...(m[2] === "Entry 27" ? { name: "North Gatehouse" } : {}),
+            })),
+          });
+    for (const waiting of [
+      { kind: "update_entry", targetEntryId: "c1-sparse", entryName: "Tiny Note", patch: { name: "north gatehouse" } },
+      { kind: "create_entry", entryName: "North Gatehouse", patch: { content: "Type: Gatehouse" } },
+    ] as const) {
+      const card = await createProposal(documents, {
+        ...waiting,
+        lorebookId: "c1-book",
+        source: "scribe_weaver",
+        compendiumId: c1Compendium.id,
+      });
+      await resetScribeState(c1Compendium.id);
+      const reserved = await runScribeWeaver(c1Compendium.id, { entryIds: ["c1-placeholder"] });
+      assert.equal(reserved.status, "done", reserved.detail ?? "");
+      assert.deepEqual(
+        reserved.run!.skipped.find((item) => item.name.startsWith("Entry 27")),
+        { name: "Entry 27 → North Gatehouse", why: "title already used in lorebook" },
+        `a waiting ${waiting.kind} takes the title`,
+      );
+      for (const proposal of await listProposals(documents, "pending")) {
+        if (proposal.id === card.id || proposal.targetEntryId === "c1-placeholder") {
+          await dismissProposal(documents, proposal.id);
+        }
+      }
+    }
     // Malformed non-array `links` leaves entry untidied rather than counting as answered.
     const visitorPending = c1Pending.find((p) => p.targetEntryId === "c1-visitor");
     if (visitorPending) await dismissProposal(documents, visitorPending.id);

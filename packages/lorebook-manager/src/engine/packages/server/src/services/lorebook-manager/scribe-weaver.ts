@@ -851,13 +851,26 @@ export async function runScribeWeaver(
     return tidyAnswer.aborted ? { status: "failed", run: null } : failed(tidyAnswer.detail);
 
   const usedNamesByBook = new Map<string, Set<string>>();
-  for (const node of payload.nodes) {
-    if (node.nodeType !== "lore") continue;
-    const fact = comparableFact(node.name);
-    if (!fact) continue;
-    let names = usedNamesByBook.get(node.lorebookId);
-    if (!names) usedNamesByBook.set(node.lorebookId, (names = new Set()));
+  const takeTitle = (lorebookId: string, title: string) => {
+    const fact = comparableFact(title);
+    if (!fact) return;
+    let names = usedNamesByBook.get(lorebookId);
+    if (!names) usedNamesByBook.set(lorebookId, (names = new Set()));
     names.add(fact);
+  };
+  for (const node of payload.nodes) if (node.nodeType === "lore") takeTitle(node.lorebookId, node.name);
+  // A title a waiting card will give, another entry's rename or a new entry, is taken too (H2-5.3). A batch entry's
+  // own waiting rename isn't: suggesting it again is no collision.
+  const inBatch = new Set(batch.map((entry) => entry.id));
+  for (const proposal of pending) {
+    if (proposal.kind === "create_entry") takeTitle(proposal.lorebookId, proposal.entryName);
+    else if (
+      proposal.kind === "update_entry" &&
+      !inBatch.has(proposal.targetEntryId ?? "") &&
+      typeof proposal.patch.name === "string"
+    ) {
+      takeTitle(proposal.lorebookId, proposal.patch.name);
+    }
   }
   const skipped: LmScribeRunRecord["skipped"] = [];
   const byEntryId = new Map<string, LmEntryNode>(batch.map((entry, index) => [`e${index + 1}`, entry]));

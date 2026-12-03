@@ -270,13 +270,20 @@ export const GRAPH_STYLE = `
   height: 1.25rem;
   background: var(--lm-graph-divider);
 }
+/* A short canvas (a laptop at 640 px tall: 167 px) wraps the stack into a second column instead of clipping its last
+   buttons. Fixed rows so auto-fit counts exactly; auto-fit drops the empty ones, so the stack never covers more of the
+   canvas than its buttons. */
 [data-lm-graph-zoom] {
+  --lm-zoom-row: 1.75rem;
   position: absolute;
   top: 0.6rem;
   right: 0.6rem;
   z-index: 1;
   display: grid;
   gap: 0.25rem;
+  max-height: calc(100% - 1.2rem);
+  grid-auto-flow: column;
+  grid-template-rows: repeat(auto-fit, var(--lm-zoom-row));
 }
 [data-lm-graph-zoom] > * {
   box-shadow: var(--lm-graph-overlay-shadow);
@@ -308,6 +315,9 @@ export const GRAPH_STYLE = `
   }
   [data-lm-graph-compact] [data-lm-graph-toolbar] [role="combobox"] {
     font-size: 1rem;
+  }
+  [data-lm-graph-compact] [data-lm-graph-zoom] {
+    --lm-zoom-row: 2.75rem;
   }
 }
 /* The inspector's header buttons on a phone: 44 px, on their own row below the name when they don't fit beside it. */
@@ -2136,6 +2146,7 @@ export function LorebookGraph({
           type="button"
           className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
           aria-pressed={showCharacters}
+          title={showCharacters ? "Hide Character Cards from the graph" : "Show Character Cards in the graph"}
           onClick={() => setShowCharacters((value) => !value)}
         >
           <span
@@ -2149,6 +2160,7 @@ export function LorebookGraph({
           type="button"
           className="mari-chrome-control mari-chrome-control--small shrink-0 whitespace-nowrap"
           aria-pressed={showPersonas}
+          title={showPersonas ? "Hide Personas from the graph" : "Show Personas in the graph"}
           onClick={() => setShowPersonas((value) => !value)}
         >
           <span

@@ -96,11 +96,11 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
             {run.activated.length} {run.activated.length === 1 ? "entry" : "entries"}
           </span>
           <span>
-            ~{run.totalTokens}/{run.tokenBudget} tok
+            ~{run.totalTokens.toLocaleString()} / {run.tokenBudget.toLocaleString()} tokens
           </span>
           {run.relatedSummaryCount ? (
             <span>
-              {run.relatedSummaryCount} related summaries (~{run.relatedSummaryTokens ?? 0} tok)
+              {run.relatedSummaryCount} related summaries (~{(run.relatedSummaryTokens ?? 0).toLocaleString()} tokens)
             </span>
           ) : null}
           {overLimit ? (
@@ -173,7 +173,7 @@ function RunCard({ run, onInspectNode }: { run: LmLiveRunRecord; onInspectNode: 
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-[var(--muted-foreground)]">
-                  <span className="tabular-nums">~{item.tokens} tok</span>
+                  <span className="tabular-nums">~{item.tokens.toLocaleString()} tokens</span>
                   <button
                     type="button"
                     title="Show in Graph"

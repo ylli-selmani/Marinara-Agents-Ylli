@@ -46,7 +46,7 @@ export function ForbiddenNames({ compendiumId, enabled }: { compendiumId: string
                 aria-label={`Allow ${name} again`}
                 title="Allow again"
                 onClick={() => allowName.mutate(name)}
-                className="relative shrink-0 text-[var(--muted-foreground)] after:absolute after:-inset-2 after:content-[''] hover:text-[var(--foreground)] disabled:opacity-50"
+                className="relative shrink-0 text-[var(--muted-foreground)] after:absolute after:-inset-3 after:content-[''] hover:text-[var(--foreground)] disabled:opacity-50"
               >
                 <X aria-hidden="true" size="0.7rem" />
               </button>

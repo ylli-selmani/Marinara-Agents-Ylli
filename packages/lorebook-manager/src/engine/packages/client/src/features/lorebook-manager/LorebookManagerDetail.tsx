@@ -105,6 +105,17 @@ const LIBRARY_STYLE = `
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+/* Phone tap targets. The package ships no stylesheet, so a Tailwind class the Engine never uses (max-sm:min-h-[44px]!)
+   renders as nothing; the attribute selector also outranks .mari-chrome-control--small/--icon. */
+@media (max-width: 639px) {
+  .mari-chrome-control[data-lm-tap] {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+  [data-lm-tap-row] {
+    gap: 0.75rem;
+  }
+}
 `;
 
 function readStoredManagedBooks(): string[] | null {
@@ -872,11 +883,12 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                             </button>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-1 max-sm:gap-3">
+                        <div data-lm-tap-row className="flex items-center gap-1">
                           <button
                             type="button"
+                            data-lm-tap
                             aria-label={`Edit ${comp.name}`}
-                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon max-sm:min-h-[44px]! max-sm:min-w-[44px]!"
+                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
                             onClick={() => setCompendiumModal({ open: true, editing: comp })}
                           >
                             <Pencil aria-hidden="true" size="0.75rem" />
@@ -884,8 +896,9 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                           <button
                             type="button"
                             disabled={savingCompendium}
+                            data-lm-tap
                             aria-label={`Delete ${comp.name}`}
-                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon text-[var(--destructive)] max-sm:min-h-[44px]! max-sm:min-w-[44px]!"
+                            className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon text-[var(--destructive)]"
                             onClick={() => void handleDeleteFromLibraryCard(comp)}
                           >
                             <Trash2 aria-hidden="true" size="0.75rem" />

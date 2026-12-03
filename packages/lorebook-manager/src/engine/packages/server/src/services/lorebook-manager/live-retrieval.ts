@@ -62,10 +62,15 @@ function turnKey(parts: unknown): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
-/** What of the lore Stage 1 reads; an edit to any entry starts a fresh run. */
+/**
+ * What of the lore Stage 1 reads; an edit to any entry starts a fresh run. Matching flags, the family placement and the
+ * books' switches and budgets count too: without them a toggle left Peek and swipes on the old lore for up to 30 min
+ * (H2-3, 2026-12-03).
+ */
 function loreFingerprint(payload: LmGraphPayload): string {
-  return turnKey(
-    payload.nodes.map((node) =>
+  return turnKey([
+    payload.lorebooks.map((book) => [book.id, book.enabled, book.tokenBudget ?? null, book.category]),
+    ...payload.nodes.map((node) =>
       node.nodeType === "lore"
         ? [
             node.ref,
@@ -89,10 +94,15 @@ function loreFingerprint(payload: LmGraphPayload): string {
             node.relationships,
             node.characterFilterMode,
             node.characterFilterIds,
+            node.useRegex ?? false,
+            node.matchWholeWords ?? null,
+            node.caseSensitive ?? false,
+            node.family,
+            node.inferredFamily,
           ]
         : [node.ref, node.name],
     ),
-  );
+  ]);
 }
 
 function readReusableTurn(key: string, now: number): ReusableTurn | null {

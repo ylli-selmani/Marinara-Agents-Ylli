@@ -1385,10 +1385,18 @@ const waitingScribes = new Map<string, WaitingScribe>();
 /** Tidy entries / Redo runs started from Review, one per Compendium; Stop and deactivation abort them. */
 export const manualScribeRuns = new Map<string, AbortController>();
 
+/**
+ * "After Loresmith" runs once their wait is over (queued or writing). Deactivation aborts them too: before H2-3 the
+ * timer handed off with no signal, so only the 5-minute model deadline could end a run of a package already turned off.
+ */
+const backgroundScribeRuns = new Set<AbortController>();
+
 /** Package deactivation: cancel pending runs and release their callers. */
 export function stopScribeWeaver(): void {
   for (const controller of manualScribeRuns.values()) controller.abort();
   manualScribeRuns.clear();
+  for (const controller of backgroundScribeRuns) controller.abort();
+  backgroundScribeRuns.clear();
   for (const waiting of waitingScribes.values()) {
     if (waiting.timer) clearTimeout(waiting.timer);
     waiting.resolve(null);
@@ -1416,31 +1424,38 @@ function scheduleScribe(compendiumId: string, entryId: string, chatId: string | 
     () => {
       waitingScribes.delete(compendiumId);
       const entryIds = [...current.entryIds];
+      const controller = new AbortController();
+      backgroundScribeRuns.add(controller);
       runInBackgroundQueue(async () => {
+        if (controller.signal.aborted) return null;
         // More applied entries than one run takes: one run per batch, so each gets its tidy pass.
         const { batchSize } = (await getSettings(getLorebookManagerRuntime().persistence.documents)).scribe;
         let outcome: ScribeWeaverOutcome | null = null;
         for (let start = 0; start < entryIds.length; start += batchSize) {
+          if (controller.signal.aborted) break;
           const chunk = entryIds.slice(start, start + batchSize);
           outcome = await runScribeWeaver(compendiumId, {
             entryIds: chunk,
             trigger: "after_loresmith",
             chatId: current.chatId,
+            signal: controller.signal,
           });
           if (outcome.status === "failed" || outcome.status === "unavailable") break;
         }
         return outcome;
-      }).then(current.resolve, (error: unknown) => {
-        try {
-          getLorebookManagerRuntime().logger.warn(
-            "[lorebook-manager] Scribe & Weaver after Loresmith changes failed: %s",
-            error,
-          );
-        } catch {
-          // Runtime unbound during deactivation.
-        }
-        current.resolve(null);
-      });
+      })
+        .then(current.resolve, (error: unknown) => {
+          try {
+            getLorebookManagerRuntime().logger.warn(
+              "[lorebook-manager] Scribe & Weaver after Loresmith changes failed: %s",
+              error,
+            );
+          } catch {
+            // Runtime unbound during deactivation.
+          }
+          current.resolve(null);
+        })
+        .finally(() => backgroundScribeRuns.delete(controller));
     },
     Math.max(0, Math.min(waitMs, deadline - Date.now())),
   );

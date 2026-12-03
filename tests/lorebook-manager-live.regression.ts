@@ -513,6 +513,17 @@ async function main() {
     assert.equal(placedOath.role, "user");
     assert.equal(placedOath.order, 7);
 
+    // The book's own switch counts too (H2-3): before, it was left out of the fingerprint and a swipe reused old lore.
+    const courtData = books[0]!.data as Record<string, unknown>;
+    assert.ok(
+      edited.entries.some((e) => e.entryId === "oath"),
+      "precondition: the constant Oath is in",
+    );
+    courtData.enabled = false;
+    const bookOff = await provideLiveLore(previewRequest);
+    delete courtData.enabled;
+    assert.ok(!bookOff.entries.some((e) => e.entryId === "oath"), "turning a book off invalidates turn reuse");
+
     // Two worlds can route the same Engine entry differently without modifying it.
     delete oath.position;
     await updateCompendium(documents, compendium.id, {

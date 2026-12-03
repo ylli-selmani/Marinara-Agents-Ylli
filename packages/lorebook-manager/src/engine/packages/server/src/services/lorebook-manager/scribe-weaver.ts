@@ -45,7 +45,8 @@ import {
 } from "./compendiums-store.js";
 import { compendiumForChat } from "./live-claims.js";
 import { getLorebookManagerRuntime, type LorebookManagerDocumentStore } from "./package-runtime.js";
-import { comparableFact, createProposal, dismissProposal, listProposals } from "./proposals-store.js";
+import { createProposal, dismissProposal, listProposals } from "./proposals-store.js";
+import { comparableFact } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 
 import { buildLorebookManagerGraph, buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";

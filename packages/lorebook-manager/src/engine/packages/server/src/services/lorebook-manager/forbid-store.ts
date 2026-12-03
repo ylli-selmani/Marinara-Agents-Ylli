@@ -1,7 +1,8 @@
 import type { LmProposal } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import type { LorebookManagerDocumentRecord, LorebookManagerDocumentStore } from "./package-runtime.js";
-import { comparableFact, dismissProposal, PROPOSAL_DOC_KIND } from "./proposals-store.js";
+import { dismissProposal, PROPOSAL_DOC_KIND } from "./proposals-store.js";
+import { comparableFact } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 
 const FORBID_DOC_KIND = "loresmith_forbid";
 

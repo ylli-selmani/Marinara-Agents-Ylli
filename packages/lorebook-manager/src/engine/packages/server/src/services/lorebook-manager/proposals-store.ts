@@ -31,7 +31,8 @@ import type {
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import type { LorebookManagerDocumentStore, LorebookManagerRuntimeHost } from "./package-runtime.js";
 import { advanceScribeFill, scribeHash, scribeSettingsForProposal } from "./scribe-weaver.js";
-import { MAX_KEYS_TOTAL } from "./writer-helpers.js";
+import { mergeKeys } from "./writer-helpers.js";
+import { comparableFact } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 
 /**
  * Suggested lorebook changes waiting in the Review tab. Loresmith and Scribe & Weaver write them when the chat's
@@ -95,14 +96,6 @@ function proposalData(proposal: LmProposal): Record<string, unknown> {
   return data;
 }
 
-/** A fact or text compared loosely: lowercase, letters and digits only, single spaces. */
-export function comparableFact(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
-}
-
 /** The facts the content doesn't hold yet (the Engine's Lorebook Keeper merges the same way), each once. */
 export function novelFacts(content: string, facts: readonly string[]): string[] {
   const known = comparableFact(content);
@@ -154,25 +147,11 @@ function resolveScribeAdditions(
     }
   }
   if (Array.isArray(addKeys) || Array.isArray(removeKeys)) {
-    // Checked again against the entry as it is now: never its current name, never its last key, and no key past 12
-    // (two cards each within the limit could pass it together). An entry past 12 by hand keeps its keys.
-    const removed = new Set(
-      (Array.isArray(removeKeys) ? removeKeys : []).filter((key) => typeof key === "string").map(comparableFact),
-    );
-    if (typeof current.name === "string") removed.delete(comparableFact(current.name));
+    // Checked again against the entry as it is now (two cards each within the limit could pass 12 together).
     const before = Array.isArray(current.keys)
       ? current.keys.filter((key): key is string => typeof key === "string")
       : [];
-    const keys = before.filter((key) => !removed.has(comparableFact(key)));
-    const known = new Set(keys.map(comparableFact));
-    for (const key of Array.isArray(addKeys) ? addKeys : []) {
-      if (keys.length >= MAX_KEYS_TOTAL) break;
-      if (typeof key !== "string" || !comparableFact(key) || known.has(comparableFact(key))) continue;
-      known.add(comparableFact(key));
-      keys.push(key);
-    }
-    if (keys.length === 0 && before.length > 0) keys.push(before[0]!);
-    resolved.keys = keys;
+    resolved.keys = mergeKeys(before, typeof current.name === "string" ? current.name : null, addKeys, removeKeys);
   }
   if (Array.isArray(addLinks)) {
     const relationships: Record<string, string> = {};

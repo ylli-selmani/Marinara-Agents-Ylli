@@ -49,13 +49,8 @@ import {
   type LorebookManagerMessageRecord,
   type LorebookManagerRuntimeHost,
 } from "./package-runtime.js";
-import {
-  appendProposalFieldEdits,
-  applyProposal,
-  comparableFact,
-  createProposal,
-  listProposals,
-} from "./proposals-store.js";
+import { appendProposalFieldEdits, applyProposal, createProposal, listProposals } from "./proposals-store.js";
+import { comparableFact, nameOverlaps } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { getSettings } from "./settings-store.js";
 import { listForbidden } from "./forbid-store.js";
@@ -585,16 +580,6 @@ function configuredCategories(placement?: LmPlacementSettings): {
 }
 
 /** Names that are the same thing: equal once normalized, or one is the other plus whole words ("Kakashi Hatake"). */
-export function sameName(a: string, b: string): boolean {
-  const left = comparableFact(a);
-  const right = comparableFact(b);
-  if (!left || !right) return false;
-  if (left === right) return true;
-  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
-  if (shorter.length < 4) return false;
-  return longer.startsWith(`${shorter} `) || longer.endsWith(` ${shorter}`) || longer.includes(` ${shorter} `);
-}
-
 /** The Compendium book a new entry lands in: one whose category fits, else the first. */
 function bookFor(category: string, compendium: LmCompendium, payload: LmGraphPayload): string {
   const books = compendium.lorebookIds
@@ -1004,7 +989,7 @@ export async function runLoresmith(
   const suggestedBefore = (name: string, list: readonly LmProposal[]) =>
     list.some(
       (proposal) =>
-        proposal.kind === "create_entry" && ownBooks.has(proposal.lorebookId) && sameName(proposal.entryName, name),
+        proposal.kind === "create_entry" && ownBooks.has(proposal.lorebookId) && nameOverlaps(proposal.entryName, name),
     );
   for (const raw of (Array.isArray(parsed.creates) ? parsed.creates : []).slice(0, MAX_CREATES)) {
     const item = asRecord(raw);
@@ -1060,9 +1045,9 @@ export async function runLoresmith(
       .slice(0, 4);
     const duplicate = loreEntries.find(
       (entry) =>
-        sameName(entry.name, name) ||
-        entry.keys.some((key) => sameName(key, name)) ||
-        keys.some((key) => sameName(key, entry.name)),
+        nameOverlaps(entry.name, name) ||
+        entry.keys.some((key) => nameOverlaps(key, name)) ||
+        keys.some((key) => nameOverlaps(key, entry.name)),
     );
     // Until Scribe & Weaver writes real keys and a tag, the name keeps a new entry findable in play.
     if (options.signal?.aborted) return aborted();

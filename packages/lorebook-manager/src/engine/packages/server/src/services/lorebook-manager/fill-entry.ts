@@ -42,9 +42,10 @@ import {
   sheetFieldEdits,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
-import { backgroundModelSignal, listLoresmithRuns, sameName, settledMessages, visibleMessages } from "./loresmith.js";
+import { backgroundModelSignal, listLoresmithRuns, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
-import { comparableFact, createProposal, fillContentHash, listProposals, mergeNewFacts } from "./proposals-store.js";
+import { createProposal, fillContentHash, listProposals, mergeNewFacts } from "./proposals-store.js";
+import { comparableFact, nameOverlaps } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 import { groundedSheetValue, recordRun, scribeSheetFields } from "./scribe-weaver.js";
 
 // ── Fill entry (D3b-2): one Scribe call completes one chosen entry from the sources the user ticks. ──
@@ -330,16 +331,16 @@ async function createSimilar(ctx: FillContext, create: LmFillCreate): Promise<st
     if (node.nodeType === "lore") {
       if (!books.has(node.lorebookId)) continue;
       if (
-        sameName(node.name, create.name) ||
+        nameOverlaps(node.name, create.name) ||
         // A key only when it is the whole name: a shared family name ("Ashido") is no "did you mean".
         node.keys.some((key) => comparableFact(key) === comparableFact(create.name)) ||
-        terms.some((term) => sameName(term, node.name))
+        terms.some((term) => nameOverlaps(term, node.name))
       ) {
         notes.push(`“${node.name.trim()}” in ${node.lorebookName}`);
       }
     } else if (
       (node.nodeType === "character" || node.nodeType === "persona") &&
-      terms.some((term) => sameName(node.name, term))
+      terms.some((term) => nameOverlaps(node.name, term))
     ) {
       notes.push(`“${node.name.trim()}”, a ${node.nodeType === "persona" ? "persona" : "card"}`);
     }
@@ -349,7 +350,7 @@ async function createSimilar(ctx: FillContext, create: LmFillCreate): Promise<st
       (proposal) =>
         proposal.kind === "create_entry" &&
         books.has(proposal.lorebookId) &&
-        (terms.some((term) => sameName(proposal.entryName, term)) ||
+        (terms.some((term) => nameOverlaps(proposal.entryName, term)) ||
           (Array.isArray(proposal.patch.keys) ? proposal.patch.keys : []).some(
             (key) => typeof key === "string" && comparableFact(key) === comparableFact(create.name),
           )),

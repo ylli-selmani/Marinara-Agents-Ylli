@@ -29,9 +29,9 @@ import {
   listLoresmithRuns,
   resumeLoresmith,
   runLoresmith,
-  sameName,
   stopLoresmith,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/loresmith.js";
+import { nameOverlaps } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/names.js";
 import {
   createCompendium,
   setChatCompendiumBinding,
@@ -148,10 +148,10 @@ type Answer = (prompt: string) => string | Error | Promise<string | Error>;
 
 async function main() {
   // Pure helpers first.
-  assert.ok(sameName("Kakashi", "Kakashi Hatake"));
-  assert.ok(sameName("Unseelie Court", "unseelie court"));
-  assert.ok(!sameName("Ash", "Ashen Vale"), "short names need whole words");
-  assert.ok(!sameName("Konoha", "Konohagakure"), "no substring guesses");
+  assert.ok(nameOverlaps("Kakashi", "Kakashi Hatake"));
+  assert.ok(nameOverlaps("Unseelie Court", "unseelie court"));
+  assert.ok(!nameOverlaps("Ash", "Ashen Vale"), "short names need whole words");
+  assert.ok(!nameOverlaps("Konoha", "Konohagakure"), "no substring guesses");
   assert.deepEqual(novelFacts("Syliveera greets {{user}} coldly.", ["Syliveera greets {{user}} coldly", "New."]), [
     "New.",
   ]);

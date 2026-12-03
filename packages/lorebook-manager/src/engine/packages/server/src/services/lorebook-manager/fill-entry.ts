@@ -325,6 +325,18 @@ export async function boundChats(compendiumId: string): Promise<LmFillChatChoice
 }
 
 /**
+ * The entry a new one would duplicate: the same name, a key that is the whole name, or one a typed key names. Exact
+ * names only (`sameEntityName`): one that merely holds the other ("Hound Dog") is a note, not a duplicate.
+ */
+function duplicates(node: LmEntryNode, create: LmFillCreate): boolean {
+  return (
+    sameEntityName(node.name, create.name) ||
+    node.keys.some((key) => sameEntityName(key, create.name)) ||
+    create.keys.some((key) => sameEntityName(key, node.name))
+  );
+}
+
+/**
  * "Did you mean …?" for a Create & fill: entries of the Compendium, cards, personas and waiting creates whose name (or a
  * key) is the typed name or contains it as whole words (Loresmith's same-name rule). Notes only, never a block (Ylli,
  * 2026-12-02: "Hound Dog" must not be refused because of "Ryo Inui: Hound Dog").
@@ -332,26 +344,26 @@ export async function boundChats(compendiumId: string): Promise<LmFillChatChoice
 async function createSimilar(ctx: FillContext, create: LmFillCreate): Promise<string[]> {
   const books = new Set(ctx.compendium.lorebookIds);
   const terms = [create.name, ...create.keys];
-  const notes: string[] = [];
+  // Exact matches first, so the entry a card flags as a possible duplicate is always among the notes shown.
+  const exact: string[] = [];
+  const loose: string[] = [];
   for (const node of ctx.payload.nodes) {
-    if (notes.length >= MAX_SIMILAR) break;
     if (node.nodeType === "lore") {
       if (!books.has(node.lorebookId)) continue;
-      if (
-        nameOverlaps(node.name, create.name) ||
-        // A key only when it is the whole name: a shared family name ("Ashido") is no "did you mean".
-        node.keys.some((key) => comparableFact(key) === comparableFact(create.name)) ||
-        terms.some((term) => nameOverlaps(term, node.name))
-      ) {
-        notes.push(`“${node.name.trim()}” in ${node.lorebookName}`);
+      const note = `“${node.name.trim()}” in ${node.lorebookName}`;
+      // A key counts only when it is the whole name (in `duplicates`): a shared family name ("Ashido") is no note.
+      if (duplicates(node, create)) exact.push(note);
+      else if (nameOverlaps(node.name, create.name) || terms.some((term) => nameOverlaps(term, node.name))) {
+        loose.push(note);
       }
     } else if (
       (node.nodeType === "character" || node.nodeType === "persona") &&
       terms.some((term) => nameOverlaps(node.name, term))
     ) {
-      notes.push(`“${node.name.trim()}”, a ${node.nodeType === "persona" ? "persona" : "card"}`);
+      loose.push(`“${node.name.trim()}”, a ${node.nodeType === "persona" ? "persona" : "card"}`);
     }
   }
+  const notes = [...new Set([...exact, ...loose])].slice(0, MAX_SIMILAR);
   if (notes.length < MAX_SIMILAR) {
     const waiting = (await listProposals(getLorebookManagerRuntime().persistence.documents, "pending")).filter(
       (proposal) =>
@@ -359,7 +371,7 @@ async function createSimilar(ctx: FillContext, create: LmFillCreate): Promise<st
         books.has(proposal.lorebookId) &&
         (terms.some((term) => nameOverlaps(proposal.entryName, term)) ||
           (Array.isArray(proposal.patch.keys) ? proposal.patch.keys : []).some(
-            (key) => typeof key === "string" && comparableFact(key) === comparableFact(create.name),
+            (key) => typeof key === "string" && sameEntityName(key, create.name),
           )),
     );
     for (const proposal of waiting) {
@@ -903,16 +915,10 @@ async function createFromFill(
   }
   const keys = [...gathered.subject.keys, ...(Array.isArray(patch.addKeys) ? (patch.addKeys as string[]) : [])];
   const description = create.description || (typeof patch.description === "string" ? patch.description : "");
-  // An entry of this name, or one a typed key names, marks the card a possible duplicate (Review links to it), as
-  // Loresmith's creates are. Exact names only: one that merely holds the other ("Hound Dog") stays a note in the dialog.
+  // An entry this one would duplicate marks the card (Review links to it), as Loresmith's creates are.
   const books = new Set(ctx.compendium.lorebookIds);
   const duplicate = ctx.payload.nodes.find(
-    (node) =>
-      node.nodeType === "lore" &&
-      books.has(node.lorebookId) &&
-      (sameEntityName(node.name, create.name) ||
-        node.keys.some((key) => sameEntityName(key, create.name)) ||
-        create.keys.some((key) => sameEntityName(key, node.name))),
+    (node) => node.nodeType === "lore" && books.has(node.lorebookId) && duplicates(node, create),
   );
   if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
   const proposal = await createProposal(runtime.persistence.documents, {

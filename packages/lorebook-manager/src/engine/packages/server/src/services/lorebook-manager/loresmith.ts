@@ -579,7 +579,6 @@ function configuredCategories(placement?: LmPlacementSettings): {
   return { categories, tagToCategory };
 }
 
-/** Names that are the same thing: equal once normalized, or one is the other plus whole words ("Kakashi Hatake"). */
 /** The Compendium book a new entry lands in: one whose category fits, else the first. */
 function bookFor(category: string, compendium: LmCompendium, payload: LmGraphPayload): string {
   const books = compendium.lorebookIds

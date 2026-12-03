@@ -859,19 +859,42 @@ export async function runScribeWeaver(
     names.add(fact);
   };
   for (const node of payload.nodes) if (node.nodeType === "lore") takeTitle(node.lorebookId, node.name);
-  // A title a waiting card will give, another entry's rename or a new entry, is taken too (H2-5.3). A batch entry's
-  // own waiting rename isn't: suggesting it again is no collision.
+  // A title a waiting card will give is taken too (H2-5.3): a new entry's, or another entry's rename that Apply would
+  // still make (the entry exists and has the name the card saw). An entry's own waiting rename isn't: suggesting it
+  // again is no collision. Only the cards this run dismisses when it ends don't count.
   const inBatch = new Set(batch.map((entry) => entry.id));
-  for (const proposal of pending) {
+  const dismissedAtEnd = new Set(
+    targeted
+      ? []
+      : [
+          ...(options.replacing ?? []),
+          ...forceReplaced
+            .filter((proposal) => inBatch.has(proposal.targetEntryId ?? ""))
+            .map((proposal) => proposal.id),
+        ],
+  );
+  const loreById = new Map(
+    payload.nodes.filter((node): node is LmEntryNode => node.nodeType === "lore").map((node) => [node.id, node]),
+  );
+  /** Book and title → the entries a waiting card renames to it. */
+  const waitingRenames = new Map<string, Set<string>>();
+  for (const proposal of everyPending) {
+    if (dismissedAtEnd.has(proposal.id)) continue;
     if (proposal.kind === "create_entry") takeTitle(proposal.lorebookId, proposal.entryName);
-    else if (
-      proposal.kind === "update_entry" &&
-      !inBatch.has(proposal.targetEntryId ?? "") &&
-      typeof proposal.patch.name === "string"
-    ) {
-      takeTitle(proposal.lorebookId, proposal.patch.name);
-    }
+    if (proposal.kind !== "update_entry" || typeof proposal.patch.name !== "string") continue;
+    const target = loreById.get(proposal.targetEntryId ?? "");
+    const saw = proposal.entryName.trim();
+    if (!target || (saw && comparableFact(target.name) !== comparableFact(saw))) continue;
+    const fact = comparableFact(proposal.patch.name);
+    if (!fact) continue;
+    const at = `${proposal.lorebookId}\n${fact}`;
+    let holders = waitingRenames.get(at);
+    if (!holders) waitingRenames.set(at, (holders = new Set()));
+    holders.add(target.id);
   }
+  const titleTaken = (entry: LmEntryNode, fact: string) =>
+    usedNamesByBook.get(entry.lorebookId)?.has(fact) === true ||
+    [...(waitingRenames.get(`${entry.lorebookId}\n${fact}`) ?? [])].some((id) => id !== entry.id);
   const skipped: LmScribeRunRecord["skipped"] = [];
   const byEntryId = new Map<string, LmEntryNode>(batch.map((entry, index) => [`e${index + 1}`, entry]));
   const answered = new Set<string>();
@@ -903,7 +926,7 @@ export async function runScribeWeaver(
       if (suggestedName && comparableName && comparableName !== ownName && !isPlaceholderEntryTitle(suggestedName)) {
         let bookNames = usedNamesByBook.get(entry.lorebookId);
         if (!bookNames) usedNamesByBook.set(entry.lorebookId, (bookNames = new Set()));
-        if (bookNames.has(comparableName)) {
+        if (titleTaken(entry, comparableName)) {
           skipped.push({ name: `${entry.name} → ${suggestedName}`, why: "title already used in lorebook" });
         } else {
           bookNames.add(comparableName);

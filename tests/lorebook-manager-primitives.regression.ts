@@ -11,8 +11,13 @@ import type {
   LorebookManagerDocumentRecord,
   LorebookManagerDocumentStore,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
+import {
+  overlayWaitingCards,
+  waitingCardsFor,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/pending-overlay.js";
 import type {
   LmEntityNode,
+  LmProposal,
   LmScribeRunRecord,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import { buildLorebookManagerGraph } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
@@ -161,8 +166,104 @@ async function cardsReadOneWay() {
   assert.equal(cardSourceText(me, "persona"), "Name: Me\nDescription: The player.\nAppearance: Tall", "never sent");
 }
 
+function card(fields: Partial<LmProposal> & { patch: Record<string, unknown> }): LmProposal {
+  return {
+    id: "p1",
+    status: "pending",
+    kind: "update_entry",
+    lorebookId: "vale",
+    targetEntryId: "e1",
+    entryName: "Entry 27",
+    source: "loresmith",
+    createdAt: "2026-12-03T10:00:00.000Z",
+    ...fields,
+  } as LmProposal;
+}
+
+// Waiting cards are laid over with Apply's rules (H2-5.4), so a prompt never shows what Apply would leave out.
+function waitingOverlay() {
+  const entry = {
+    name: "Entry 27",
+    description: "Kept summary",
+    tag: "location",
+    content: "Role: Gate\nAge:",
+    keys: ["Entry 27", "Harbor Gate"],
+  };
+  const scribe = { source: "scribe_weaver" as const };
+  const blanks = overlayWaitingCards(entry, [
+    card({
+      ...scribe,
+      patch: {
+        description: "Scribe summary",
+        tag: "lore",
+        fieldEdits: [
+          { field: "Role", from: null, to: "Tower" },
+          { field: "Age", from: null, to: "40" },
+        ],
+      },
+    }),
+  ]);
+  assert.deepEqual(
+    [blanks.description, blanks.tag],
+    ["Kept summary", "location"],
+    "Scribe fills only a blank summary and tag",
+  );
+  assert.match(blanks.content, /Role: Gate/u, "and only missing lines");
+  assert.match(blanks.content, /Age: 40/u);
+  const fill = overlayWaitingCards(entry, [
+    card({
+      ...scribe,
+      fill: true,
+      patch: { description: "Fill summary", fieldEdits: [{ field: "Role", from: "Gate", to: "Gatehouse" }] },
+    }),
+  ]);
+  assert.equal(fill.description, "Fill summary", "a fill may replace the summary");
+  assert.match(fill.content, /Role: Gatehouse/u, "and a line it saw");
+
+  const renamed = overlayWaitingCards(entry, [
+    card({ ...scribe, patch: { name: "  Harbor   Gatehouse ", removeKeys: ["Entry 27"] } }),
+  ]);
+  assert.equal(renamed.name, "Harbor Gatehouse");
+  assert.deepEqual(renamed.keys, ["Entry 27", "Harbor Gate"], "keys read the name the entry has before the card");
+  assert.deepEqual(renamed.removedKeys, []);
+  const stale = overlayWaitingCards(entry, [card({ ...scribe, entryName: "Entry 9", patch: { name: "Watch" } })]);
+  assert.equal(stale.name, "Entry 27", "a rename of an entry named otherwise meanwhile is left out, as at Apply");
+
+  const both = overlayWaitingCards(entry, [
+    card({ patch: { content: "Rewritten.", newFacts: ["Ships pay a toll."] } }),
+  ]);
+  assert.match(both.content, /^Role: Gate[\s\S]*Ships pay a toll\.$/u, "facts go on the text as it is");
+  assert.doesNotMatch(both.content, /Rewritten/u, "Apply ignores a rewrite next to facts");
+
+  const eleven = Array.from({ length: 11 }, (_item, index) => `k${index + 1}`);
+  const capped = overlayWaitingCards({ ...entry, keys: eleven }, [card({ patch: { addKeys: ["k12", "k13"] } })]);
+  assert.equal(capped.keys.length, 12, "waiting additions stop at 12");
+  const readded = overlayWaitingCards(entry, [
+    card({ id: "p1", patch: { removeKeys: ["Harbor Gate"] } }),
+    card({ id: "p2", patch: { addKeys: ["harbor gate"] } }),
+  ]);
+  assert.deepEqual([readded.keys, readded.removedKeys], [["Entry 27", "harbor gate"], []], "added back, not going");
+
+  const ordered = waitingCardsFor(
+    [
+      card({ id: "late", createdAt: "2026-12-01T10:00:00.500Z", patch: {} }),
+      card({ id: "early", createdAt: "2026-12-01T10:00:00Z", patch: {} }),
+      card({ id: "done", status: "dismissed", patch: {} }),
+      card({ id: "other", targetEntryId: "e2", patch: {} }),
+    ],
+    "e1",
+  );
+  assert.deepEqual(
+    ordered.map((item) => item.id),
+    ["early", "late"],
+    "by instant, not by text; pending only",
+  );
+  assert.deepEqual(waitingCardsFor([card({ targetEntryId: "", patch: {} })], ""), [], "a new entry has no cards");
+}
+
 async function main() {
   textHelpers();
+  waitingOverlay();
   await cardsReadOneWay();
   await runRecordsKeepTheNewest();
   console.log("lorebook-manager primitives regression passed");

@@ -1266,9 +1266,44 @@ ${content}`)
               ...(m[2] === "Entry 27" ? { name: "North Gatehouse" } : {}),
             })),
           });
-    for (const waiting of [
-      { kind: "update_entry", targetEntryId: "c1-sparse", entryName: "Tiny Note", patch: { name: "north gatehouse" } },
-      { kind: "create_entry", entryName: "North Gatehouse", patch: { content: "Type: Gatehouse" } },
+    const sparseRename = {
+      kind: "update_entry",
+      targetEntryId: "c1-sparse",
+      entryName: "Tiny Note",
+      patch: { name: "north gatehouse" },
+    } as const;
+    for (const { waiting, run, taken, why } of [
+      { waiting: sparseRename, run: {}, taken: true, why: "another entry's waiting rename" },
+      {
+        waiting: sparseRename,
+        run: { force: true },
+        taken: true,
+        why: "also when Recheck replaces only batched cards",
+      },
+      {
+        waiting: sparseRename,
+        run: { entryIds: ["c1-sparse", "c1-placeholder"], targeted: true },
+        taken: true,
+        why: "also when its entry is in the same batch",
+      },
+      {
+        waiting: { ...sparseRename, entryName: "Old Note" },
+        run: {},
+        taken: false,
+        why: "not a rename Apply would drop (the entry was renamed meanwhile)",
+      },
+      {
+        waiting: { ...sparseRename, targetEntryId: "c1-placeholder", entryName: "Entry 27" },
+        run: { targeted: true },
+        taken: false,
+        why: "not the entry's own waiting rename",
+      },
+      {
+        waiting: { kind: "create_entry", entryName: "North Gatehouse", patch: { content: "Type: Gatehouse" } },
+        run: {},
+        taken: true,
+        why: "a waiting new entry",
+      },
     ] as const) {
       const card = await createProposal(documents, {
         ...waiting,
@@ -1277,12 +1312,12 @@ ${content}`)
         compendiumId: c1Compendium.id,
       });
       await resetScribeState(c1Compendium.id);
-      const reserved = await runScribeWeaver(c1Compendium.id, { entryIds: ["c1-placeholder"] });
+      const reserved = await runScribeWeaver(c1Compendium.id, { entryIds: ["c1-placeholder"], ...run });
       assert.equal(reserved.status, "done", reserved.detail ?? "");
       assert.deepEqual(
         reserved.run!.skipped.find((item) => item.name.startsWith("Entry 27")),
-        { name: "Entry 27 → North Gatehouse", why: "title already used in lorebook" },
-        `a waiting ${waiting.kind} takes the title`,
+        taken ? { name: "Entry 27 → North Gatehouse", why: "title already used in lorebook" } : undefined,
+        `taken: ${why}`,
       );
       for (const proposal of await listProposals(documents, "pending")) {
         if (proposal.id === card.id || proposal.targetEntryId === "c1-placeholder") {

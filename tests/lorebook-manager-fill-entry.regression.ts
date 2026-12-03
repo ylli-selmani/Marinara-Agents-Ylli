@@ -869,6 +869,20 @@ async function main() {
       ["old mill!", "Grain Store", "Mill", "Ferry Inn"].map((name) => duplicateOf.get(name)),
       ["mill", "mill", null, null],
     );
+    // The notes list exact matches first: an entry a card will flag is always among the three shown.
+    const crowd = ["Old Mill Road", "Old Mill Dam", "Old Mill Bridge"].map((name, index) => ({
+      id: `crowd-${index}`,
+      name,
+      keys: [name],
+      tag: "location",
+      description: "",
+      content: "Near the mill.",
+    }));
+    entries.unshift(...crowd);
+    const crowded = (await createPlan(options({ model: true, create: create("Old Mill") }))).fill!.similar;
+    entries.splice(0, crowd.length);
+    assert.equal(crowded.length, 3);
+    assert.match(crowded[0]!, /^“Old Mill” in /u, "the exact match comes first");
 
     // Apply writes the entry.
     const created = await applyProposal(runtime, innCard.id);
@@ -1128,7 +1142,7 @@ async function main() {
     assert.equal(proseRewrite.fillDescriptionBase, fillContentHash("Harbor rules"), "and the stored summary");
     assert.equal(proseRewrite.entryName, "Harbor Law");
 
-    // A key waiting to be removed is shown as such and never suggested again; waiting additions count toward 12.
+    // A key waiting to be removed is shown as such and never suggested again (the 12-key limit: primitives).
     entries.push({
       id: "overlay-keys",
       name: "Salt Road",

@@ -369,6 +369,7 @@ async function needsInspectorCases() {
       relationships: bothWays ? { a: "ally_of, needs" } : {},
     } as LmEntryNode;
     const updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }> = [];
+    const savingRefs = new Set<string>();
     const editingLink = {
       sourceRef: owner.ref,
       targetRef: target.ref,
@@ -392,6 +393,7 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       "module",
       "exports",
       "editingLink",
+      "savingRefs",
       "allNodesByRef",
       "findRawRelationshipKey",
       "entryNeedsGates",
@@ -409,6 +411,7 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       module,
       module.exports,
       editingLink,
+      savingRefs,
       new Map([
         [owner.ref, owner],
         [target.ref, target],
@@ -432,6 +435,12 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       () => {},
       { error: assert.fail },
     );
+    // A second click while either side still saves does nothing (H2-2).
+    savingRefs.add(target.ref);
+    await module.exports.handleSaveEditedLink();
+    await module.exports.handleFlipEditedLink();
+    assert.equal(updates.length, 0, "a link save waits for its entries' running saves");
+    savingRefs.clear();
     await module.exports.handleSaveEditedLink();
     assert.equal(updates.length, bothWays ? 2 : 1, "changing gate direction also clears the reverse gate");
     if (bothWays) assert.equal(updates[1]?.relationships.a, "ally_of");

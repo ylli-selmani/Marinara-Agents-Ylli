@@ -380,42 +380,6 @@ function factsOf(patch: Record<string, unknown>): string[] {
     : [];
 }
 
-/**
- * Fold new facts into a pending Loresmith update for the same entry, so two runs never leave two suggestions that
- * overwrite each other. Answers null when the suggestion changed meanwhile (the caller then makes a new one).
- */
-export async function appendProposalFacts(
-  documents: LorebookManagerDocumentStore,
-  proposal: LmProposal,
-  facts: readonly string[],
-  sourceMessageRefs: LmProposal["sourceMessageRefs"],
-): Promise<LmProposal | null> {
-  const doc = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, proposal.id);
-  const current = doc && doc.kind === PROPOSAL_DOC_KIND ? toProposal(doc.id, doc.revision, doc.data) : null;
-  if (!current || current.status !== "pending") return null;
-  const existing = factsOf(current.patch);
-  const added = novelFacts(existing.join(" "), facts);
-  const refs = [...current.sourceMessageRefs];
-  for (const ref of sourceMessageRefs) {
-    if (!refs.some((known) => known.messageId === ref.messageId && known.swipeIndex === ref.swipeIndex)) refs.push(ref);
-  }
-  const next: LmProposal = {
-    ...current,
-    patch: { ...current.patch, newFacts: [...existing, ...added] },
-    sourceMessageRefs: refs,
-  };
-  const updated = await documents.update({
-    id: next.id,
-    packageId: LOREBOOK_MANAGER_PACKAGE_ID,
-    expectedRevision: current.revision,
-    name: next.entryName || "Lorebook change",
-    description: "",
-    data: proposalData(next),
-    updatedAt: new Date().toISOString(),
-  });
-  return updated ? { ...next, revision: updated.revision } : null;
-}
-
 /** Fold fields by name, retaining the first spelling and baseline and the latest value. Legacy facts stay. */
 export async function appendProposalFieldEdits(
   documents: LorebookManagerDocumentStore,

@@ -47,14 +47,6 @@ function toEngineSelectiveLogic(value: LmEntryNode["selectiveLogic"]): EngineSel
   return "and";
 }
 
-function fromEngineSelectiveLogic(value: EngineSelectiveLogic): NonNullable<LmEntryNode["selectiveLogic"]> {
-  if (value === "and_all") return "andAll";
-  if (value === "or") return "orAny";
-  if (value === "not") return "notAny";
-  if (value === "not_all") return "notAll";
-  return "andAny";
-}
-
 const TAG_PRESETS = [
   { value: "", label: "Untagged (auto)" },
   { value: "lore", label: "lore" },

@@ -2,6 +2,7 @@ import { LM_RELATIONS } from "./relations.js";
 import { dropRelatedSummaryChild, planRelatedSummaries, previewRelatedSummaryChild } from "./related-summaries.js";
 import { stubSheetLines } from "./sheets.js";
 import { normalizeRelatedSummarySettings } from "./summary-settings.js";
+import { escapeRegExp } from "./text-helpers.js";
 import {
   entryNeedsGates,
   isImpliedMutualLink,
@@ -245,10 +246,6 @@ function nowMs(): number {
 
 export function estimateEntryTokens(entry: Pick<LmEntryNode, "name" | "content">): number {
   return Math.max(1, Math.ceil((entry.name.length + entry.content.length + 4) / 4));
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 const MAX_REGEX_KEY_LENGTH = 300;

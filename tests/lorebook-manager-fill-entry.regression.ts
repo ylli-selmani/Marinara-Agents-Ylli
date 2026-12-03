@@ -213,6 +213,11 @@ async function main() {
   assert.equal(mentionMatcher(["ウィレン"])("昨日ウィレンが来た"), true, "no word gaps: matched anywhere");
   assert.equal(mentionMatcher(["林"])("昨日林が来た"), true, "a one-character CJK name is a term");
   assert.equal(mentionMatcher(["A"])("A cat"), false, "a one-letter Latin term is not");
+  // The graph's compiler with the chat's lengths (H2-5.1): two letters count here, never in the graph.
+  assert.equal(mentionMatcher(["Li"])("Li came back."), true, "two letters are a chat term");
+  assert.equal(wrenMention("Meet at Wren_Hall."), false, "_ joins a word, as in Stage 1 and the graph");
+  assert.equal(mentionMatcher(["/wren.*/i"])("The /wren.*/i sign."), false, "a regex key is not text");
+  assert.equal(mentionMatcher(["Wren", "/wren.*/i"])("Ask Wren."), true, "the other terms still count");
   const excerpt = chatExcerpt(chatMessages.c1!.slice(0, 3), wrenMention, 10_000);
   assert.equal(excerpt.mentionCount, 2);
   assert.match(excerpt.text, /^User: Bring the Wrench/u, "a mention brings the message before it");

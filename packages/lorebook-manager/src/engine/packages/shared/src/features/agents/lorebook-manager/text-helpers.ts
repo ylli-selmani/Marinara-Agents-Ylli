@@ -4,6 +4,13 @@ export function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+export function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Scripts with no spaces between words: whole words would stop such a key from matching inside a sentence. */
+export const NO_WORD_GAPS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+
 /** At most `max` UTF-16 units, never ending on half of an emoji or another astral character. */
 export function truncateText(text: string, max: number): string {
   if (text.length <= max) return text;

@@ -1,5 +1,6 @@
 import { formatEntityRef, representedEntityRefs } from "./entity-ref.js";
 import { resolveEntryPlacementGroup } from "./placement.js";
+import { escapeRegExp, NO_WORD_GAPS } from "./text-helpers.js";
 import type {
   EntityFamily,
   LmBookNode,
@@ -188,37 +189,55 @@ export function classifyEntryFamily(tag: string | undefined, lorebookCategory: s
   return classifyEntryWithFallback(tag, lorebookCategory).family;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function isRegexLiteral(token: string): boolean {
   return token.length >= 3 && token.startsWith("/") && /\/[gimsuy]*$/u.test(token);
 }
 
-interface SearchTerm {
+export interface MentionTerm {
   term: string;
   regex: RegExp;
 }
 
-function compileSearchTerms(node: LmGraphNode): SearchTerm[] {
-  if (node.nodeType === "lorebook") return [];
-  const rawTerms = node.nodeType === "lore" ? [node.name, ...node.keys] : [node.name, ...node.aliases];
+/** The shortest term that counts: in spaced scripts, and in scripts without word gaps (CJK, Thai). */
+export interface MentionTermLimits {
+  minLength: number;
+  minGaplessLength: number;
+}
+
+/** Graph mention edges: every entry against every other, so a short term would link half the world. */
+export const GRAPH_MENTION_TERMS: MentionTermLimits = { minLength: 3, minGaplessLength: 2 };
+/** One entry's name and keys in its chat (Fill's evidence): "Li" or "林" is still that entry. */
+export const CHAT_MENTION_TERMS: MentionTermLimits = { minLength: 2, minGaplessLength: 1 };
+
+/**
+ * Names, keys or aliases as mention patterns, for the graph and for Fill alike (H2-5.1). Whole words as Stage 1's
+ * whole-word keys read them (`_` joins a word); a term in a script without word gaps matches inside a sentence,
+ * where a word boundary would never fall. A regex key (`/…/i`) is a pattern, not text, so it never counts.
+ */
+export function compileMentionTerms(rawTerms: readonly string[], limits: MentionTermLimits): MentionTerm[] {
   const seen = new Set<string>();
-  const compiled: SearchTerm[] = [];
+  const compiled: MentionTerm[] = [];
   for (const raw of rawTerms) {
     const term = raw.trim();
-    if (term.length < 3 || isRegexLiteral(term)) continue;
+    if (!term || isRegexLiteral(term)) continue;
+    const gapless = NO_WORD_GAPS.test(term);
+    if (term.length < (gapless ? limits.minGaplessLength : limits.minLength)) continue;
     const lowered = term.toLocaleLowerCase();
     if (seen.has(lowered)) continue;
     seen.add(lowered);
     const escaped = escapeRegExp(term);
     // Word boundary when edge characters are word chars; avoids splitting mid-word.
-    const prefix = /^[\p{L}\p{N}_]/u.test(term) ? "(?<![\\p{L}\\p{N}_])" : "";
-    const suffix = /[\p{L}\p{N}_]$/u.test(term) ? "(?![\\p{L}\\p{N}_])" : "";
+    const prefix = !gapless && /^[\p{L}\p{N}_]/u.test(term) ? "(?<![\\p{L}\\p{N}_])" : "";
+    const suffix = !gapless && /[\p{L}\p{N}_]$/u.test(term) ? "(?![\\p{L}\\p{N}_])" : "";
     compiled.push({ term, regex: new RegExp(`${prefix}${escaped}${suffix}`, "iu") });
   }
   return compiled;
+}
+
+function compileSearchTerms(node: LmGraphNode): MentionTerm[] {
+  if (node.nodeType === "lorebook") return [];
+  const rawTerms = node.nodeType === "lore" ? [node.name, ...node.keys] : [node.name, ...node.aliases];
+  return compileMentionTerms(rawTerms, GRAPH_MENTION_TERMS);
 }
 
 function pairKey(a: string, b: string): string {

@@ -1078,14 +1078,59 @@ assert.ok(
 );
 assert.ok(cardAliasMentions.some((edge) => edge.sourceRef === "char:izuku" && edge.targetRef === "lore:ua-entry"));
 
+// One term compiler for the graph and Fill (H2-5.1). Scripts without word gaps (CJK, Thai) match inside a sentence,
+// and a two-character CJK name counts; Latin terms stay whole words of three letters or more; a regex key is never
+// read as text.
+function edgeKeysOf(edges: readonly LmGraphEdge[]): string[] {
+  return edges.map((edge) => `${edge.sourceRef}>${edge.targetRef}:${edge.matchedText}`).sort();
+}
+const loreNode = (id: string, name: string, keys: string[], content: string): LmGraphNode => ({
+  nodeType: "lore",
+  ref: `lore:${id}`,
+  id,
+  lorebookId: "b1",
+  lorebookName: "World",
+  lorebookCategory: "world",
+  name,
+  description: "",
+  content,
+  keys,
+  secondaryKeys: [],
+  tag: "",
+  family: "lore",
+  secondaryFamilies: [],
+  inferredFamily: null,
+  enabled: true,
+  constant: false,
+  locked: false,
+  characterFilterMode: "any",
+  characterFilterIds: [],
+  relationships: {},
+});
+const gaplessNodes: LmGraphNode[] = [
+  loreNode("naruto-ja", "鳴人", ["鳴人"], "木ノ葉の忍。"),
+  loreNode("diary-ja", "日記", [], "昨日、鳴人が来た。"),
+  loreNode("naruto-th", "นารูโตะ", ["นารูโตะ"], "นินจา"),
+  loreNode("diary-th", "บันทึก", [], "วันนี้นารูโตะมาที่หมู่บ้าน"),
+  loreNode("li", "Li", ["Li"], "A short name."),
+  loreNode("pattern", "Pattern", ["/wren.*/i"], "A regex key."),
+  loreNode("mentions", "Notes", [], "Li met Wren by the /wren.*/i sign at Pattern_Hall."),
+];
+const gaplessMentions = edgeKeysOf(extractMentionEdges(gaplessNodes, []));
+assert.ok(gaplessMentions.includes("lore:diary-ja>lore:naruto-ja:鳴人"), "a CJK name inside a sentence");
+assert.ok(gaplessMentions.includes("lore:diary-th>lore:naruto-th:นารูโตะ"), "a Thai name inside a sentence");
+assert.ok(!gaplessMentions.some((key) => key.startsWith("lore:mentions>lore:li")), "two Latin letters are no term");
+assert.ok(!gaplessMentions.includes("lore:mentions>lore:pattern:/wren.*/i"), "a regex key is not text");
+assert.ok(!gaplessMentions.includes("lore:mentions>lore:pattern:Pattern"), "_ joins a word, as in Stage 1");
+
 // mentionEdgesOf (a fill's O(n) scan of one entry) gives exactly the full scan's edges touching that node: same
 // haystacks (a card's full text included), same id-linked pairs skipped. Fill entry relies on it (H2-1, 2026-12-03).
-const edgeKeys = (edges: readonly LmGraphEdge[]) =>
-  edges.map((edge) => `${edge.sourceRef}>${edge.targetRef}:${edge.matchedText}`).sort();
+const edgeKeys = edgeKeysOf;
 for (const [fixtureNodes, fixtureExplicit, fixtureScan] of [
   [nodes, explicitEdges, undefined],
   [unicodeNodes, [], undefined],
   [cardAliasNodes, [], extraScan],
+  [gaplessNodes, [], undefined],
 ] as const) {
   const full = extractMentionEdges(fixtureNodes, fixtureExplicit, fixtureScan);
   for (const subject of fixtureNodes) {

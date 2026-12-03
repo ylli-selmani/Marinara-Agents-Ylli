@@ -11,7 +11,9 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { composePrompt } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
 import {
+  CHAT_MENTION_TERMS,
   classifyEntryWithFallback,
+  compileMentionTerms,
   mentionEdgesOf,
   mentionHaystack,
 } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
@@ -41,7 +43,7 @@ import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_I
 import { backgroundModelSignal, listLoresmithRuns, sameName, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
 import { comparableFact, createProposal, fillContentHash, listProposals, mergeNewFacts } from "./proposals-store.js";
-import { groundedSheetValue, NO_WORD_GAPS, recordRun, scribeSheetFields } from "./scribe-weaver.js";
+import { groundedSheetValue, recordRun, scribeSheetFields } from "./scribe-weaver.js";
 
 // ── Fill entry (D3b-2): one Scribe call completes one chosen entry from the sources the user ticks. ──
 // Sources: the card/persona the entry stands for (an allowlist of its fields), one chat bound to the Compendium (the
@@ -266,24 +268,10 @@ export function cardSourceText(rawData: unknown, kind: "char" | "persona"): stri
   return lines.some((line) => !line.startsWith("Name: ")) ? lines.join("\n") : "";
 }
 
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-
-/** The entry's name and keys as whole words; a term in a script without word gaps (CJK, Thai) matches anywhere. */
+/** The entry's name and keys in a chat message: the graph's terms, with the chat's shorter limits. */
 export function mentionMatcher(terms: readonly string[]): (text: string) => boolean {
-  const unique = [
-    ...new Set(terms.map((term) => term.trim()).filter((term) => term.length >= 2 || NO_WORD_GAPS.test(term))),
-  ];
-  const gapless = unique.filter((term) => NO_WORD_GAPS.test(term)).map((term) => term.toLowerCase());
-  const spaced = unique.filter((term) => !NO_WORD_GAPS.test(term));
-  const pattern =
-    spaced.length > 0
-      ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${spaced.map(escapeRegExp).join("|")})(?![\\p{L}\\p{N}])`, "iu")
-      : null;
-  return (text) => {
-    if (pattern?.test(text)) return true;
-    const lower = text.toLowerCase();
-    return gapless.some((term) => lower.includes(term));
-  };
+  const compiled = compileMentionTerms(terms, CHAT_MENTION_TERMS);
+  return (text) => compiled.some((term) => term.regex.test(text));
 }
 
 const messageText = (message: LorebookManagerMessageRecord) =>

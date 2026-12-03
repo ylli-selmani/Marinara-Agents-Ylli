@@ -2,6 +2,7 @@ import { parseModelJson, prependRunRecord, MAX_KEYS_ADDED, MAX_KEYS_TOTAL } from
 import {
   asRecord,
   cleanText,
+  NO_WORD_GAPS,
   summaryText,
 } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 export { summaryText } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
@@ -85,8 +86,6 @@ const WEAVER_RELATIONS = WEAVER_RELATION_DEFS.map((relation) => relation.value);
 const LADDER_RELATIONS = new Set(["is_a", "member_of", "located_in"]);
 /** Tries for a summary before an entry is left as it is, so a model that keeps skipping one can't hold the queue. */
 const MAX_SUMMARY_TRIES = 2;
-/** Scripts with no spaces between words: whole words would stop such a key from matching inside a sentence. */
-export const NO_WORD_GAPS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
 const FIELD_STOPWORDS = new Set("a an the of and or in on at to for with by from is was".split(" "));
 
 /** A sheet fill must use the entry's own words, with every number accounted for. */

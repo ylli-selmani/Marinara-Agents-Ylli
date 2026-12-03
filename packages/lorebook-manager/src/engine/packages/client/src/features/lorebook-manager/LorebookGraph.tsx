@@ -271,8 +271,9 @@ export const GRAPH_STYLE = `
   background: var(--lm-graph-divider);
 }
 /* A short canvas (a laptop at 640 px tall: 167 px) wraps the stack into a second column instead of clipping its last
-   buttons. Fixed rows so auto-fit counts exactly; auto-fit drops the empty ones, so the stack never covers more of the
-   canvas than its buttons. */
+   buttons. Fixed square tracks so auto-fit counts exactly and drops the empty rows. Chrome can keep the box's old
+   width after the canvas changes height (a window resize): the columns stay on the right edge, and the box's empty
+   part lets drags through to the graph. */
 [data-lm-graph-zoom] {
   --lm-zoom-row: 1.75rem;
   position: absolute;
@@ -284,9 +285,13 @@ export const GRAPH_STYLE = `
   max-height: calc(100% - 1.2rem);
   grid-auto-flow: column;
   grid-template-rows: repeat(auto-fit, var(--lm-zoom-row));
+  grid-auto-columns: var(--lm-zoom-row);
+  justify-content: end;
+  pointer-events: none;
 }
 [data-lm-graph-zoom] > * {
   box-shadow: var(--lm-graph-overlay-shadow);
+  pointer-events: auto;
 }
 [data-lm-graph-create] {
   position: absolute;

@@ -44,7 +44,8 @@ import {
 import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import { backgroundModelSignal, listLoresmithRuns, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
-import { createProposal, fillContentHash, listProposals, mergeNewFacts } from "./proposals-store.js";
+import { createProposal, fillContentHash, listProposals } from "./proposals-store.js";
+import { overlayWaitingCards, waitingCardsFor } from "./pending-overlay.js";
 import { comparableFact, nameOverlaps } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 import { groundedSheetValue, recordRun, scribeSheetFields } from "./scribe-weaver.js";
 
@@ -102,6 +103,8 @@ export interface FillSubject {
   content: string;
   description: string;
   keys: readonly string[];
+  /** Keys a waiting card removes: shown as going, and never suggested again. */
+  removedKeys?: readonly string[];
   /** Its sheet lines; empty = a free-text entry, rewritten whole. */
   template: readonly string[];
   /** Create & fill: the entry doesn't exist yet; its text is the user's draft. */
@@ -568,35 +571,10 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   const similar = ctx.create ? await createSimilar(ctx, ctx.create) : [];
   const instructions = options.instructions ?? "";
 
-  // Waiting suggestions for this entry are laid over its text, so the model doesn't suggest them twice.
-  const waitingCards = (await listProposals(runtime.persistence.documents, "pending")).filter(
-    (proposal) => proposal.kind === "update_entry" && proposal.targetEntryId === root.id,
-  );
-  let overlay = root.content;
-  let overlayDescription = root.description;
-  const overlayKeys = [...root.keys];
-  // Oldest first (the store lists newest first), so the latest waiting value wins.
-  for (const card of [...waitingCards].reverse()) {
-    if (typeof card.patch.content === "string") overlay = card.patch.content;
-    const facts = Array.isArray(card.patch.newFacts)
-      ? card.patch.newFacts.filter((fact): fact is string => typeof fact === "string")
-      : [];
-    overlay = mergeNewFacts(overlay, facts);
-    const edits = normalizeFieldEdits(card.patch.fieldEdits);
-    if (edits.length > 0) overlay = applyFieldEdits(overlay, edits);
-    if (typeof card.patch.description === "string" && card.patch.description.trim()) {
-      overlayDescription = card.patch.description;
-    }
-    for (const key of Array.isArray(card.patch.addKeys) ? card.patch.addKeys : []) {
-      if (
-        typeof key === "string" &&
-        key.trim() &&
-        !overlayKeys.some((known) => comparableFact(known) === comparableFact(key))
-      ) {
-        overlayKeys.push(key.trim());
-      }
-    }
-  }
+  // Every card waiting for this entry is laid over its text, so the model doesn't suggest them twice. A fill never
+  // replaces an earlier card, so none is left out. The name stays the stored one: the chat is searched for it.
+  const waitingCards = waitingCardsFor(await listProposals(runtime.persistence.documents, "pending"), root.id);
+  const waiting = overlayWaitingCards(root, waitingCards);
 
   // Card / persona: every card or persona the entry stands for, also ones outside the Compendium's cast.
   const represented = representedEntityRefs(root.relationships);
@@ -704,7 +682,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
         ? "Nothing to fill from: say what it should be in Instructions, add a reference or a draft, pick a chat that mentions it, or let the model add details"
         : `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}; or write Instructions`
       : null;
-  const missingFields = fillMissingFields(overlay, template);
+  const missingFields = fillMissingFields(waiting.content, template);
 
   const usedLabels = [
     ...(instructions ? ["your instructions"] : []),
@@ -733,9 +711,10 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
     },
     subject: {
       name: root.name,
-      content: overlay,
-      description: summaryText(overlayDescription),
-      keys: overlayKeys,
+      content: waiting.content,
+      description: summaryText(waiting.description),
+      keys: waiting.keys,
+      ...(waiting.removedKeys.length > 0 ? { removedKeys: waiting.removedKeys } : {}),
       template,
       ...(ctx.create ? { isNew: true } : {}),
     },
@@ -770,6 +749,7 @@ export function fillUserPrompt(subject: FillSubject, sources: FillSourceTexts, r
     `name: ${subject.name}`,
     `description: ${subject.description || "(none)"}`,
     `keys: ${subject.keys.join(", ") || "(none)"}`,
+    ...(subject.removedKeys?.length ? [`keys waiting to be removed: ${subject.removedKeys.join(", ")}`] : []),
     prose ? "free text: yes" : `sheet lines: ${subject.template.join(", ")}`,
     ...(prose ? [] : [`missing sheet lines: ${missing.join(", ") || "(none)"}`]),
     `replace filled lines: ${replaceFilled ? "yes" : "no"}`,
@@ -862,7 +842,7 @@ export function fillPatch(input: {
     patch.description = description;
   }
 
-  const known = new Set(subject.keys.map(comparableFact));
+  const known = new Set([...subject.keys, ...(subject.removedKeys ?? [])].map(comparableFact));
   const addKeys: string[] = [];
   for (const raw of Array.isArray(answer.addKeys) ? answer.addKeys : []) {
     const key = cleanText(raw, 60);

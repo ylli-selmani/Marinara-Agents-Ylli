@@ -24,6 +24,7 @@ import {
 import {
   applyProposal,
   createProposal,
+  fillContentHash,
   listProposals,
   stubPlaceholderDescription,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
@@ -1076,7 +1077,7 @@ async function main() {
         entryName: "Harbor Law",
         source: "scribe_weaver",
         fill: true,
-        patch: { content: "New harbor law." },
+        patch: { content: "New harbor law.", description: "Harbor rules, waiting." },
       },
       "2026-12-01T10:00:00.000Z",
     );
@@ -1096,10 +1097,46 @@ async function main() {
       assert.match(prompt, /New harbor law\./);
       assert.match(prompt, /No boats after dusk\./);
       assert.doesNotMatch(prompt, /Old harbor law\./);
-      return {};
+      assert.match(prompt, /description: Harbor rules, waiting\./u, "a waiting summary is laid over too");
+      return { content: "Harbor law, rewritten.", description: "Harbor law in short." };
     };
-    const overlayJob = await runJob("lore:overlay-prose", options({ model: true }));
+    const overlayJob = await runJob("lore:overlay-prose", options({ model: true, replaceFilled: true }));
     assert.equal(overlayJob.status, "done", overlayJob.detail ?? "");
+    // The overlay is the prompt's view only: the card's baselines are what the entry stores (H2-5.4).
+    const proseRewrite = (await pendingFor("overlay-prose")).find(
+      (proposal) => proposal.patch.content === "Harbor law, rewritten.",
+    )!;
+    assert.equal(proseRewrite.fillBase, fillContentHash("Old harbor law."), "a rewrite's baseline is the stored text");
+    assert.equal(proseRewrite.patch.description, "Harbor law in short.");
+    assert.equal(proseRewrite.fillDescriptionBase, fillContentHash("Harbor rules"), "and the stored summary");
+    assert.equal(proseRewrite.entryName, "Harbor Law");
+
+    // A key waiting to be removed is shown as such and never suggested again; waiting additions count toward 12.
+    entries.push({
+      id: "overlay-keys",
+      name: "Salt Road",
+      keys: ["Salt Road", "Toll", "Tollgate"],
+      tag: "lore",
+      description: "",
+      content: "The salt road and its toll.",
+    });
+    await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "vale",
+      targetEntryId: "overlay-keys",
+      entryName: "Salt Road",
+      source: "scribe_weaver",
+      patch: { removeKeys: ["Toll", "Salt Road"], addKeys: ["Toll Bridge"] },
+    });
+    fillAnswer = (prompt) => {
+      assert.match(prompt, /keys: Salt Road, Tollgate, Toll Bridge\n/u, "a waiting removal is laid over too");
+      assert.match(prompt, /keys waiting to be removed: Toll\n/u, "never the entry's name");
+      return { addKeys: ["toll", "Salt Way"] };
+    };
+    const keysJob = await runJob("lore:overlay-keys", options({ model: true }));
+    assert.equal(keysJob.status, "done", keysJob.detail ?? "");
+    const keysCard = (await pendingFor("overlay-keys")).find((proposal) => proposal.fill)!;
+    assert.deepEqual(keysCard.patch.addKeys, ["Salt Way"], "a key waiting to be removed is not suggested again");
 
     const allPending: LmProposal[] = await listProposals(documents, "pending");
     assert.ok(

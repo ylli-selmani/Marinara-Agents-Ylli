@@ -5,12 +5,14 @@ import { stopNodeTools } from "./node-tools.js";
 import { resumeLoresmith, stopLoresmith } from "./loresmith.js";
 import {
   provideLiveLore,
+  resetTurnReuse,
   type LiveLorebookProviderRequest,
   type LiveLorebookProviderResult,
 } from "./live-retrieval.js";
 import { configureLorebookManagerRuntime, type LorebookManagerRuntimeHost } from "./package-runtime.js";
 import { lorebookManagerRoutes, setLiveRetrievalRegistered } from "./routes.js";
-import { LIVE_CONTRIBUTOR_TIMEOUT_MS } from "./stage2-gate.js";
+import { resumeSemanticIndex, stopSemanticIndex } from "./semantic-index.js";
+import { LIVE_CONTRIBUTOR_TIMEOUT_MS, resetGateVerdicts } from "./stage2-gate.js";
 
 type ActivationContext = {
   api: {
@@ -52,10 +54,14 @@ export async function activate({ api }: ActivationContext) {
     while (releases.length > 0) releases.pop()!();
   };
   resumeLoresmith();
+  resumeSemanticIndex();
   releases.push(() => void stopLoresmith());
   releases.push(stopScribeWeaver);
   releases.push(stopNodeTools);
   releases.push(resetLiveClaims);
+  releases.push(resetTurnReuse);
+  releases.push(resetGateVerdicts);
+  releases.push(stopSemanticIndex);
   try {
     try {
       // Run now and Backfill also need bindings on Engines without live retrieval.

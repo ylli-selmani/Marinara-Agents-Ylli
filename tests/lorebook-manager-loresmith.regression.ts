@@ -805,9 +805,9 @@ async function main() {
     await heldStopAll.called;
     const stoppingAll = stopLoresmith();
     assert.equal(
-      (await getLoresmithBackfillStatus("chat-stop-all")).job!.status,
-      "stopped",
-      "deactivation marks pending jobs stopped immediately",
+      (await getLoresmithBackfillStatus("chat-stop-all")).job,
+      null,
+      "deactivation discards pending jobs immediately",
     );
     heldStopAll.finish();
     await stoppingAll;
@@ -1508,7 +1508,11 @@ async function main() {
     await new Promise<void>((resolve) => setImmediate(resolve));
     configureLorebookManagerRuntime(runtime);
     await refreshLiveClaims();
-    assert.equal((await waitBackfill("chat-old-engine")).job!.status, "stopped");
+    assert.equal(
+      (await getLoresmithBackfillStatus("chat-old-engine")).job,
+      null,
+      "deactivation discards backfill jobs",
+    );
     assert.equal(modelCalls.length, deactivationCalls);
     assert.equal(stateOf("chat-old-engine").processed.length, 24);
     resumeLoresmith();
@@ -1578,7 +1582,11 @@ async function main() {
     const syl = books[0]!.entries.find((e) => e.id === "syliveera")!;
     syl.content = "Role: Knight\nAffiliation: Unseelie Court\nCurrently: Watching the pier";
     messages = [
-      message("c1-old-1", "assistant", "Long ago Syliveera swore a quiet oath at Dusk Harbor."),
+      message(
+        "c1-old-1",
+        "assistant",
+        "Long ago Syliveera swore a quiet oath at Dusk Harbor. Harbor Watcher was there.",
+      ),
       message("c1-old-2", "assistant", "Wait, Syliveera used to scout Black Reef too."),
       message("c1-live", "assistant", "Now she sails."),
     ];
@@ -1610,6 +1618,13 @@ async function main() {
       source: "loresmith",
       chatId: "chat-c1",
     });
+    books[0]!.entries.push({
+      id: "blank-currently",
+      name: "Harbor Watcher",
+      keys: ["Harbor Watcher"],
+      tag: "character",
+      content: "Role: Watcher\nCurrently:   ",
+    });
     let backfillSeenSystem = "";
     let backfillSeenUser = "";
     answer = (prompt) => {
@@ -1617,6 +1632,7 @@ async function main() {
       backfillSeenUser = prompt;
       return JSON.stringify({
         updates: [
+          { id: shortId(prompt, "Harbor Watcher"), fields: [{ field: "Currently", value: "At Dusk Harbor" }] },
           {
             id: shortId(prompt, "Syliveera"),
             fields: [
@@ -1640,6 +1656,13 @@ async function main() {
     };
     const backfillRes = await runLoresmith("chat-c1", { mode: "backfill" });
     assert.equal(backfillRes.status, "done");
+    const blankCurrentlyCard = (await listProposals(documents, "pending")).find(
+      (p) => p.targetEntryId === "blank-currently",
+    )!;
+    assert.ok(blankCurrentlyCard, "backfill suggests a value for a blank Currently line");
+    assert.deepEqual(normalizeFieldEdits(blankCurrentlyCard.patch.fieldEdits), [
+      { field: "Currently", from: "", to: "At Dusk Harbor" },
+    ]);
     assert.match(backfillSeenSystem, /chronicle/, "custom category passed to prompt");
     assert.match(backfillSeenUser, /<mode>backfill:/);
     assert.match(backfillSeenUser, /Role: Harbor Captain/, "pending Review edit overlaid onto backfill prompt");

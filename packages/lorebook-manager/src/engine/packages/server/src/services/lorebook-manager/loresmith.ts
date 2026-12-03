@@ -9,6 +9,7 @@ import {
   resolveEntryPlacementGroup,
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
+  isPopulatedSheetValue,
   applyFieldEdits,
   cardStateFields,
   createSheetContent,
@@ -206,6 +207,7 @@ export async function stopLoresmith(): Promise<void> {
     job.controller.abort();
     running.push(job.running);
   }
+  backfillJobs.clear();
   await Promise.all(running);
 }
 
@@ -966,7 +968,11 @@ export async function runLoresmith(
     );
     const fresh = rawEdits
       .filter((edit) => {
-        if (backfill && edit.field.toLowerCase() === "currently" && (edit.from !== null || newerCurrently)) {
+        if (
+          backfill &&
+          edit.field.toLowerCase() === "currently" &&
+          (isPopulatedSheetValue(edit.from) || newerCurrently)
+        ) {
           skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept newer Currently during backfill" });
           return false;
         }

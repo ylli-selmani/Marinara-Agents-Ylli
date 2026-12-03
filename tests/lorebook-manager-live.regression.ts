@@ -37,6 +37,7 @@ import {
   listProposals,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/proposals-store.js";
 import {
+  configureLorebookManagerRuntime,
   type LorebookManagerDocumentRecord,
   type LorebookManagerDocumentStore,
   type LorebookManagerGameStateRecord,
@@ -577,9 +578,32 @@ async function main() {
       "clearing a world's bundle restores the global entry assignment",
     );
 
+    const cachedBeforeStop = await provideLiveLore(previewRequest);
+    assert.equal(await provideLiveLore(previewRequest), cachedBeforeStop, "the turn was cached before deactivation");
+    release();
+    const releaseAgain = await activate({
+      api: {
+        runtime,
+        async registerPrivilegedRoutes() {
+          return () => {};
+        },
+      },
+    });
+    try {
+      assert.notEqual(
+        await provideLiveLore(previewRequest),
+        cachedBeforeStop,
+        "reactivation cannot reuse the previous activation's turn",
+      );
+    } finally {
+      releaseAgain();
+    }
+    // Rebind the test runtime for the remaining binding checks.
+    const restoreRuntime = configureLorebookManagerRuntime(runtime);
     await setChatCompendiumBinding(documents, "chat-1", null);
     await refreshLiveClaims();
     assert.equal(claimLorebooksForChat({ chatId: "chat-1", chatMeta: added }), null, "unbinding releases the claim");
+    restoreRuntime();
   } finally {
     resetLiveClaims();
     release();

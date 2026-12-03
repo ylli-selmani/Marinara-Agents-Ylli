@@ -468,7 +468,9 @@ async function main() {
 
     // ── Deleting the Compendium takes its Scribe state along (the marker reads every state). ──
     assert.ok(await documents.getById("lorebook-manager", `scribe_state:${compendium.id}`), "state before");
+    assert.ok(await documents.getById("lorebook-manager", `scribe_run:${compendium.id}`), "runs before");
     await deleteCompendium(documents, compendium.id);
+    assert.equal(await documents.getById("lorebook-manager", `scribe_run:${compendium.id}`), null, "runs gone");
     assert.equal(await documents.getById("lorebook-manager", `scribe_state:${compendium.id}`), null, "state gone");
   } finally {
     resetLiveClaims();

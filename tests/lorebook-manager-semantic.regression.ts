@@ -31,6 +31,8 @@ import {
   entryVectorSource,
   indexLorebooks,
   resetSemanticIndexState,
+  resumeSemanticIndex,
+  stopSemanticIndex,
   semanticScoresFor,
   settleBackgroundIndexing,
   VECTOR_DOC_KIND,
@@ -419,6 +421,48 @@ async function serverLane() {
     assert.equal(status.indexed, 3);
     assert.equal(status.engineVectors, 1);
     assert.equal(status.failed, 0);
+
+    // An embedder may ignore abort: its late answer must not write vectors or warm the next activation's caches.
+    books[0]!.entries[2]!.content = "A newly changed forge.";
+    let finishEmbedding!: () => void;
+    let indexingSignal: AbortSignal | undefined;
+    let indexingStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      indexingStarted = resolve;
+    });
+    const beforeStop = structuredClone([...documents.docs.values()].filter((doc) => doc.kind === "vectors"));
+    host = makeHost({
+      embed: async (texts, signal, inputType) => {
+        if (inputType === "document") {
+          indexingSignal = signal;
+          indexingStarted();
+          await new Promise<void>((resolve) => {
+            finishEmbedding = resolve;
+          });
+        }
+        return texts.map(conceptVector);
+      },
+    }).host;
+    const indexing = indexLorebooks(["coast"]);
+    await started;
+    stopSemanticIndex();
+    assert.equal(indexingSignal?.aborted, true);
+    resumeSemanticIndex();
+    finishEmbedding();
+    await assert.rejects(indexing, /abort/i);
+    assert.deepEqual(
+      [...documents.docs.values()].filter((doc) => doc.kind === "vectors"),
+      beforeStop,
+      "late vectors were discarded",
+    );
+    ({ host, calls } = makeHost());
+    const fresh = await semanticScoresFor(sources(), "storm");
+    assert.equal(fresh.info.missingCount, 1);
+    assert.ok(
+      calls.some((call) => call.count === 4 && call.inputType === "query"),
+      "the query baseline is recalibrated after reactivation",
+    );
+    await settleBackgroundIndexing();
   } finally {
     await settleBackgroundIndexing();
     release();

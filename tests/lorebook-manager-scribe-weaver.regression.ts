@@ -47,7 +47,10 @@ import {
   getSettings,
   saveSettings,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
-import { missingSheetFields } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
+import {
+  isPopulatedSheetValue,
+  missingSheetFields,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
 import type { LmEntryNode } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 
 function makeMemoryDocStore(): LorebookManagerDocumentStore {
@@ -474,7 +477,9 @@ async function main() {
     }
     assert.ok(groundedSheetValue("木ノ葉の忍", "彼は木ノ葉の忍です。"));
     assert.ok(!groundedSheetValue("砂の忍", "彼は木ノ葉の忍です。"));
-    assert.ok(!missingSheetFields("rOlE: \nAge: 30", "character").includes("Role"));
+    assert.ok(missingSheetFields("rOlE: \nAge: 30", "character").includes("Role"));
+    for (const value of [null, undefined, "", "  ", "-", "—", "?"]) assert.equal(isPopulatedSheetValue(value), false);
+    for (const value of ["30", "木ノ葉", "Jōnin"]) assert.equal(isPopulatedSheetValue(value), true);
     assert.deepEqual(missingSheetFields(prose, "lore", { lore: ["Role"] }), []);
     assert.deepEqual(missingSheetFields("role: leader", "character", { character: ["Role", "Rank"] }), ["Rank"]);
 
@@ -1191,6 +1196,7 @@ ${content}`)
         }
         return JSON.stringify({ entries });
       }
+      const placeholderId = shortId(prompt, "Harbor Gatehouse");
       const guardId = shortId(prompt, "Night Guard");
       const visitorId = shortId(prompt, "Ferry Pilot");
       const pierId = shortId(prompt, "Harbor Pier");
@@ -1198,6 +1204,7 @@ ${content}`)
       const pierTarget = /- (t\d+) Harbor Pier/.exec(prompt)?.[1];
       return JSON.stringify({
         entries: [
+          ...(placeholderId !== "e?" ? [{ id: placeholderId, links: [] }] : []),
           ...(guardId !== "e?" && gateTarget
             ? [{ id: guardId, links: [{ to: gateTarget, relation: "located_in" }] }]
             : []),
@@ -1228,6 +1235,10 @@ ${content}`)
     const appliedRename = await applyProposal(runtime, renameProp.id);
     const placeholderEntry = books.at(-1)!.entries.find((e) => e.id === "c1-placeholder")!;
     assert.equal(placeholderEntry.name, "Harbor Gatehouse");
+    assert.ok(
+      !(await untidiedEntryIds(["c1-book"], c1Compendium.id)).includes("c1-placeholder"),
+      "a rename-only Apply stays tidied",
+    );
     await undoProposal(runtime, appliedRename.id);
     assert.equal(placeholderEntry.name, "Entry 27");
     // Collision & manual rename guards at Apply time.
@@ -1426,13 +1437,22 @@ ${content}`)
     const blanks = await brannocCard({
       description: "kept out",
       fieldEdits: [
-        { field: "Age", from: null, to: "41" },
-        { field: "Mood", from: null, to: "Calm" },
+        { field: "Age", from: "", to: "41" },
+        { field: "Mood", from: "—", to: "Calm" },
       ],
     });
     await applyProposal(runtime, blanks.id);
     assert.match(String(fillTarget.content), /Age: 41/);
     assert.match(String(fillTarget.content), /Mood: Calm/);
+    for (const extra of [{ fill: true }, { source: "loresmith" }]) {
+      fillTarget.content = "Age:   ";
+      const staleBlank = await brannocCard({ fieldEdits: [{ field: "Age", from: "", to: "42" }] }, extra);
+      fillTarget.content = "Age: 39";
+      await assert.rejects(() => applyProposal(runtime, staleBlank.id), /Nothing is left to apply|“Age” changed/);
+      assert.equal(fillTarget.content, "Age: 39");
+      await dismissProposal(documents, staleBlank.id);
+    }
+    fillTarget.content = "Age: 41";
     // A card whose line edits all fell away keeps no empty "Field edits" in its record.
     const allDropped = await brannocCard({
       tag: "boatman",
@@ -1464,6 +1484,33 @@ ${content}`)
     );
     const ilsa = books[0]!.entries.find((item) => item.name === "Ilsa")!;
     assert.ok(String(ilsa.content).length > 400 && String(ilsa.content).endsWith("Edited in Review."));
+    const blankEntry = {
+      id: "blank-age",
+      name: "Mara",
+      tag: "character",
+      description: "A guard",
+      keys: ["Mara"],
+      content: "Mara is 30 years old.\nAge:   ",
+    };
+    books.push({ id: "blank-book", data: { name: "Blank sheets" }, entries: [blankEntry] });
+    await saveSettings(documents, { sheets: { character: ["Age"] } });
+    const blankWorld = await createCompendium(documents, { name: "Blank sheets", lorebookIds: ["blank-book"] });
+    answer = (prompt) =>
+      JSON.stringify({
+        entries: [
+          {
+            id: shortId(prompt, "Mara"),
+            ...(isLinks(prompt) ? { links: [] } : { fields: [{ field: "Age", value: "30" }] }),
+          },
+        ],
+      });
+    const blankRun = await runScribeWeaver(blankWorld.id);
+    assert.equal(blankRun.status, "done");
+    assert.match(tidyPrompt(), /missing sheet lines: Age/);
+    const blankCard = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "blank-age")!;
+    assert.deepEqual(blankCard.patch.fieldEdits, [{ field: "Age", from: "", to: "30" }]);
+    await applyProposal(runtime, blankCard.id);
+    assert.match(blankEntry.content, /Age:\s+30$/);
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

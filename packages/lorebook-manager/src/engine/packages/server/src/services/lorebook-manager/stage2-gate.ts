@@ -181,7 +181,10 @@ function writeVerdict(key: string, verdict: CachedVerdict): void {
   }
 }
 
+let verdictGeneration = 0;
+
 export function resetGateVerdicts(): void {
+  verdictGeneration++;
   verdicts.clear();
 }
 
@@ -428,6 +431,7 @@ export async function runStage2Gate(
   context: GateContext,
   finalize: (result: LmRetrievalResult) => LmRetrievalResult = (value) => value,
 ): Promise<GateOutcome> {
+  const generation = verdictGeneration;
   const mode = settings.stage2Gate;
   if (mode === "instant") return { result, info: null };
   const candidates = gateCandidates(result);
@@ -491,7 +495,8 @@ export async function runStage2Gate(
         detail: mode === "decision" ? "No Decision model is set up" : "This Engine has no language model host",
       });
     if (answer === "unreadable") return finish("error", [], { detail: "The Librarian's reply wasn't readable" });
-    writeVerdict(key, { at: Date.now(), rejected: answer.rejected, model: answer.model });
+    if (generation === verdictGeneration)
+      writeVerdict(key, { at: Date.now(), rejected: answer.rejected, model: answer.model });
     return finish("used", answer.rejected, answer.model ? { model: answer.model } : {});
   } catch (error) {
     if (error instanceof GateTimeout) return finish("timeout");

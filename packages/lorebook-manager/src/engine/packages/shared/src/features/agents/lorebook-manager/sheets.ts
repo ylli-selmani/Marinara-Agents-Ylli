@@ -123,8 +123,17 @@ export function stubSheetLines(content: string, fields: readonly string[] = LM_C
     .map(({ field, value }) => `${field}: ${value}`);
 }
 
+/** Match comparableFact's notion of a real value: punctuation-only placeholders are empty. */
+export function isPopulatedSheetValue(value: string | null | undefined): boolean {
+  return typeof value === "string" && /[\p{L}\p{N}]/u.test(value);
+}
+
 export function missingSheetFields(content: string, family: unknown, overrides?: LmSheetOverrides): string[] {
-  const present = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
+  const present = new Set(
+    parseSheetLines(content)
+      .filter((line) => isPopulatedSheetValue(line.value))
+      .map((line) => line.field.toLowerCase()),
+  );
   return sheetFields(family, overrides).filter((field) => !present.has(field.toLowerCase()));
 }
 

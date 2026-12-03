@@ -1031,6 +1031,71 @@ async function main() {
     );
     assert.equal(pip.blocked, null, "a mention is something to fill from");
 
+    entries.push({
+      id: "blank-fill",
+      name: "Nora",
+      keys: ["Nora"],
+      tag: "character",
+      description: "A guard",
+      content: "Nora is 30 years old.\nAge:   \nRole: —",
+    });
+    fillAnswer = () => ({
+      fields: [
+        { field: "Age", value: "30" },
+        { field: "Role", value: "Guard" },
+      ],
+    });
+    const blankPlan = await plan("lore:blank-fill", options({ model: true }));
+    assert.ok(blankPlan.fill!.missingFields.includes("Age"));
+    assert.ok(blankPlan.fill!.missingFields.includes("Role"));
+    assert.equal((await runJob("lore:blank-fill", options({ model: true }))).status, "done");
+    assert.deepEqual((await pendingFor("blank-fill"))[0]!.patch.fieldEdits, [
+      { field: "Role", from: "—", to: "Guard" },
+      { field: "Age", from: "", to: "30" },
+    ]);
+
+    entries.push({
+      id: "overlay-prose",
+      name: "Harbor Law",
+      keys: ["Harbor Law"],
+      tag: "lore",
+      description: "Harbor rules",
+      content: "Old harbor law.",
+    });
+    await createProposal(
+      documents,
+      {
+        kind: "update_entry",
+        lorebookId: "vale",
+        targetEntryId: "overlay-prose",
+        entryName: "Harbor Law",
+        source: "scribe_weaver",
+        fill: true,
+        patch: { content: "New harbor law." },
+      },
+      "2026-12-01T10:00:00.000Z",
+    );
+    await createProposal(
+      documents,
+      {
+        kind: "update_entry",
+        lorebookId: "vale",
+        targetEntryId: "overlay-prose",
+        entryName: "Harbor Law",
+        source: "loresmith",
+        patch: { newFacts: ["No boats after dusk."] },
+      },
+      "2026-12-01T10:00:01.000Z",
+    );
+    fillAnswer = (prompt) => {
+      assert.match(prompt, /New harbor law\./);
+      assert.match(prompt, /No boats after dusk\./);
+      assert.doesNotMatch(prompt, /Old harbor law\./);
+      return {};
+    };
+    const overlayJob = await runJob("lore:overlay-prose", options({ model: true }));
+    assert.equal(overlayJob.status, "done", overlayJob.detail ?? "");
+
     const allPending: LmProposal[] = await listProposals(documents, "pending");
     assert.ok(
       allPending.filter((proposal) => proposal.fill).every((proposal) => proposal.appliedBy === null),

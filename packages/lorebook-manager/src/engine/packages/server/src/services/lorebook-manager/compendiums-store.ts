@@ -27,9 +27,9 @@ export const COMPENDIUM_DOC_KIND = "compendium";
 export const CHAT_BINDING_DOC_KIND = "chat_binding";
 
 export class CompendiumStoreError extends Error {
-  readonly statusCode: 400 | 404 | 409 | 501;
+  readonly statusCode: 400 | 404 | 409 | 501 | 502;
 
-  constructor(message: string, statusCode: 400 | 404 | 409 | 501) {
+  constructor(message: string, statusCode: 400 | 404 | 409 | 501 | 502) {
     super(message);
     this.name = "CompendiumStoreError";
     this.statusCode = statusCode;
@@ -320,6 +320,13 @@ export async function deleteCompendium(
     if (scribeState) await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, scribeState.id, scribeState.revision);
   } catch {
     // Best effort: a leftover state only keeps entries counted as checked.
+  }
+
+  try {
+    const scribeRuns = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, `scribe_run:${cleanId}`);
+    if (scribeRuns) await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, scribeRuns.id, scribeRuns.revision);
+  } catch {
+    // Best effort: this Compendium's run history is no longer needed.
   }
 
   try {

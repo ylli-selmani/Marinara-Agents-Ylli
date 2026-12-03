@@ -52,9 +52,11 @@ interface ReusableTurn {
   record: LmLiveRunRecord;
 }
 
+let turnReuseGeneration = 0;
 const reusableTurns = new Map<string, ReusableTurn>();
 
 export function resetTurnReuse(): void {
+  turnReuseGeneration++;
   reusableTurns.clear();
 }
 
@@ -445,6 +447,7 @@ async function recordLiveRun(chatId: string, record: LmLiveRunRecord): Promise<v
  * Throwing is deliberate on real failures: the Engine then re-scans the claimed books itself, so no lore is lost.
  */
 export async function provideLiveLore(request: LiveLorebookProviderRequest): Promise<LiveLorebookProviderResult> {
+  const generation = turnReuseGeneration;
   const chatMeta = request.chatMeta ?? {};
   const mode = request.mode ?? "";
   const chatId = request.chatId ?? "";
@@ -620,7 +623,7 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
   );
 
   const providerResult = { entries: planned.contributions };
-  if (!degraded(semanticInfo, gate.info))
+  if (generation === turnReuseGeneration && !degraded(semanticInfo, gate.info))
     writeReusableTurn(reuseKey, { at: Date.now(), result: providerResult, record });
   return providerResult;
 }

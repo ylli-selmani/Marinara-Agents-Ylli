@@ -21,6 +21,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveEntryPlacementGroup } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
+  isPopulatedSheetValue,
   stubSheetFields,
   parseSheetLines,
   sheetFieldEdits,
@@ -151,7 +152,11 @@ export function scribeSheetFields(
 }
 function scribeMissingFields(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string[] {
   if (!entry.content.trim()) return [];
-  const present = new Set(parseSheetLines(entry.content).map((line) => line.field.toLowerCase()));
+  const present = new Set(
+    parseSheetLines(entry.content)
+      .filter((line) => isPopulatedSheetValue(line.value))
+      .map((line) => line.field.toLowerCase()),
+  );
   return scribeSheetFields(entry, sheets, placement).filter((field) => !present.has(field.toLowerCase()));
 }
 
@@ -945,7 +950,7 @@ export async function runScribeWeaver(
         scribeSheetFields(entry, settings.sheets, settings.placement),
         item.fields,
       )
-        .filter((edit) => edit.from === null)
+        .filter((edit) => !isPopulatedSheetValue(edit.from))
         .filter((edit) => {
           if (groundedSheetValue(edit.to, entry.content)) return true;
           skipped.push({ name: `${entry.name} · ${edit.field}`, why: "not in the entry's text" });

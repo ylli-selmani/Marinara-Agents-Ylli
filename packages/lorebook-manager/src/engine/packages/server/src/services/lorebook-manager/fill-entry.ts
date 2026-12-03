@@ -25,6 +25,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import {
+  isPopulatedSheetValue,
   applyFieldEdits,
   normalizeFieldEdits,
   parseSheetLines,
@@ -33,7 +34,7 @@ import {
 import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import { backgroundModelSignal, listLoresmithRuns, sameName, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
-import { comparableFact, createProposal, fillContentHash, listProposals } from "./proposals-store.js";
+import { comparableFact, createProposal, fillContentHash, listProposals, mergeNewFacts } from "./proposals-store.js";
 import { groundedSheetValue, NO_WORD_GAPS, recordRun, scribeSheetFields, summaryText } from "./scribe-weaver.js";
 
 // ── Fill entry (D3b-2): one Scribe call completes one chosen entry from the sources the user ticks. ──
@@ -583,7 +584,7 @@ const withoutBlankTemplateLines = (content: string, template: readonly string[])
 export function fillMissingFields(content: string, template: readonly string[]): string[] {
   const present = new Set(
     parseSheetLines(content)
-      .filter((line) => comparableFact(line.value) !== "")
+      .filter((line) => isPopulatedSheetValue(line.value))
       .map((line) => line.field.toLowerCase()),
   );
   return template.filter((field) => !present.has(field.toLowerCase()));
@@ -619,6 +620,11 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   const overlayKeys = [...root.keys];
   // Oldest first (the store lists newest first), so the latest waiting value wins.
   for (const card of [...waitingCards].reverse()) {
+    if (typeof card.patch.content === "string") overlay = card.patch.content;
+    const facts = Array.isArray(card.patch.newFacts)
+      ? card.patch.newFacts.filter((fact): fact is string => typeof fact === "string")
+      : [];
+    overlay = mergeNewFacts(overlay, facts);
     const edits = normalizeFieldEdits(card.patch.fieldEdits);
     if (edits.length > 0) overlay = applyFieldEdits(overlay, edits);
     if (typeof card.patch.description === "string" && card.patch.description.trim()) {
@@ -871,7 +877,7 @@ export function fillPatch(input: {
     const rank = (field: string) => order.get(field.toLowerCase()) ?? subject.template.length;
     const fieldEdits = sheetFieldEdits(input.storedContent, subject.template, answer.fields)
       .filter((edit) => {
-        const filled = edit.from !== null && comparableFact(edit.from) !== "";
+        const filled = isPopulatedSheetValue(edit.from);
         if (filled && !replaceFilled) {
           skipped.push({ name: edit.field, why: "already filled; Replace filled lines is off" });
           return false;

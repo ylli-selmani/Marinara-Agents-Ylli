@@ -1,4 +1,5 @@
 import {
+  isPopulatedSheetValue,
   applyFieldEdits,
   foldFieldEdits,
   normalizeFieldEdits,
@@ -691,7 +692,7 @@ export async function applyProposal(
     // A blank line ("Age:" or "Age: —") counts as missing. With a field listed twice, the first line is the one
     // edits read and write (`sheetFieldEdits`, `applyFieldEdits`).
     const present = new Set(
-      parsedLines.filter((line) => comparableFact(line.value) !== "").map((line) => line.field.toLowerCase()),
+      parsedLines.filter((line) => isPopulatedSheetValue(line.value)).map((line) => line.field.toLowerCase()),
     );
     const currentLineValues = new Map<string, string>();
     for (const line of parsedLines) {
@@ -703,7 +704,7 @@ export async function applyProposal(
       (edit) =>
         proposal.source !== "scribe_weaver" ||
         !present.has(edit.field.toLowerCase()) ||
-        (proposal.fill === true && edit.from !== null),
+        (proposal.fill === true && isPopulatedSheetValue(edit.from)),
     );
     // An edit that saw a value applies only while the line still reads it, also when you apply by hand. Automatic
     // Loresmith applies are stricter: a line written meanwhile also stops a "new line" edit.
@@ -719,7 +720,7 @@ export async function applyProposal(
         appliedBy === "automatic" &&
         proposal.source === "loresmith" &&
         currentVal !== undefined &&
-        comparableFact(currentVal) !== ""
+        isPopulatedSheetValue(currentVal)
       );
     });
     if (staleEdit) {
@@ -780,8 +781,11 @@ export async function applyProposal(
     if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
       throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
-    // An ordinary Scribe fill counts as tidied; a Fill entry card brings new facts Scribe & Weaver should look at.
-    const scribeFill = proposal.source === "scribe_weaver" && !proposal.fill && fieldEdits.length > 0;
+    // Ordinary Scribe fills and renames stay tidied; Fill entry brings new facts for Scribe & Weaver to check.
+    const scribeFill =
+      proposal.source === "scribe_weaver" &&
+      !proposal.fill &&
+      (fieldEdits.length > 0 || typeof patch.name === "string");
     const scribeSettings = scribeFill ? await scribeSettingsForProposal(proposal) : undefined;
     const hashOf = (data: Record<string, unknown>) =>
       scribeHash(
@@ -876,7 +880,7 @@ export async function applyProposal(
       throw new CompendiumStoreError(message || "The Engine refused this change", 409);
     }
 
-    if (scribeFill && content !== after.content) await advanceScribeFill(applied, preApplyHash, postApplyHash);
+    if (scribeFill && preApplyHash !== postApplyHash) await advanceScribeFill(applied, preApplyHash, postApplyHash);
     return applied;
   } finally {
     deciding.delete(id);

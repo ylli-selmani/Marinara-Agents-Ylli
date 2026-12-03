@@ -56,6 +56,7 @@ interface DecodedDoc {
   vectors: Map<string, { h: string; v: Float32Array }>;
 }
 
+let semanticLifecycle = new AbortController();
 const decodedDocs = new Map<string, DecodedDoc>();
 const baselineBySpace = new Map<string, number>();
 /** Entry-against-entry floor: the calibration texts embedded as documents (asymmetric models differ from queries). */
@@ -166,10 +167,11 @@ async function resolveHost(): Promise<LorebookManagerEmbeddingHost | null> {
   return runtime.embeddings ?? null;
 }
 
-async function loadDoc(lorebookId: string, spaceId: string): Promise<DecodedDoc | null> {
+async function loadDoc(lorebookId: string, spaceId: string, signal: AbortSignal): Promise<DecodedDoc | null> {
   const { documents } = getLorebookManagerRuntime().persistence;
   const id = vectorDocId(lorebookId, spaceId);
   const record = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
+  signal.throwIfAborted();
   if (!record) {
     decodedDocs.delete(id);
     return null;
@@ -197,7 +199,12 @@ interface ResolvedVectors {
   missing: Array<EntryVectorSource & { h: string }>;
 }
 
-async function resolveVectors(sources: readonly EntryVectorSource[], spaceId: string): Promise<ResolvedVectors> {
+async function resolveVectors(
+  sources: readonly EntryVectorSource[],
+  spaceId: string,
+  signal: AbortSignal,
+): Promise<ResolvedVectors> {
+  signal.throwIfAborted();
   const vectors = new Map<string, ArrayLike<number>>();
   const missing: ResolvedVectors["missing"] = [];
   let engineCount = 0;
@@ -213,7 +220,7 @@ async function resolveVectors(sources: readonly EntryVectorSource[], spaceId: st
       engineCount += 1;
       continue;
     }
-    if (!docs.has(source.lorebookId)) docs.set(source.lorebookId, await loadDoc(source.lorebookId, spaceId));
+    if (!docs.has(source.lorebookId)) docs.set(source.lorebookId, await loadDoc(source.lorebookId, spaceId, signal));
     const h = sha(source.text);
     const cached = docs.get(source.lorebookId)?.vectors.get(source.entryId);
     if (cached && cached.h === h) vectors.set(source.entryId, cached.v);
@@ -227,12 +234,14 @@ async function writeVectors(
   spaceId: string,
   additions: Map<string, CachedVector>,
   dims: number,
+  signal: AbortSignal,
 ): Promise<void> {
   const { documents } = getLorebookManagerRuntime().persistence;
   const id = vectorDocId(lorebookId, spaceId);
   // Two tries: a concurrent writer (another Index now) bumps the revision; re-read and merge.
   for (let attempt = 0; attempt < 2; attempt++) {
     const existing = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
+    signal.throwIfAborted();
     const previous = ((existing?.data ?? {}) as Partial<VectorDocData>).vectors ?? {};
     const vectors: Record<string, CachedVector> = { ...previous, ...Object.fromEntries(additions) };
     const data: VectorDocData = { lorebookId, spaceId, dims, vectors };
@@ -248,7 +257,7 @@ async function writeVectors(
         createdAt: at,
         updatedAt: at,
       });
-      decodedDocs.delete(id);
+      if (!signal.aborted) decodedDocs.delete(id);
       return;
     }
     const updated = await documents.update({
@@ -261,27 +270,31 @@ async function writeVectors(
       updatedAt: at,
     });
     if (updated) {
-      decodedDocs.delete(id);
+      if (!signal.aborted) decodedDocs.delete(id);
       return;
     }
   }
   throw new Error(`Could not save vectors for lorebook ${lorebookId}: it kept changing`);
 }
 
-async function warmBaseline(host: LorebookManagerEmbeddingHost): Promise<number | null> {
+async function warmBaseline(host: LorebookManagerEmbeddingHost, signal: AbortSignal): Promise<number | null> {
   const known = baselineBySpace.get(host.spaceId);
   if (known !== undefined) return known;
-  const embedded = await host.embed(CALIBRATION_TEXTS, undefined, "query");
+  signal.throwIfAborted();
+  const embedded = await host.embed(CALIBRATION_TEXTS, signal, "query");
+  signal.throwIfAborted();
   if (!embedded || embedded.length !== CALIBRATION_TEXTS.length) return null;
   const baseline = similarityBaseline(embedded);
   baselineBySpace.set(host.spaceId, baseline);
   return baseline;
 }
 
-async function warmDocumentBaseline(host: LorebookManagerEmbeddingHost): Promise<number | null> {
+async function warmDocumentBaseline(host: LorebookManagerEmbeddingHost, signal: AbortSignal): Promise<number | null> {
   const known = documentBaselineBySpace.get(host.spaceId);
   if (known !== undefined) return known;
-  const embedded = await host.embed(CALIBRATION_TEXTS, undefined, "document");
+  signal.throwIfAborted();
+  const embedded = await host.embed(CALIBRATION_TEXTS, signal, "document");
+  signal.throwIfAborted();
   if (!embedded || embedded.length !== CALIBRATION_TEXTS.length) return null;
   const baseline = similarityBaseline(embedded);
   documentBaselineBySpace.set(host.spaceId, baseline);
@@ -291,7 +304,9 @@ async function warmDocumentBaseline(host: LorebookManagerEmbeddingHost): Promise
 async function embedMissing(
   host: LorebookManagerEmbeddingHost,
   missing: ResolvedVectors["missing"],
+  signal: AbortSignal,
 ): Promise<{ embedded: number; failed: number }> {
+  signal.throwIfAborted();
   let embedded = 0;
   let failed = 0;
   const byBook = new Map<string, ResolvedVectors["missing"]>();
@@ -310,11 +325,13 @@ async function embedMissing(
         chars += next.text.length;
         index += 1;
       }
+      signal.throwIfAborted();
       const vectors = await host.embed(
         batch.map((item) => item.text),
-        undefined,
+        signal,
         "document",
       );
+      signal.throwIfAborted();
       if (!vectors || vectors.length !== batch.length) {
         failed += batch.length;
         continue;
@@ -330,7 +347,7 @@ async function embedMissing(
       });
     }
     if (additions.size > 0) {
-      await writeVectors(lorebookId, host.spaceId, additions, dims);
+      await writeVectors(lorebookId, host.spaceId, additions, dims, signal);
       embedded += additions.size;
     }
   }
@@ -339,25 +356,31 @@ async function embedMissing(
 
 /** Fill missing vectors once per book and space at a time; after a failure, wait a minute before trying again. */
 function scheduleIndex(host: LorebookManagerEmbeddingHost, missing: ResolvedVectors["missing"]): void {
+  const signal = semanticLifecycle.signal;
+  if (signal.aborted) return;
   const key = `${host.spaceId}\u0000${[...new Set(missing.map((item) => item.lorebookId))].sort().join(",")}`;
   if (inFlightIndex.has(key)) return;
   const lastFailure = failedAt.get(key);
   if (lastFailure && Date.now() - lastFailure < FAILURE_COOLDOWN_MS) return;
   const run = (async () => {
-    await warmBaseline(host).catch(() => null);
-    return embedMissing(host, missing);
+    await warmBaseline(host, signal).catch(() => null);
+    return embedMissing(host, missing, signal);
   })();
   inFlightIndex.set(key, run);
   run
     .then((result) => {
+      if (signal.aborted) return;
       if (result.failed > 0) failedAt.set(key, Date.now());
       else failedAt.delete(key);
     })
     .catch((error) => {
+      if (signal.aborted) return;
       failedAt.set(key, Date.now());
       getLorebookManagerRuntime().logger.warn("[lorebook-manager] Background indexing failed: %s", error);
     })
-    .finally(() => inFlightIndex.delete(key));
+    .finally(() => {
+      if (inFlightIndex.get(key) === run) inFlightIndex.delete(key);
+    });
 }
 
 function withDeadline<T>(work: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T | "timeout"> {
@@ -389,6 +412,7 @@ export async function semanticScoresFor(
   queryText: string | readonly string[],
   options: { timeoutMs?: number } = {},
 ): Promise<SemanticScoresResult> {
+  const signal = semanticLifecycle.signal;
   const startedAt = Date.now();
   const empty = (info: Partial<LmSemanticRunInfo> & Pick<LmSemanticRunInfo, "status">): SemanticScoresResult => ({
     scores: {},
@@ -403,9 +427,12 @@ export async function semanticScoresFor(
   ];
   if (queries.length === 0) return empty({ status: "no_vectors", detail: "No message text to match" });
   try {
+    signal.throwIfAborted();
     const host = await resolveHost();
+    signal.throwIfAborted();
     if (!host) return empty({ status: "error", detail: "This Engine has no embedding host" });
-    const resolved = await resolveVectors(sources, host.spaceId);
+    const resolved = await resolveVectors(sources, host.spaceId, signal);
+    signal.throwIfAborted();
     if (resolved.missing.length > 0) scheduleIndex(host, resolved.missing);
     const counts = {
       vectorCount: resolved.vectors.size,
@@ -430,10 +457,11 @@ export async function semanticScoresFor(
       (signal) => host.embed(texts, signal, "query"),
       options.timeoutMs ?? LIVE_QUERY_TIMEOUT_MS,
     );
+    signal.throwIfAborted();
     const embedMs = Date.now() - embedStarted;
     if (outcome === "timeout") {
       // Warm the model and the baseline for the next turn (the first local embed loads the model).
-      void warmBaseline(host).catch(() => null);
+      void warmBaseline(host, signal).catch(() => null);
       return empty({ status: "timeout", embedMs, ...counts });
     }
     const queryVectors = outcome && outcome.length === texts.length ? outcome.slice(0, queries.length) : [];
@@ -475,19 +503,24 @@ export async function similarEntries(
   entryIds: readonly string[],
   options: { limit?: number; minSimilarity?: number; timeoutMs?: number } = {},
 ): Promise<Map<string, Array<{ entryId: string; similarity: number }>>> {
+  const signal = semanticLifecycle.signal;
   const result = new Map<string, Array<{ entryId: string; similarity: number }>>();
   if (entryIds.length === 0 || sources.length < 2) return result;
   try {
+    signal.throwIfAborted();
     const host = await resolveHost();
+    signal.throwIfAborted();
     if (!host) return result;
-    const { vectors } = await resolveVectors(sources, host.spaceId);
+    const { vectors } = await resolveVectors(sources, host.spaceId, signal);
+    signal.throwIfAborted();
     if (vectors.size < 2) return result;
     let baseline = documentBaselineBySpace.get(host.spaceId);
     if (baseline === undefined) {
       // A host that failed to calibrate isn't asked again for a minute: each batch would wait out the deadline.
       const failedKey = `document-baseline:${host.spaceId}`;
       if (Date.now() - (failedAt.get(failedKey) ?? 0) < FAILURE_COOLDOWN_MS) return result;
-      const warmed = await withDeadline(() => warmDocumentBaseline(host), options.timeoutMs ?? 10_000);
+      const warmed = await withDeadline(() => warmDocumentBaseline(host, signal), options.timeoutMs ?? 10_000);
+      signal.throwIfAborted();
       if (typeof warmed !== "number") {
         failedAt.set(failedKey, Date.now());
         return result;
@@ -516,6 +549,8 @@ export async function similarEntries(
 
 /** Index now: embed every missing vector of these books in this call, and report what is indexed. */
 export async function indexLorebooks(lorebookIds: readonly string[]): Promise<LmSemanticIndexStatus> {
+  const signal = semanticLifecycle.signal;
+  signal.throwIfAborted();
   const runtime = getLorebookManagerRuntime();
   const host = await resolveHost();
   if (!host) throw new CompendiumStoreError("This Engine has no embedding host", 501);
@@ -532,9 +567,11 @@ export async function indexLorebooks(lorebookIds: readonly string[]): Promise<Lm
       if (source) sources.push(source);
     }
   }
-  const before = await resolveVectors(sources, host.spaceId);
-  const baseline = await warmBaseline(host).catch(() => null);
-  const result = before.missing.length > 0 ? await embedMissing(host, before.missing) : { embedded: 0, failed: 0 };
+  const before = await resolveVectors(sources, host.spaceId, signal);
+  signal.throwIfAborted();
+  const baseline = await warmBaseline(host, signal).catch(() => null);
+  const result =
+    before.missing.length > 0 ? await embedMissing(host, before.missing, signal) : { embedded: 0, failed: 0 };
   return {
     spaceLabel: host.label,
     total: sources.length,
@@ -548,13 +585,24 @@ export async function indexLorebooks(lorebookIds: readonly string[]): Promise<Lm
   };
 }
 
-/** Test hook: forget decoded documents, baselines and cooldowns. */
-export function resetSemanticIndexState(): void {
+/** Cancel indexing and discard all process-local state before the runtime is released. */
+export function stopSemanticIndex(): void {
+  semanticLifecycle.abort();
   decodedDocs.clear();
   baselineBySpace.clear();
   documentBaselineBySpace.clear();
   inFlightIndex.clear();
   failedAt.clear();
+}
+
+export function resumeSemanticIndex(): void {
+  if (semanticLifecycle.signal.aborted) semanticLifecycle = new AbortController();
+}
+
+/** Test hook: forget decoded documents, baselines and cooldowns. */
+export function resetSemanticIndexState(): void {
+  stopSemanticIndex();
+  resumeSemanticIndex();
 }
 
 /** Test hook: wait for background indexing started by `semanticScoresFor`. */

@@ -12,7 +12,6 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   isPopulatedSheetValue,
-  applyFieldEdits,
   cardStateFields,
   createSheetContent,
   normalizeFieldEdits,
@@ -54,6 +53,7 @@ import { comparableFact, nameOverlaps } from "../../../../shared/src/features/ag
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { getSettings } from "./settings-store.js";
 import { listForbidden } from "./forbid-store.js";
+import { overlayWaitingCards } from "./pending-overlay.js";
 import {
   LORESMITH_CATEGORIES,
   composePrompt,
@@ -795,12 +795,12 @@ export async function runLoresmith(
     );
   const { categories: allowedCategories, tagToCategory } = configuredCategories(settings.placement);
   const hasCustomCategories = allowedCategories.length > LORESMITH_CATEGORIES.length;
-  // Overlay pending field edits for the prompt so backfill / consecutive runs don't re-suggest the same changes,
-  // while keeping `candidates` pointing at real stored content for `from` baseline diffs.
+  // The card this run folds into is laid over the text the model reads, so backfill and consecutive runs don't
+  // suggest its changes again; `candidates` keep the stored text for the `from` baselines. Other writers' cards are
+  // not laid over (H2-5.4 kept each writer's selection): Loresmith's edits come from the chat, and Review shows both.
   const promptCandidates = candidates.map((entry) => {
     const open = foldTarget(entry.id);
-    const pendingEdits = open ? normalizeFieldEdits(open.patch.fieldEdits) : [];
-    return pendingEdits.length > 0 ? { ...entry, content: applyFieldEdits(entry.content, pendingEdits) } : entry;
+    return open ? { ...entry, content: overlayWaitingCards(entry, [open]).content } : entry;
   });
 
   // Diff: one model call.

@@ -1615,7 +1615,11 @@ async function main() {
       lorebookId: "court",
       targetEntryId: "syliveera",
       entryName: "Syliveera",
-      patch: { fieldEdits: [{ field: "Role", from: "Knight", to: "Harbor Captain" }] },
+      // A card from before field edits also carries a fact (legacy `newFacts`): Apply adds it, so the prompt shows it.
+      patch: {
+        fieldEdits: [{ field: "Role", from: "Knight", to: "Harbor Captain" }],
+        newFacts: ["Syliveera keeps the harbor ledger."],
+      },
       source: "loresmith",
       chatId: "chat-c1",
     });
@@ -1667,6 +1671,7 @@ async function main() {
     assert.match(backfillSeenSystem, /chronicle/, "custom category passed to prompt");
     assert.match(backfillSeenUser, /<mode>backfill:/);
     assert.match(backfillSeenUser, /Role: Harbor Captain/, "pending Review edit overlaid onto backfill prompt");
+    assert.match(backfillSeenUser, /Syliveera keeps the harbor ledger\./u, "and a fact waiting on that card");
     assert.match(backfillSeenUser, /chronicle sheet: Era, Recorder/);
     assert.ok(
       backfillRes.run!.skipped.some((item) => item.why === "kept newer Currently during backfill"),

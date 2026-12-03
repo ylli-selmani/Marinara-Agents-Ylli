@@ -46,7 +46,11 @@ import { backgroundModelSignal, listLoresmithRuns, settledMessages, visibleMessa
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
 import { createProposal, fillContentHash, listProposals } from "./proposals-store.js";
 import { overlayWaitingCards, waitingCardsFor } from "./pending-overlay.js";
-import { comparableFact, nameOverlaps } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
+import {
+  comparableFact,
+  nameOverlaps,
+  sameEntityName,
+} from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 import { groundedSheetValue, recordRun, scribeSheetFields } from "./scribe-weaver.js";
 
 // ── Fill entry (D3b-2): one Scribe call completes one chosen entry from the sources the user ticks. ──
@@ -899,6 +903,17 @@ async function createFromFill(
   }
   const keys = [...gathered.subject.keys, ...(Array.isArray(patch.addKeys) ? (patch.addKeys as string[]) : [])];
   const description = create.description || (typeof patch.description === "string" ? patch.description : "");
+  // An entry of this name, or one a typed key names, marks the card a possible duplicate (Review links to it), as
+  // Loresmith's creates are. Exact names only: one that merely holds the other ("Hound Dog") stays a note in the dialog.
+  const books = new Set(ctx.compendium.lorebookIds);
+  const duplicate = ctx.payload.nodes.find(
+    (node) =>
+      node.nodeType === "lore" &&
+      books.has(node.lorebookId) &&
+      (sameEntityName(node.name, create.name) ||
+        node.keys.some((key) => sameEntityName(key, create.name)) ||
+        create.keys.some((key) => sameEntityName(key, node.name))),
+  );
   if (signal.aborted) return { status: "stopped", proposalId: null, detail: "Stopped" };
   const proposal = await createProposal(runtime.persistence.documents, {
     kind: "create_entry",
@@ -915,6 +930,7 @@ async function createFromFill(
     fill: true,
     compendiumId: ctx.compendium.id,
     chatId: null,
+    duplicateOfEntryId: duplicate?.id ?? null,
   });
   await record("done", left ? left.slice(2) : null, [proposal.id], skipped);
   runtime.logger.debug(

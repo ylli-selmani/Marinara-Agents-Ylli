@@ -853,6 +853,23 @@ async function main() {
       ["“Ferry Toll”, waiting in Review"],
     );
 
+    // An entry of the same name, or one a typed key names, marks the card a possible duplicate (Review links to it), as
+    // Loresmith's creates are; a name that only holds another one ("Mill" in "Old Mill") stays a note (H2-5.3).
+    fillAnswer = () => ({ fields: [{ field: template[0], value: "Watermill" }] });
+    for (const [name, keys] of [
+      ["old mill!", []],
+      ["Grain Store", ["Old Mill"]],
+      ["Mill", []],
+    ] as const) {
+      const job = await createJob(options({ model: true, create: create(name, { keys: [...keys] }) }));
+      assert.equal(job.proposalCount, 1, job.detail ?? "");
+    }
+    const duplicateOf = new Map((await pendingCreates()).map((card) => [card.entryName, card.duplicateOfEntryId]));
+    assert.deepEqual(
+      ["old mill!", "Grain Store", "Mill", "Ferry Inn"].map((name) => duplicateOf.get(name)),
+      ["mill", "mill", null, null],
+    );
+
     // Apply writes the entry.
     const created = await applyProposal(runtime, innCard.id);
     assert.equal(created.status, "applied");

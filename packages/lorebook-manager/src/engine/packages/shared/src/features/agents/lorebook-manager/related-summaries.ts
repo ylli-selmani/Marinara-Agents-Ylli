@@ -7,6 +7,7 @@
 import { entryNeedsGates, representedEntityRefs } from "./entity-ref.js";
 import { normalizePlacementSettings, resolveEntryPlacementGroup } from "./placement.js";
 import { LM_RELATIONS } from "./relations.js";
+import { summaryText, truncateText } from "./text-helpers.js";
 import type {
   LmEntryNode,
   LmGraphPayload,
@@ -92,17 +93,11 @@ function needsSatisfied(entry: LmEntryNode, active: ReadonlySet<string>): boolea
   return targets.length === 0 || (mode === "any" ? targets.some(activeTarget) : targets.every(activeTarget));
 }
 
+/** A child's summary line; a card stub's placeholder ("Linked lore entry for the X card") counts as none. */
 function descriptionText(raw: string, maxChars: number): string | null {
-  const collapsed = raw.replace(/\s+/gu, " ").trim();
+  const collapsed = summaryText(raw).replace(/\s+/gu, " ");
   if (!collapsed) return null;
-  let end = maxChars;
-  if (
-    end < collapsed.length &&
-    /[\uD800-\uDBFF]/u.test(collapsed[end - 1] ?? "") &&
-    /[\uDC00-\uDFFF]/u.test(collapsed[end] ?? "")
-  )
-    end -= 1;
-  return collapsed.length > end ? collapsed.slice(0, end).trimEnd() : collapsed;
+  return truncateText(collapsed, maxChars).trimEnd();
 }
 
 function categoryRank(placement: LmPlacementSettings, categoryId: string): number {

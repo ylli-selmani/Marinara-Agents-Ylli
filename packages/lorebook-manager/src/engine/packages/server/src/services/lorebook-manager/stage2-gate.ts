@@ -14,6 +14,7 @@ import type {
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { getSettings } from "./settings-store.js";
 import { composePrompt } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
+import { summaryText, truncateText } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 
 /** What the package asks the Engine for (its cap). The gate keeps well inside it with its own deadline. */
 export const LIVE_CONTRIBUTOR_TIMEOUT_MS = 5_000;
@@ -125,9 +126,10 @@ function orphanedByRejection(result: LmRetrievalResult, rejected: ReadonlySet<st
   return orphans;
 }
 
+/** The entry's own summary, else its text; a card stub's placeholder summary counts as none. */
 function summaryOf(item: LmRetrievalActivatedItem): string {
-  const text = (item.entry.description.trim() || item.entry.content.trim()).replace(/\s+/gu, " ");
-  return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS - 1)}…` : text;
+  const text = (summaryText(item.entry.description) || item.entry.content.trim()).replace(/\s+/gu, " ");
+  return text.length > SUMMARY_CHARS ? `${truncateText(text, SUMMARY_CHARS - 1)}…` : text;
 }
 
 // ── Verdict cache: Peek, the turn after it and every swipe of the same query get the same answer. ──

@@ -466,6 +466,40 @@ async function main() {
       "the old suggestion stays",
     );
 
+    // ── Apply keeps an entry at 12 keys: two cards, each within the limit alone, can't push it past (X11). ──
+    const keyCard = (patch: Record<string, unknown>) =>
+      createProposal(documents, {
+        kind: "update_entry",
+        lorebookId: "ninja",
+        targetEntryId: "rasengan",
+        entryName: "Rasengan",
+        patch,
+        reason: "Key limit",
+        source: "scribe_weaver",
+      });
+    entry("rasengan").keys = Array.from({ length: 11 }, (_item, index) => `Sphere ${index + 1}`);
+    const firstKey = await keyCard({ addKeys: ["Spiralling Sphere"] });
+    const secondKey = await keyCard({ addKeys: ["Rasengan"] });
+    await applyProposal(runtime, firstKey.id);
+    await applyProposal(runtime, secondKey.id);
+    assert.equal((entry("rasengan").keys as string[]).length, 12, "the second card's key doesn't fit");
+    assert.ok((entry("rasengan").keys as string[]).includes("Spiralling Sphere"));
+    assert.ok(!(entry("rasengan").keys as string[]).includes("Rasengan"));
+    // Counted after removals: swapping a key at 12 still works.
+    const swap = await keyCard({ removeKeys: ["Sphere 1"], addKeys: ["Rasengan"] });
+    await applyProposal(runtime, swap.id);
+    assert.equal((entry("rasengan").keys as string[]).length, 12);
+    assert.ok((entry("rasengan").keys as string[]).includes("Rasengan"), "a removal makes room");
+    // An entry past the limit by hand keeps its keys: the limit only stops additions.
+    entry("rasengan").keys = Array.from({ length: 14 }, (_item, index) => `Sphere ${index + 1}`);
+    const trim = await keyCard({ removeKeys: ["Sphere 1"], addKeys: ["Rasengan"] });
+    await applyProposal(runtime, trim.id);
+    assert.deepEqual(
+      entry("rasengan").keys,
+      Array.from({ length: 13 }, (_item, index) => `Sphere ${index + 2}`),
+      "one out, none added, none cut",
+    );
+
     // ── Deleting the Compendium takes its Scribe state along (the marker reads every state). ──
     assert.ok(await documents.getById("lorebook-manager", `scribe_state:${compendium.id}`), "state before");
     assert.ok(await documents.getById("lorebook-manager", `scribe_run:${compendium.id}`), "runs before");

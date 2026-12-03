@@ -334,6 +334,39 @@ function basicGroupingAndMaxChars() {
   );
 }
 
+// A card's linked entry starts with a placeholder summary; the writers treat it as none, and so does this block.
+function stubPlaceholderIsNoSummary() {
+  const entries = [
+    entry("anchor", { constant: true }),
+    entry("wren", {
+      name: "Wren",
+      family: "character",
+      description: "Linked lore entry for the Wren card",
+      content: "WREN BODY.",
+      relationships: { anchor: "member_of" },
+    }),
+    entry("dock", {
+      name: "Dock",
+      family: "location",
+      description: "Wooden piers.",
+      relationships: { anchor: "part_of" },
+    }),
+  ];
+  const result = run(entries, {
+    queryText: "anchor",
+    tokenBudget: 300,
+    relatedSummaries: summarySettings({ budgetPercent: 50, relations: ["part_of", "member_of"] }),
+    summaryPlacement: placement,
+  });
+  const content = result.activated.find((item) => item.entry.ref === "lore:anchor")?.injectedContent ?? "";
+  assert.match(content, /- Dock: Wooden piers\./u);
+  assert.ok(!content.includes("Linked lore entry"), "a placeholder is not a summary");
+  assert.ok(
+    !result.relatedSummaries?.parents.some((parent) => parent.lines.some((line) => line.childRef === "lore:wren")),
+    "the stub gets no line",
+  );
+}
+
 function finalizerRemovesLostParentAndFullChild() {
   const entries = [
     entry("anchor", { constant: true }),
@@ -624,6 +657,7 @@ function main() {
   parentBookRemainingCap();
   fullChildDropsItsSummary();
   basicGroupingAndMaxChars();
+  stubPlaceholderIsNoSummary();
   finalizerRemovesLostParentAndFullChild();
   finalizerRemovesWhenNeedsPrerequisiteDrops();
   protectionsSkipUnsafeChildren();

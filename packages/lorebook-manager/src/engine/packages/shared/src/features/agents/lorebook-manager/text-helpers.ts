@@ -4,8 +4,16 @@ export function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+/** At most `max` UTF-16 units, never ending on half of an emoji or another astral character. */
+export function truncateText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/u.test(text[max - 1] ?? "") ? max - 1 : max;
+  return text.slice(0, end);
+}
+
+/** A model's or person's text as one line: whitespace collapsed, trimmed, cut to `max`. */
 export const cleanText = (value: unknown, max: number): string =>
-  typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
+  typeof value === "string" ? truncateText(value.replace(/\s+/gu, " ").trim(), max) : "";
 
 /** The description a new linked lore entry (stub) starts with. Scribe treats it as blank. */
 export function stubPlaceholderDescription(name: string, kind: "card" | "persona"): string {

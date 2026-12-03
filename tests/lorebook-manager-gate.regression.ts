@@ -417,6 +417,23 @@ async function unitCases() {
     assert.doesNotMatch(prompts[0]!, /Harbor \|/u, "trusted hits are not sent");
     assert.match(prompts[0]!, /Gulls cry over the boats\./u, "the scene is sent");
 
+    // A card stub's placeholder summary is no summary: its row shows the entry's text. A cut row never splits an emoji.
+    const wren = item("wren", "Wren", ["semantic"]);
+    wren.entry = {
+      ...wren.entry,
+      description: "Linked lore entry for the Wren card",
+      content: "Wren keeps the lighthouse.",
+    };
+    const long = item("long", "Long", ["semantic"]);
+    long.entry = { ...long.entry, description: `${"a".repeat(238)}😀 and more` };
+    const sentBefore = prompts.length;
+    await runStage2Gate(librarian, stage1([wren, long]), context({ chatId: "stub-rows" }));
+    const rows = prompts[sentBefore]!;
+    assert.match(rows, /e1 \| Wren \| lore \| wren \| Wren keeps the lighthouse\./u);
+    assert.ok(!rows.includes("Linked lore entry"), "the placeholder isn't sent");
+    assert.ok(!/[\uD800-\uDBFF]/u.test(rows), "no half emoji");
+    assert.match(rows, /e2 \| Long \| lore \| long \| a{238}…/u, "cut before the emoji");
+
     // Legacy keep format with an unknown ID or non-string element fails open rather than dropping everything.
     reply = '{"keep": ["e1", "e9"]}';
     const legacyUnknown = await runStage2Gate(librarian, mixed, context({ chatId: "legacy-unknown" }));

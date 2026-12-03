@@ -12,6 +12,14 @@ import type {
   LorebookManagerDocumentStore,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
 import type { LmScribeRunRecord } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+import {
+  asRecord,
+  cleanText,
+  isStubPlaceholderDescription,
+  stubPlaceholderDescription,
+  summaryText,
+  truncateText,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/text-helpers.js";
 
 function memoryDocuments() {
   const docs = new Map<string, LorebookManagerDocumentRecord>();
@@ -81,7 +89,30 @@ async function runRecordsKeepTheNewest() {
   assert.equal(doc.updatedAt, scribeRun(21).at);
 }
 
+function textHelpers() {
+  const record = { a: 1 };
+  assert.equal(asRecord(record), record);
+  assert.deepEqual(asRecord(["a"]), {}, "an array is not a record");
+  assert.deepEqual(asRecord(null), {});
+
+  assert.equal(truncateText("abc", 5), "abc");
+  assert.equal(truncateText("abcdef", 3), "abc");
+  assert.equal(truncateText("ab😀", 3), "ab", "never half an emoji");
+  assert.equal(truncateText("ab😀", 4), "ab😀");
+  assert.equal(cleanText("  a \n\t b  ", 10), "a b");
+  assert.equal(cleanText(`${"x".repeat(9)}😀`, 10), "x".repeat(9), "model text is cut the same way");
+  assert.equal(cleanText(5, 3), "");
+
+  const stub = stubPlaceholderDescription("Wren", "card");
+  assert.equal(stub, "Linked lore entry for the Wren card");
+  assert.ok(isStubPlaceholderDescription(`  ${stubPlaceholderDescription("Ash", "persona")} `));
+  assert.ok(!isStubPlaceholderDescription("Linked lore entry for the Wren card, now written by hand."));
+  assert.equal(summaryText(stub), "", "a placeholder counts as no summary");
+  assert.equal(summaryText("  Keeps the lighthouse.  "), "Keeps the lighthouse.");
+}
+
 async function main() {
+  textHelpers();
   await runRecordsKeepTheNewest();
   console.log("lorebook-manager primitives regression passed");
 }

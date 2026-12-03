@@ -31,6 +31,7 @@ import type {
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import type { LorebookManagerDocumentStore, LorebookManagerRuntimeHost } from "./package-runtime.js";
 import { advanceScribeFill, scribeHash, scribeSettingsForProposal } from "./scribe-weaver.js";
+import { MAX_KEYS_TOTAL } from "./writer-helpers.js";
 
 /**
  * Suggested lorebook changes waiting in the Review tab. Loresmith and Scribe & Weaver write them when the chat's
@@ -153,7 +154,8 @@ function resolveScribeAdditions(
     }
   }
   if (Array.isArray(addKeys) || Array.isArray(removeKeys)) {
-    // Checked again against the entry as it is now: never its current name, and never its last key.
+    // Checked again against the entry as it is now: never its current name, never its last key, and no key past 12
+    // (two cards each within the limit could pass it together). An entry past 12 by hand keeps its keys.
     const removed = new Set(
       (Array.isArray(removeKeys) ? removeKeys : []).filter((key) => typeof key === "string").map(comparableFact),
     );
@@ -164,6 +166,7 @@ function resolveScribeAdditions(
     const keys = before.filter((key) => !removed.has(comparableFact(key)));
     const known = new Set(keys.map(comparableFact));
     for (const key of Array.isArray(addKeys) ? addKeys : []) {
+      if (keys.length >= MAX_KEYS_TOTAL) break;
       if (typeof key !== "string" || !comparableFact(key) || known.has(comparableFact(key))) continue;
       known.add(comparableFact(key));
       keys.push(key);

@@ -324,7 +324,8 @@ async function main() {
               { field: "Role", value: "Fae smith" },
               { field: "Bogus", value: "drop" },
             ],
-            keys: [],
+            // One name in three spellings is one key; the four kept are four different names.
+            keys: ["Brannoc", "brannoc", "BRANNOC!", "Smith", "the Smith", "Fae Smith"],
           },
           {
             name: "unseelie court",
@@ -375,7 +376,7 @@ async function main() {
     assert.equal(brannoc.lorebookId, "cast", "a character lands in the character book");
     assert.deepEqual(brannoc.patch, {
       content: "Role: Fae smith\nAffiliation: Court",
-      keys: ["Brannoc the Smith"],
+      keys: ["Brannoc", "Smith", "the Smith", "Fae Smith"],
       tag: "character",
     });
     assert.equal(brannoc.duplicateOfEntryId, null);

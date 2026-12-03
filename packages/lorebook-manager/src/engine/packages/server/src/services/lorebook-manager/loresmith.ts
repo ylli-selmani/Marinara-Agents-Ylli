@@ -1050,14 +1050,14 @@ export async function runLoresmith(
       skipped.push({ name, why: "already suggested" });
       continue;
     }
-    const keys = [
-      ...new Set(
-        (Array.isArray(item.keys) ? item.keys : [])
-          .map((key) => cleanText(key, 60))
-          .filter(Boolean)
-          .slice(0, 4),
-      ),
-    ];
+    // "Mira" and "mira!" are one key (Apply's rule), and the four kept are four different names.
+    const keys = (Array.isArray(item.keys) ? item.keys : [])
+      .map((key) => cleanText(key, 60))
+      .filter((key, index, all) => {
+        const comparable = comparableFact(key);
+        return comparable && all.findIndex((other) => comparableFact(other) === comparable) === index;
+      })
+      .slice(0, 4);
     const duplicate = loreEntries.find(
       (entry) =>
         sameName(entry.name, name) ||

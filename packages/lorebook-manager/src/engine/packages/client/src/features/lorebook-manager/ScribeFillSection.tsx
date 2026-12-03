@@ -202,11 +202,19 @@ export function ScribeFillSection({
     queryKey: ["lorebook-manager", "node-tool-job", jobId],
     queryFn: () => fetchNodeTool(jobId!),
     enabled: Boolean(jobId),
-    refetchInterval: (query) => (query.state.error || !running(query.state.data) ? false : 1500),
+    // A failed check (a network blip) keeps polling and keeps Stop; only a job the server no longer knows ends it, as in
+    // NodeToolsPanel. Stopping on any error re-enabled the run button while the server still wrote (H2-2).
+    refetchInterval: (query) =>
+      query.state.error instanceof NodeToolJobMissingError
+        ? false
+        : !query.state.data || running(query.state.data)
+          ? 1500
+          : false,
     retry: false,
   });
   const job = jobQuery.data;
-  const jobRunning = running(job) && !jobQuery.isError;
+  const jobGone = jobQuery.error instanceof NodeToolJobMissingError;
+  const jobRunning = running(job) && !jobGone;
   const busy = jobRunning || changing;
   const showingResult = Boolean(resultId);
   const planQuery = useQuery({
@@ -249,6 +257,9 @@ export function ScribeFillSection({
     else setUseModel(false);
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.scribeRuns });
+    // As NodeToolsPanel does: a fill changes what the Graph counts as waiting and as not tidied.
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] });
   }, [job, queryClient]);
   const resultQuery = useQuery({
     queryKey: ["lorebook-manager", "scribe-fill-result", resultId],
@@ -257,7 +268,6 @@ export function ScribeFillSection({
     staleTime: 0,
   });
   const result = resultQuery.data ?? null;
-  const jobGone = jobQuery.error instanceof NodeToolJobMissingError;
   const source = (key: "chat" | "model") => plan?.sources.find((item) => item.key === key);
 
   const start = async (runInput = input, redo = false) => {
@@ -545,7 +555,7 @@ export function ScribeFillSection({
         <p role="alert">
           {jobGone
             ? "The server no longer knows this job (it restarted?). Anything it made is in Review."
-            : `Could not check the job: ${jobQuery.error.message}`}
+            : `Could not check the job (${jobQuery.error.message}); still trying.`}
         </p>
       ) : null}
       {error ? <p role="alert">{error}</p> : null}

@@ -218,6 +218,13 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode }: A
     setSelectedChatId(preferred?.chatId ?? null);
   }, [chats, currentChatId, selectedChatId]);
 
+  // Until a chat button is clicked, the list follows the open chat: switching chats moves it along (it stuck on the
+  // old chat when both had runs).
+  useEffect(() => {
+    if (pickedChat || !currentChatId || !chats.some((chat) => chat.chatId === currentChatId)) return;
+    setSelectedChatId(currentChatId);
+  }, [chats, currentChatId, pickedChat]);
+
   const selected = chats.find((chat) => chat.chatId === selectedChatId) ?? null;
 
   return (

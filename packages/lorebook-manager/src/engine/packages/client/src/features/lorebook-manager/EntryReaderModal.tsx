@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { parseRelationshipValue } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { toast } from "sonner";
-import { getHostComponents } from "./host-components";
+import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 import { ScribeFillSection, scribeFormValues, type ScribeResult } from "./ScribeFillSection";
 
 const SELECTIVE_LOGIC_OPTIONS = [
@@ -193,6 +193,34 @@ function useScribeForm(form: {
     setResult(null);
   };
   return { result, deciding, handleResult, kept, decide, reset };
+}
+
+/**
+ * Every way out of an entry window (Escape, X, the backdrop, the host Modal's close): never while it saves or the
+ * Scribe writes, and unsaved text goes only after a yes. The parents leave Escape to this (H2-2, 2026-12-03: the
+ * Graph's own Escape closed a window mid-save).
+ */
+function useGuardedClose(onClose: () => void, blocked: boolean, dirty: boolean): () => void {
+  const confirming = useRef(false);
+  return useCallback(() => {
+    if (blocked || confirming.current) return;
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    confirming.current = true;
+    void confirmWithHostOrBrowser({
+      title: "Discard your changes?",
+      message: "What you typed here isn't saved yet.",
+      confirmLabel: "Discard",
+    })
+      .then((ok) => {
+        if (ok) onClose();
+      })
+      .finally(() => {
+        confirming.current = false;
+      });
+  }, [onClose, blocked, dirty]);
 }
 
 /**
@@ -389,29 +417,6 @@ export function EntryReaderModal({
 
   const HostModal = getHostComponents().Modal;
 
-  useEffect(() => {
-    if (!node || HostModal) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [HostModal, node, onClose, busy]);
-
-  if (!node || typeof document === "undefined") return null;
-
-  const isLore = node.nodeType === "lore";
-  const lorebookId = node.nodeType === "lore" ? node.lorebookId : node.nodeType === "lorebook" ? node.id : null;
-  const editTagOptions = buildTagPresetOptions(placementGroups);
-  const editFirstTag = tag.split(",")[0]?.trim().toLowerCase() ?? "";
-  const editResolvedFamily = isLore ? classifyEntryWithFallback(tag, node.lorebookCategory).family : null;
-  const editCustomSheet = editFirstTag && sheetOverrides?.[editFirstTag]?.length ? editFirstTag : null;
-  const editTemplateKey = editCustomSheet ?? editResolvedFamily;
-  const editTemplateFields = editTemplateKey ? sheetFields(editTemplateKey, sheetOverrides) : [];
-
   const draft = {
     ...placement,
     name,
@@ -426,6 +431,30 @@ export function EntryReaderModal({
     selectiveLogic,
   };
   const hasUnsavedChanges = Object.entries(draft).some(([key, value]) => value !== baselineRef.current[key]);
+  const requestClose = useGuardedClose(onClose, busy, mode === "edit" && hasUnsavedChanges);
+
+  useEffect(() => {
+    if (!node || HostModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        requestClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [HostModal, node, requestClose]);
+
+  if (!node || typeof document === "undefined") return null;
+
+  const isLore = node.nodeType === "lore";
+  const lorebookId = node.nodeType === "lore" ? node.lorebookId : node.nodeType === "lorebook" ? node.id : null;
+  const editTagOptions = buildTagPresetOptions(placementGroups);
+  const editFirstTag = tag.split(",")[0]?.trim().toLowerCase() ?? "";
+  const editResolvedFamily = isLore ? classifyEntryWithFallback(tag, node.lorebookCategory).family : null;
+  const editCustomSheet = editFirstTag && sheetOverrides?.[editFirstTag]?.length ? editFirstTag : null;
+  const editTemplateKey = editCustomSheet ?? editResolvedFamily;
+  const editTemplateFields = editTemplateKey ? sheetFields(editTemplateKey, sheetOverrides) : [];
 
   const handleTransfer = async (operation: "move" | "copy") => {
     if (
@@ -949,9 +978,7 @@ export function EntryReaderModal({
     return (
       <HostModal
         open
-        onClose={() => {
-          if (!busy) onClose();
-        }}
+        onClose={requestClose}
         title={node.name}
         width="max-w-2xl"
         mobileFullscreen
@@ -973,7 +1000,7 @@ export function EntryReaderModal({
       style={{ zIndex: 1100 }}
       className="fixed inset-0 flex items-center justify-center bg-black/60 p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div
@@ -994,7 +1021,7 @@ export function EntryReaderModal({
               aria-label="Close"
               className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
               disabled={busy}
-              onClick={onClose}
+              onClick={requestClose}
             >
               <X size="0.875rem" />
             </button>
@@ -1084,18 +1111,20 @@ export function CreateEntryModal({
   }, [open, defaultLorebookId, lorebooks]);
 
   const HostModal = getHostComponents().Modal;
+  const typedSomething = [name, keysText, secondaryKeysText, description, content].some((text) => text.trim());
+  const requestClose = useGuardedClose(onClose, blocked, typedSomething || Boolean(scribe.result));
 
   useEffect(() => {
     if (!open || HostModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !blocked) {
+      if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        requestClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [HostModal, onClose, open, blocked]);
+  }, [HostModal, open, requestClose]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -1163,7 +1192,7 @@ export function CreateEntryModal({
           <span className="block font-medium text-[var(--muted-foreground)]">Lorebook</span>
           <LmSelect
             label="Target lorebook"
-            disabled={saving}
+            disabled={blocked}
             value={lorebookId}
             onChange={setLorebookId}
             className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
@@ -1174,7 +1203,7 @@ export function CreateEntryModal({
           <span className="block font-medium text-[var(--muted-foreground)]">Name</span>
           <input
             type="text"
-            disabled={saving}
+            disabled={blocked}
             value={name}
             placeholder="e.g. North Harbor"
             onChange={(event) => setName(event.target.value)}
@@ -1189,7 +1218,7 @@ export function CreateEntryModal({
           <div className="flex gap-1.5">
             <LmSelect
               label="Tag preset"
-              disabled={saving}
+              disabled={blocked}
               value={createTagOptions.some((p) => p.value === tag) ? tag : "__custom__"}
               onChange={(nextValue) => {
                 if (nextValue !== "__custom__") setTag(nextValue);
@@ -1203,7 +1232,7 @@ export function CreateEntryModal({
             <input
               type="text"
               aria-label="Custom tag"
-              disabled={saving}
+              disabled={blocked}
               value={tag}
               placeholder="custom tag…"
               onChange={(event) => setTag(event.target.value)}
@@ -1215,7 +1244,7 @@ export function CreateEntryModal({
           {templateFields.length > 0 ? (
             <button
               type="button"
-              disabled={saving}
+              disabled={blocked}
               onClick={handleApplyTemplate}
               className="mari-chrome-control mari-chrome-control--small"
             >
@@ -1230,7 +1259,7 @@ export function CreateEntryModal({
           <span className="block font-medium text-[var(--muted-foreground)]">Primary keywords (comma-separated)</span>
           <input
             type="text"
-            disabled={saving}
+            disabled={blocked}
             value={keysText}
             onChange={(event) => setKeysText(event.target.value)}
             className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
@@ -1240,7 +1269,7 @@ export function CreateEntryModal({
           <span className="block font-medium text-[var(--muted-foreground)]">Secondary keywords (comma-separated)</span>
           <input
             type="text"
-            disabled={saving}
+            disabled={blocked}
             value={secondaryKeysText}
             onChange={(event) => setSecondaryKeysText(event.target.value)}
             className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
@@ -1252,7 +1281,7 @@ export function CreateEntryModal({
         <label className="flex items-center gap-1.5 pt-4">
           <input
             type="checkbox"
-            disabled={saving}
+            disabled={blocked}
             checked={selective}
             onChange={(event) => setSelective(event.target.checked)}
           />
@@ -1275,19 +1304,19 @@ export function CreateEntryModal({
         <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
         <textarea
           rows={2}
-          disabled={saving}
+          disabled={blocked}
           value={description}
           onChange={(event) => setDescription(event.target.value)}
           className="mari-chrome-field w-full rounded p-2 text-xs"
         />
       </label>
 
-      <EntryPlacementFields value={placement} onChange={setPlacement} disabled={saving} />
+      <EntryPlacementFields value={placement} onChange={setPlacement} disabled={blocked} />
       <label className="block space-y-1">
         <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
         <textarea
           rows={6}
-          disabled={saving}
+          disabled={blocked}
           value={content}
           onChange={(event) => setContent(event.target.value)}
           className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed"
@@ -1333,7 +1362,7 @@ export function CreateEntryModal({
           <label className="flex items-center gap-1.5">
             <input
               type="checkbox"
-              disabled={saving}
+              disabled={blocked}
               checked={enabled}
               onChange={(event) => setEnabled(event.target.checked)}
             />
@@ -1342,7 +1371,7 @@ export function CreateEntryModal({
           <label className="flex items-center gap-1.5">
             <input
               type="checkbox"
-              disabled={saving}
+              disabled={blocked}
               checked={constant}
               onChange={(event) => setConstant(event.target.checked)}
             />
@@ -1378,7 +1407,7 @@ export function CreateEntryModal({
     return (
       <HostModal
         open
-        onClose={() => !blocked && onClose()}
+        onClose={requestClose}
         title="New Lorebook Entry"
         width="max-w-2xl"
         mobileFullscreen
@@ -1393,7 +1422,7 @@ export function CreateEntryModal({
       style={{ zIndex: 1100 }}
       className="fixed inset-0 flex items-center justify-center bg-black/60 p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !blocked) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div
@@ -1408,7 +1437,8 @@ export function CreateEntryModal({
             type="button"
             aria-label="Close"
             className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-            onClick={() => !blocked && onClose()}
+            disabled={blocked}
+            onClick={requestClose}
           >
             <X size="0.875rem" />
           </button>

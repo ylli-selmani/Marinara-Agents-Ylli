@@ -124,7 +124,8 @@ export function NodeToolsPanel({
     queryKey: activeKey,
     queryFn: fetchActiveNodeTool,
     enabled: open,
-    refetchInterval: open ? 2500 : false,
+    // Fast while a job runs, slow otherwise: it only notices a job started from another window.
+    refetchInterval: (query) => (!open ? false : running(query.state.data ?? undefined) ? 2500 : 10_000),
     retry: false,
   });
   const jobQuery = useQuery({
@@ -183,6 +184,7 @@ export function NodeToolsPanel({
   useEffect(() => {
     setUseModel(false);
     setReplaceFilled(false);
+    setError(null); // The last entry's error isn't this one's.
   }, [rootRef]);
   const updateFillPrefs = (next: Partial<FillPrefs>) => {
     const merged = { ...fillPrefs, ...next };

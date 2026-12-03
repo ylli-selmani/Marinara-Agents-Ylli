@@ -533,6 +533,11 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
         isBoundHere ? target.id : null,
       );
       queryClient.setQueryData(lmQueryKeys.chatBinding(chatId), updated);
+      // As ChatSettingsPanel's binding does, plus the open plans (they list the bound chats).
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.loresmithBackfill(chatId) });
+      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+      void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "node-tool-plan"] });
+      void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-fill-plan"] });
       toast.success(
         isBoundHere
           ? `Unbound "${target.name}" from ${props.chatName || "this chat"}`

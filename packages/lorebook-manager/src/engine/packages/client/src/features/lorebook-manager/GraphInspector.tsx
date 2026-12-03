@@ -797,6 +797,8 @@ export function GraphInspector({
     if (!editingLink) return;
     if (editingLink.needsSide === "both") return;
     const { sourceRef, targetRef, relation } = editingLink;
+    // A second click while the first save runs would write from the same stale relationships (H2-2).
+    if (savingRefs.has(sourceRef) || savingRefs.has(targetRef)) return;
     const sourceNode = allNodesByRef.get(sourceRef);
     const targetNode = allNodesByRef.get(targetRef);
     const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
@@ -823,6 +825,8 @@ export function GraphInspector({
   const handleFlipEditedLink = async () => {
     if (!editingLink) return;
     const { sourceRef, targetRef, relation } = editingLink;
+    // Two saves in a row: a double click would interleave them from stale relationships and could drop the link.
+    if (savingRefs.has(sourceRef) || savingRefs.has(targetRef)) return;
     const sourceNode = allNodesByRef.get(sourceRef);
     const targetNode = allNodesByRef.get(targetRef);
     const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;

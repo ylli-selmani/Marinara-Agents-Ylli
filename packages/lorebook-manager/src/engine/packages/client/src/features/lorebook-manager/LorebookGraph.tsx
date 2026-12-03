@@ -929,13 +929,11 @@ export function LorebookGraph({
   }, [selectedNodeRef]);
 
   useEffect(() => {
-    if (!readerState && !showLegend && !showGraphOptions && !expanded && !bulkSelectedRefs.size && !selectMode) return;
+    // An open entry window owns Escape (it won't close mid-save, and asks before dropping unsaved edits).
+    if (readerState || (!showLegend && !showGraphOptions && !expanded && !bulkSelectedRefs.size && !selectMode)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || document.querySelector("[data-lm-linked-entry-modal]")) return;
-      if (readerState) {
-        event.preventDefault();
-        setReaderState(null);
-      } else if (showLegend) {
+      if (showLegend) {
         event.preventDefault();
         setShowLegend(false);
       } else if (showGraphOptions) {

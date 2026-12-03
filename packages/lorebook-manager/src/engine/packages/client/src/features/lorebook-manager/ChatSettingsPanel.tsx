@@ -53,6 +53,9 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
       queryClient.setQueryData(lmQueryKeys.chatBinding(chatId), updated);
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.loresmithBackfill(chatId) });
       void queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+      // The open plans list the bound chats.
+      void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "node-tool-plan"] });
+      void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-fill-plan"] });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update chat Compendium");
     } finally {

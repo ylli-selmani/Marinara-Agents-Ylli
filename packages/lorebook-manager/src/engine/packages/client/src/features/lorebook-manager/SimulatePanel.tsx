@@ -148,19 +148,8 @@ export function SimulatePanel({
   const [presetOutlets, setPresetOutlets] = useState("");
   const [placementView, setPlacementView] = useState(false);
   const [showSuppressed, setShowSuppressed] = useState(true);
+  // The entry window owns its own Escape (EntryReaderModal's useGuardedClose).
   const [readerState, setReaderState] = useState<{ ref: string; mode: "read" | "edit" } | null>(null);
-
-  useEffect(() => {
-    if (!readerState) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setReaderState(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [readerState]);
 
   const characterCards = useMemo(
     () =>

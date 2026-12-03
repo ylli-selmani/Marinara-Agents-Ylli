@@ -3,7 +3,9 @@ import {
   asRecord,
   cleanText,
   summaryText,
+  truncateText,
 } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
+import { cardFields } from "./card-fields.js";
 import {
   isStubRelationships,
   parseEntityRef,
@@ -226,46 +228,12 @@ export function createFillRoot(
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/**
- * A card's or persona's text for a fill, from an allowlist only: name, description, personality, scenario and the
- * appearance/backstory extensions (V1 or V2 `data.data`), or a persona's description and appearance. System prompts,
- * post-history instructions, creator notes, embedded lorebooks, greetings and example messages never reach the model.
- */
+/** A card's or persona's text for a fill: `cardFields`' allowlist, each field cut to its prompt budget. */
 export function cardSourceText(rawData: unknown, kind: "char" | "persona"): string {
-  // The Engine returns a card fetched by id with its data still as JSON text.
-  let parsed = rawData;
-  if (typeof rawData === "string") {
-    try {
-      parsed = JSON.parse(rawData);
-    } catch {
-      return "";
-    }
-  }
-  const top = asRecord(parsed);
-  const inner = asRecord(top.data);
-  const source = kind === "char" && Object.keys(inner).length > 0 ? inner : top;
-  const pick = (field: string) => str(source[field]);
-  const extensions = asRecord(source.extensions);
-  const fields: Array<[string, string]> =
-    kind === "char"
-      ? [
-          ["Name", pick("name")],
-          ["Description", pick("description")],
-          ["Personality", pick("personality")],
-          ["Scenario", pick("scenario")],
-          ["Appearance", str(extensions.appearance)],
-          ["Backstory", str(extensions.backstory)],
-        ]
-      : [
-          ["Name", pick("name")],
-          ["Description", pick("description")],
-          ["Appearance", pick("appearance")],
-        ];
-  const lines = fields
-    .filter(([, value]) => value)
-    .map(([label, value]) => `${label}: ${value.slice(0, CARD_FIELD_CHARS)}`);
+  const { fields } = cardFields(rawData, kind);
   // A card with nothing but a name says nothing a fill can use.
-  return lines.some((line) => !line.startsWith("Name: ")) ? lines.join("\n") : "";
+  if (!fields.some((field) => field.label !== "Name")) return "";
+  return fields.map((field) => `${field.label}: ${truncateText(field.value, CARD_FIELD_CHARS)}`).join("\n");
 }
 
 /** The entry's name and keys in a chat message: the graph's terms, with the chat's shorter limits. */

@@ -4,6 +4,45 @@ export function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+/** Like {@link asRecord}, but also reads JSON text: the Engine returns some rows' data still serialised. */
+export function asJsonRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") {
+    try {
+      return asRecord(JSON.parse(value) as unknown);
+    } catch {
+      return {};
+    }
+  }
+  return asRecord(value);
+}
+
+/** The non-blank strings of an array, trimmed. */
+export function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((s) => s.trim());
+}
+
+/** A list stored as an array, as JSON text, or as comma-separated text. */
+export function parseStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) return asStringArray(value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) return asStringArray(parsed);
+    } catch {
+      return trimmed
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

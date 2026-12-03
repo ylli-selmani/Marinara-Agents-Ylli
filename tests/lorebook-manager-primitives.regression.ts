@@ -11,7 +11,13 @@ import type {
   LorebookManagerDocumentRecord,
   LorebookManagerDocumentStore,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
-import type { LmScribeRunRecord } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+import type {
+  LmEntityNode,
+  LmScribeRunRecord,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
+import { buildLorebookManagerGraph } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
+import { cardSourceText } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/fill-entry.js";
+import type { LorebookManagerRuntimeHost } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
 import {
   asRecord,
   cleanText,
@@ -111,8 +117,53 @@ function textHelpers() {
   assert.equal(summaryText("  Keeps the lighthouse.  "), "Keeps the lighthouse.");
 }
 
+// The graph and Fill read a card one way (H2-5.5): a V2 card's data block only (its top level is a V1 copy the card
+// editor never shows, D3b-2), names and aliases from anywhere, and a persona's comment for mentions only.
+async function cardsReadOneWay() {
+  const wren = {
+    description: "TOP COPY",
+    extensions: { backstory: "TOP BACKSTORY" },
+    nameAliases: ["Wrenna"],
+    data: { name: "Wren", personality: "Kind", extensions: { appearance: "Freckles", nameAliases: ["Little Wren"] } },
+  };
+  const ilsa = JSON.stringify({ name: "Ilsa", description: "A ferrywoman.", nameAliases: "Ils, Ferry" });
+  const me = { name: "Me", description: "The player.", appearance: "Tall", comment: "Main persona" };
+  const runtime = {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    resources: {
+      async listLorebooks() {
+        return [];
+      },
+      async listCharacters() {
+        return [
+          { id: "wren", data: wren },
+          { id: "ilsa", data: ilsa },
+        ];
+      },
+      async listPersonas() {
+        return [{ id: "me", data: me }];
+      },
+    },
+  } as unknown as LorebookManagerRuntimeHost;
+  const { payload, scanTextByRef } = await buildLorebookManagerGraph({}, runtime);
+  const node = (ref: string) => payload.nodes.find((item) => item.ref === ref) as LmEntityNode;
+
+  assert.equal(node("char:wren").name, "Wren");
+  assert.equal(node("char:wren").description, "", "the V1 copy's summary is not the card's");
+  assert.deepEqual([...node("char:wren").aliases].sort(), ["Little Wren", "Wrenna"]);
+  assert.equal(scanTextByRef.get("char:wren"), "Kind\nFreckles", "the graph scans what a fill reads");
+  assert.equal(cardSourceText(wren, "char"), "Name: Wren\nPersonality: Kind\nAppearance: Freckles");
+
+  assert.equal(node("char:ilsa").description, "A ferrywoman.", "a flat card as JSON text");
+  assert.deepEqual(node("char:ilsa").aliases, ["Ils", "Ferry"]);
+
+  assert.equal(scanTextByRef.get("persona:me"), "The player.\nTall\nMain persona", "a comment helps find mentions");
+  assert.equal(cardSourceText(me, "persona"), "Name: Me\nDescription: The player.\nAppearance: Tall", "never sent");
+}
+
 async function main() {
   textHelpers();
+  await cardsReadOneWay();
   await runRecordsKeepTheNewest();
   console.log("lorebook-manager primitives regression passed");
 }

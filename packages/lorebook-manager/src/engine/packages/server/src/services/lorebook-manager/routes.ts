@@ -68,51 +68,15 @@ import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { forbidProposal, listForbidden, unforbidName } from "./forbid-store.js";
 import { getSettings, resetSettings, saveSettings, type SaveSettingsInput } from "./settings-store.js";
 import { entryVectorSource, indexLorebooks, semanticScoresFor, type EntryVectorSource } from "./semantic-index.js";
-
-function asJsonRecord(value: unknown): Record<string, unknown> {
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return {};
-    }
-  }
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return {};
-}
+import { cardFields } from "./card-fields.js";
+import {
+  asJsonRecord,
+  asStringArray,
+  parseStringArray,
+} from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
-}
-
-function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    .map((s) => s.trim());
-}
-
-function parseStringArray(value: unknown): string[] {
-  if (Array.isArray(value)) return asStringArray(value);
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return [];
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) return asStringArray(parsed);
-    } catch {
-      return trimmed
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean);
-    }
-  }
-  return [];
 }
 
 function parseFilterMode(value: unknown): LorebookFilterMode {
@@ -147,53 +111,6 @@ function parseRelationships(value: unknown): Record<string, string> {
     }
   }
   return result;
-}
-
-function extractCharacterFields(rawData: unknown): {
-  name: string;
-  description: string;
-  aliases: string[];
-  scanText: string;
-} {
-  const top = asJsonRecord(rawData);
-  const inner = asJsonRecord(top.data);
-  const source = Object.keys(inner).length > 0 ? inner : top;
-  const extensions = asJsonRecord(source.extensions ?? top.extensions);
-  const name = asString(source.name, asString(top.name, "Unnamed character")).trim() || "Unnamed character";
-  const description = asString(source.description, asString(top.description)).trim();
-  const aliases = [
-    ...parseStringArray(source.nameAliases),
-    ...parseStringArray(top.nameAliases),
-    ...parseStringArray(extensions.nameAliases),
-  ];
-  const scanText = [
-    description,
-    asString(source.personality),
-    asString(source.scenario),
-    asString(extensions.backstory),
-    asString(extensions.appearance),
-  ]
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join("\n");
-  return { name, description, aliases: [...new Set(aliases)], scanText };
-}
-
-function extractPersonaFields(rawData: unknown): {
-  name: string;
-  description: string;
-  aliases: string[];
-  scanText: string;
-} {
-  const source = asJsonRecord(rawData);
-  const name = asString(source.name, "Unnamed persona").trim() || "Unnamed persona";
-  const description = asString(source.description).trim();
-  const aliases = parseStringArray(source.nameAliases);
-  const scanText = [description, asString(source.appearance), asString(source.comment)]
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join("\n");
-  return { name, description, aliases: [...new Set(aliases)], scanText };
 }
 
 function parseLorebookIdsQuery(rawQuery: unknown): ReadonlySet<string> | null {
@@ -348,14 +265,14 @@ export async function buildLorebookManagerGraph(
   const characterNodes: LmEntityNode[] = rawCharacters
     .filter((row) => requestedCharacterIds == null || requestedCharacterIds.has(row.id))
     .map((row) => {
-      const fields = extractCharacterFields(row.data);
+      const fields = cardFields(row.data, "char");
       const ref = formatEntityRef("char", row.id);
       if (fields.scanText) extraScanTextByRef.set(ref, fields.scanText);
       return {
         nodeType: "character",
         ref,
         id: row.id,
-        name: fields.name,
+        name: fields.name || "Unnamed character",
         description: fields.description,
         aliases: fields.aliases,
         family: "character",
@@ -365,14 +282,14 @@ export async function buildLorebookManagerGraph(
   const personaNodes: LmEntityNode[] = rawPersonas
     .filter((row) => requestedPersonaIds == null || requestedPersonaIds.has(row.id))
     .map((row) => {
-      const fields = extractPersonaFields(row.data);
+      const fields = cardFields(row.data, "persona");
       const ref = formatEntityRef("persona", row.id);
       if (fields.scanText) extraScanTextByRef.set(ref, fields.scanText);
       return {
         nodeType: "persona",
         ref,
         id: row.id,
-        name: fields.name,
+        name: fields.name || "Unnamed persona",
         description: fields.description,
         aliases: fields.aliases,
         family: "character",

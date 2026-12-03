@@ -17,6 +17,7 @@ import {
   startNodeTool,
   stopNodeTool,
 } from "./api";
+import { rememberFillSources, savedFillSources, type FillSources } from "./fill-sources";
 
 // Inspector actions and LoresmithActivity's job card supply the existing chrome and progress pattern.
 const running = (job: LmNodeToolJob | undefined) => job?.status === "running" || job?.status === "queued";
@@ -42,34 +43,6 @@ const TOOL_LABELS: Record<LmNodeToolMode, string> = {
   duo: "Tidy & link",
   fill: "Fill entry",
 };
-
-// Fill entry's source choices per Compendium, like LinkedEntryModal's remembered book. Outside knowledge and Replace
-// filled lines are asked per run and never remembered.
-interface FillPrefs {
-  card: boolean | null;
-  chat: boolean | null;
-  chatId: string | null;
-}
-const fillPrefsKey = (compendiumId: string) => `lm-fill-sources:${compendiumId}`;
-function savedFillPrefs(compendiumId: string): FillPrefs {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(fillPrefsKey(compendiumId)) ?? "{}") as Partial<FillPrefs>;
-    return {
-      card: typeof raw.card === "boolean" ? raw.card : null,
-      chat: typeof raw.chat === "boolean" ? raw.chat : null,
-      chatId: typeof raw.chatId === "string" ? raw.chatId : null,
-    };
-  } catch {
-    return { card: null, chat: null, chatId: null };
-  }
-}
-function rememberFillPrefs(compendiumId: string, prefs: FillPrefs): void {
-  try {
-    window.localStorage.setItem(fillPrefsKey(compendiumId), JSON.stringify(prefs));
-  } catch {
-    /* The choice still holds while the panel is open. */
-  }
-}
 
 const SOURCE_LABELS: Record<LmFillSourceKey, string> = {
   card: "Card / Persona data",
@@ -110,7 +83,7 @@ export function NodeToolsPanel({
   const [mode, setMode] = useState<LmNodeToolMode>("weaver");
   const [includeNeighbors, setIncludeNeighbors] = useState(false);
   const [neighboursPerCall, setNeighboursPerCall] = useState(5);
-  const [fillPrefs, setFillPrefs] = useState(() => savedFillPrefs(compendiumId));
+  const [fillPrefs, setFillPrefs] = useState(() => savedFillSources(compendiumId));
   const [useModel, setUseModel] = useState(false);
   const [replaceFilled, setReplaceFilled] = useState(false);
   // The last fill plan, for the source defaults; tied to its entry so a late answer for another one is ignored.
@@ -186,11 +159,8 @@ export function NodeToolsPanel({
     setReplaceFilled(false);
     setError(null); // The last entry's error isn't this one's.
   }, [rootRef]);
-  const updateFillPrefs = (next: Partial<FillPrefs>) => {
-    const merged = { ...fillPrefs, ...next };
-    setFillPrefs(merged);
-    rememberFillPrefs(compendiumId, merged);
-  };
+  // Merged with what is saved, so a chat picked in the Scribe meanwhile is kept (`fill-sources.ts`).
+  const updateFillPrefs = (next: Partial<FillSources>) => setFillPrefs(rememberFillSources(compendiumId, next));
   const sourceState = (key: LmFillSourceKey) => planQuery.data?.fill?.sources.find((source) => source.key === key);
   const finished = useRef<string | null>(null);
   useEffect(() => {

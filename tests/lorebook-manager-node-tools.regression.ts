@@ -9,6 +9,10 @@ import {
   NodeToolJobMissingError,
 } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/api.js";
 import {
+  rememberFillSources,
+  savedFillSources,
+} from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/fill-sources.js";
+import {
   CompendiumStoreError,
   LOREBOOK_MANAGER_PACKAGE_ID,
   createCompendium,
@@ -234,7 +238,45 @@ function captureRoutes() {
   return { app, call };
 }
 
+// Fill entry (card, chat) and the Scribe (chat) keep their source choices in one place per Compendium (H2-5.5): each
+// write keeps what the other saved, so picking a chat in the Scribe never forgets Fill entry's card choice.
+function fillSourceChoices() {
+  const store = new Map<string, string>();
+  const host = globalThis as { window?: unknown };
+  host.window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    },
+  };
+  try {
+    assert.deepEqual(savedFillSources("c1"), { card: null, chat: null, chatId: null }, "nothing saved yet");
+    rememberFillSources("c1", { card: false });
+    assert.deepEqual(rememberFillSources("c1", { chat: true, chatId: "chat-2" }), {
+      card: false,
+      chat: true,
+      chatId: "chat-2",
+    });
+    rememberFillSources("c1", { chat: false });
+    assert.deepEqual(
+      savedFillSources("c1"),
+      { card: false, chat: false, chatId: "chat-2" },
+      "only the choice given changes",
+    );
+    assert.deepEqual(savedFillSources("c2"), { card: null, chat: null, chatId: null }, "per Compendium");
+    store.set("lm-fill-sources:c3", "{not json");
+    assert.deepEqual(
+      rememberFillSources("c3", { card: true }),
+      { card: true, chat: null, chatId: null },
+      "a broken save",
+    );
+  } finally {
+    delete host.window;
+  }
+}
+
 async function main() {
+  fillSourceChoices();
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async () => new Response('{"error":"Temporary failure"}', { status: 503 });

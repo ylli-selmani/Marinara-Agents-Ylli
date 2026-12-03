@@ -27,6 +27,7 @@ import {
   startNodeTool,
   stopNodeTool,
 } from "./api";
+import { rememberFillSources, savedFillSources } from "./fill-sources";
 
 // Write with the Scribe (D3b-4), in New entry (creates the entry) and Edit entry (fills the saved one). Same job as
 // Fill entry in Node tools, plus what only a person can give: instructions, a draft (New entry's Content) and picked
@@ -54,19 +55,6 @@ const REMOVE_BUTTON =
   "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--destructive)]/15 hover:text-[var(--destructive)] disabled:opacity-50 max-md:-my-2 max-md:h-11 max-md:w-11";
 
 const running = (job: LmNodeToolJob | undefined) => job?.status === "running" || job?.status === "queued";
-const chatPrefKey = (compendiumId: string) => `lm-fill-sources:${compendiumId}`;
-function savedChat(compendiumId: string): { chat: boolean | null; chatId: string | null } {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(chatPrefKey(compendiumId)) ?? "{}") as Record<string, unknown>;
-    return {
-      chat: typeof raw.chat === "boolean" ? raw.chat : null,
-      chatId: typeof raw.chatId === "string" ? raw.chatId : null,
-    };
-  } catch {
-    return { chat: null, chatId: null };
-  }
-}
-
 type SectionTarget = { mode: "create"; create: LmFillCreate; draft: string } | { mode: "edit"; rootRef: string };
 
 /** What the form does with a result: "kept" after the form saved it, "redo" to write again, "discard" to drop it. */
@@ -155,7 +143,7 @@ export function ScribeFillSection({
 }) {
   const queryClient = useQueryClient();
   const PickerListField = getHostComponents().PickerListField;
-  const [saved] = useState(() => savedChat(compendiumId));
+  const [saved] = useState(() => savedFillSources(compendiumId));
   const [useChat, setUseChat] = useState(saved.chat !== false);
   const [pickedChatId, setPickedChatId] = useState<string | null>(saved.chatId);
   const [useModel, setUseModel] = useState(false);
@@ -511,7 +499,10 @@ export function ScribeFillSection({
             type="checkbox"
             checked={chatId !== null}
             disabled={chats.length === 0}
-            onChange={(event) => setUseChat(event.target.checked)}
+            onChange={(event) => {
+              setUseChat(event.target.checked);
+              rememberFillSources(compendiumId, { chat: event.target.checked });
+            }}
           />
           A chat
         </label>
@@ -525,7 +516,10 @@ export function ScribeFillSection({
               label="Chat to read"
               disabled={busy || showingResult}
               value={chatId}
-              onChange={setPickedChatId}
+              onChange={(next) => {
+                setPickedChatId(next);
+                rememberFillSources(compendiumId, { chat: true, chatId: next });
+              }}
               className="mari-chrome-field min-h-11 rounded px-2 text-base"
               options={chats.map((chat) => ({ value: chat.id, label: chat.name }))}
             />

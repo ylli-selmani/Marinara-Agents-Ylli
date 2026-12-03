@@ -1,21 +1,26 @@
-import { EntryPlacementFields, entryPlacement, type EntryPlacement } from "./PlacementFields";
+import {
+  EntryFormFields,
+  EntryFlags,
+  TagField,
+  SheetTemplateButton,
+  useEntryFields,
+  emptyEntryFields,
+  sheetTemplate,
+  toEngineSelectiveLogic,
+} from "./EntryFormFields";
+import { entryPlacement, type EntryPlacement } from "./PlacementFields";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { LmSelect } from "./LmSelect";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, ExternalLink, Pencil, Save, X } from "lucide-react";
-import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmEntryNode,
   LmGraphNode,
   LmLorebookSummary,
   LmPlacementGroupConfig,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import {
-  parseSheetLines,
-  sheetFields,
-  type LmSheetOverrides,
-} from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
+import type { LmSheetOverrides } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import {
   createEntryApi,
   fetchLiveStatus,
@@ -28,67 +33,6 @@ import { parseRelationshipValue } from "../../../../shared/src/features/agents/l
 import { toast } from "sonner";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 import { ScribeFillSection, scribeFormValues, type ScribeResult } from "./ScribeFillSection";
-
-const SELECTIVE_LOGIC_OPTIONS = [
-  { value: "and", label: "AND ANY — primary + at least one secondary" },
-  { value: "and_all", label: "AND ALL — primary + all secondary keys" },
-  { value: "or", label: "OR — primary OR any secondary key" },
-  { value: "not", label: "NOT — primary + none of the secondary keys" },
-  { value: "not_all", label: "NOT ALL — primary + not all secondary keys" },
-] as const;
-
-type EngineSelectiveLogic = (typeof SELECTIVE_LOGIC_OPTIONS)[number]["value"];
-
-function toEngineSelectiveLogic(value: LmEntryNode["selectiveLogic"]): EngineSelectiveLogic {
-  if (value === "andAll") return "and_all";
-  if (value === "orAny") return "or";
-  if (value === "notAny") return "not";
-  if (value === "notAll") return "not_all";
-  return "and";
-}
-
-const TAG_PRESETS = [
-  { value: "", label: "Untagged (auto)" },
-  { value: "lore", label: "lore" },
-  { value: "character", label: "character" },
-  { value: "location", label: "location" },
-  { value: "faction", label: "faction" },
-  { value: "item", label: "item" },
-  { value: "creature", label: "creature" },
-  { value: "species", label: "species" },
-  { value: "ability", label: "ability" },
-  { value: "quest", label: "quest" },
-] as const;
-
-function buildTagPresetOptions(placementGroups?: readonly LmPlacementGroupConfig[]) {
-  const builtinValues = new Set<string>(TAG_PRESETS.map((p) => p.value).filter(Boolean));
-  const builtinOptions = TAG_PRESETS.map((preset) => {
-    if (!preset.value) return { value: preset.value, label: preset.label };
-    const group = placementGroups?.find((g) => g.id === preset.value);
-    const label = group?.label?.trim();
-    const defaultTitle = preset.value[0]!.toUpperCase() + preset.value.slice(1);
-    return {
-      value: preset.value,
-      label:
-        label && label !== defaultTitle && label.toLowerCase() !== preset.value
-          ? `${label} (${preset.value})`
-          : preset.value,
-    };
-  });
-  const customOptions = (placementGroups ?? [])
-    .filter((group) => group.custom && !builtinValues.has(group.id.toLowerCase()))
-    .map((group) => {
-      const value = group.outletName.trim() || group.id;
-      return {
-        value,
-        label:
-          group.label.trim() && group.label.trim().toLowerCase() !== value.toLowerCase()
-            ? `${group.label.trim()} (${value})`
-            : value,
-      };
-    });
-  return [...builtinOptions, ...customOptions];
-}
 
 export interface EntryReaderModalProps {
   node: LmGraphNode | null;
@@ -333,18 +277,8 @@ export function EntryReaderModal({
       ? (destinationBooks.find((book) => book.id !== node.lorebookId)?.id ?? node.lorebookId)
       : "";
   const [mode, setMode] = useState<"read" | "edit">(initialMode);
-  const [name, setName] = useState("");
-  const [tag, setTag] = useState("");
-  const [keysText, setKeysText] = useState("");
-  const [secondaryKeysText, setSecondaryKeysText] = useState("");
-  const [description, setDescription] = useState("");
-  const [content, setContent] = useState("");
-  const [enabled, setEnabled] = useState(true);
-  const [constant, setConstant] = useState(false);
-  const [placement, setPlacement] = useState<EntryPlacement>(() => entryPlacement());
-  const [selective, setSelective] = useState(false);
-  const [selectiveLogic, setSelectiveLogic] = useState<EngineSelectiveLogic>("and");
-  const scribe = useScribeForm({ content, description, keysText, setContent, setDescription, setKeysText });
+  const form = useEntryFields();
+  const scribe = useScribeForm(form);
   const busy = saving || transferring || scribeBusy || scribe.deciding;
   const lastNodeRef = useRef<string | null>(null);
   const modeRef = useRef(mode);
@@ -354,38 +288,47 @@ export function EntryReaderModal({
   // edits made elsewhere and untouched keys never go through the comma split/join round-trip.
   const baselineRef = useRef<Record<string, unknown>>({});
 
-  const resetDraftFromNode = useCallback((target: LmGraphNode) => {
-    const logic = target.nodeType === "lore" ? toEngineSelectiveLogic(target.selectiveLogic) : "and";
-    baselineRef.current =
-      target.nodeType === "lore"
-        ? {
-            name: target.name,
-            description: target.description,
-            tag: target.tag,
-            keysText: target.keys.join(", "),
-            secondaryKeysText: target.secondaryKeys.join(", "),
-            content: target.content,
-            enabled: target.enabled,
-            constant: target.constant,
-            selective: target.selective === true,
-            selectiveLogic: logic,
-            ...entryPlacement(target),
-          }
-        : { name: target.name, description: target.description };
-    setName(target.name);
-    setDescription(target.description);
-    if (target.nodeType === "lore") {
-      setPlacement(entryPlacement(target));
-      setTag(target.tag);
-      setKeysText(target.keys.join(", "));
-      setSecondaryKeysText(target.secondaryKeys.join(", "));
-      setContent(target.content);
-      setEnabled(target.enabled);
-      setConstant(target.constant);
-      setSelective(target.selective === true);
-      setSelectiveLogic(logic);
-    }
-  }, []);
+  const { load: loadForm, setName: setFormName, setDescription: setFormDescription } = form;
+  const resetDraftFromNode = useCallback(
+    (target: LmGraphNode) => {
+      const logic = target.nodeType === "lore" ? toEngineSelectiveLogic(target.selectiveLogic) : "and";
+      baselineRef.current =
+        target.nodeType === "lore"
+          ? {
+              name: target.name,
+              description: target.description,
+              tag: target.tag,
+              keysText: target.keys.join(", "),
+              secondaryKeysText: target.secondaryKeys.join(", "),
+              content: target.content,
+              enabled: target.enabled,
+              constant: target.constant,
+              selective: target.selective === true,
+              selectiveLogic: logic,
+              ...entryPlacement(target),
+            }
+          : { name: target.name, description: target.description };
+      if (target.nodeType === "lore") {
+        loadForm({
+          name: target.name,
+          description: target.description,
+          placement: entryPlacement(target),
+          tag: target.tag,
+          keysText: target.keys.join(", "),
+          secondaryKeysText: target.secondaryKeys.join(", "),
+          content: target.content,
+          enabled: target.enabled,
+          constant: target.constant,
+          selective: target.selective === true,
+          selectiveLogic: logic,
+        });
+      } else {
+        setFormName(target.name);
+        setFormDescription(target.description);
+      }
+    },
+    [loadForm, setFormName, setFormDescription],
+  );
 
   useEffect(() => {
     if (!node) {
@@ -410,17 +353,17 @@ export function EntryReaderModal({
   const HostModal = getHostComponents().Modal;
 
   const draft = {
-    ...placement,
-    name,
-    tag,
-    keysText,
-    secondaryKeysText,
-    description,
-    content,
-    enabled,
-    constant,
-    selective,
-    selectiveLogic,
+    ...form.placement,
+    name: form.name,
+    tag: form.tag,
+    keysText: form.keysText,
+    secondaryKeysText: form.secondaryKeysText,
+    description: form.description,
+    content: form.content,
+    enabled: form.enabled,
+    constant: form.constant,
+    selective: form.selective,
+    selectiveLogic: form.selectiveLogic,
   };
   const hasUnsavedChanges = Object.entries(draft).some(([key, value]) => value !== baselineRef.current[key]);
   const requestClose = useGuardedClose(onClose, busy, mode === "edit" && hasUnsavedChanges);
@@ -441,12 +384,7 @@ export function EntryReaderModal({
 
   const isLore = node.nodeType === "lore";
   const lorebookId = node.nodeType === "lore" ? node.lorebookId : node.nodeType === "lorebook" ? node.id : null;
-  const editTagOptions = buildTagPresetOptions(placementGroups);
-  const editFirstTag = tag.split(",")[0]?.trim().toLowerCase() ?? "";
-  const editResolvedFamily = isLore ? classifyEntryWithFallback(tag, node.lorebookCategory).family : null;
-  const editCustomSheet = editFirstTag && sheetOverrides?.[editFirstTag]?.length ? editFirstTag : null;
-  const editTemplateKey = editCustomSheet ?? editResolvedFamily;
-  const editTemplateFields = editTemplateKey ? sheetFields(editTemplateKey, sheetOverrides) : [];
+  const editTemplate = isLore ? sheetTemplate(form.tag, node.lorebookCategory, sheetOverrides) : null;
 
   const handleTransfer = async (operation: "move" | "copy") => {
     if (
@@ -524,38 +462,26 @@ export function EntryReaderModal({
     onEntryTransferred?.({ operation, oldEntryRef: node.ref, createdId, targetLorebookId: transferTargetLorebookId });
   };
 
-  const handleApplyEditTemplate = () => {
-    if (editTemplateFields.length === 0) return;
-    const existingFields = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
-    const missingLines = editTemplateFields
-      .filter((field) => !existingFields.has(field.toLowerCase()))
-      .map((field) => `${field}: `);
-    if (missingLines.length === 0) return;
-    setContent((prev) => {
-      const trimmed = prev.trimEnd();
-      return trimmed ? `${trimmed}\n${missingLines.join("\n")}` : missingLines.join("\n");
-    });
-  };
-
   // Save stays in Edit (Ylli, D3b-4b): what was saved becomes the new baseline. A Scribe result in the form is kept.
   // From the Scribe: Rewrite it saves first, while its own start already counts as busy.
   const handleSave = async (fromScribe = false): Promise<boolean> => {
     if (!isLore || (busy && !fromScribe)) return false;
     const base = baselineRef.current;
     const patch: LmEntryPatch = {};
-    for (const key of Object.keys(placement) as Array<keyof EntryPlacement>) {
-      if (placement[key] !== base[key]) Object.assign(patch, { [key]: entryPlacement(placement)[key] });
+    for (const key of Object.keys(form.placement) as Array<keyof EntryPlacement>) {
+      if (form.placement[key] !== base[key]) Object.assign(patch, { [key]: entryPlacement(form.placement)[key] });
     }
-    if (name !== base.name) patch.name = name.trim() || node.name;
-    if (tag !== base.tag) patch.tag = tag.trim();
-    if (keysText !== base.keysText) patch.keys = parseCommaSeparatedList(keysText);
-    if (secondaryKeysText !== base.secondaryKeysText) patch.secondaryKeys = parseCommaSeparatedList(secondaryKeysText);
-    if (description !== base.description) patch.description = description;
-    if (content !== base.content) patch.content = content;
-    if (enabled !== base.enabled) patch.enabled = enabled;
-    if (constant !== base.constant) patch.constant = constant;
-    if (selective !== base.selective) patch.selective = selective;
-    if (selectiveLogic !== base.selectiveLogic) patch.selectiveLogic = selectiveLogic;
+    if (form.name !== base.name) patch.name = form.name.trim() || node.name;
+    if (form.tag !== base.tag) patch.tag = form.tag.trim();
+    if (form.keysText !== base.keysText) patch.keys = parseCommaSeparatedList(form.keysText);
+    if (form.secondaryKeysText !== base.secondaryKeysText)
+      patch.secondaryKeys = parseCommaSeparatedList(form.secondaryKeysText);
+    if (form.description !== base.description) patch.description = form.description;
+    if (form.content !== base.content) patch.content = form.content;
+    if (form.enabled !== base.enabled) patch.enabled = form.enabled;
+    if (form.constant !== base.constant) patch.constant = form.constant;
+    if (form.selective !== base.selective) patch.selective = form.selective;
+    if (form.selectiveLogic !== base.selectiveLogic) patch.selectiveLogic = form.selectiveLogic;
     if (Object.keys(patch).length > 0) {
       try {
         await onUpdateEntry(node, patch);
@@ -646,127 +572,17 @@ export function EntryReaderModal({
             <input
               type="text"
               disabled={busy}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
+              value={form.name}
+              onChange={(event) => form.setName(event.target.value)}
               className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
             />
           </label>
-          <div className="min-w-0 space-y-1">
-            <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
-            <div className="flex gap-1.5">
-              <LmSelect
-                label="Tag preset"
-                disabled={busy}
-                value={editTagOptions.some((p) => p.value === tag) ? tag : "__custom__"}
-                onChange={(nextValue) => {
-                  if (nextValue !== "__custom__") setTag(nextValue);
-                }}
-                className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs disabled:opacity-60"
-                options={[
-                  ...editTagOptions,
-                  ...(!editTagOptions.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
-                ]}
-              />
-              <label htmlFor="lm-entry-custom-tag" className="sr-only">
-                Custom tags
-              </label>
-              <input
-                id="lm-entry-custom-tag"
-                aria-describedby="lm-entry-tag-hint"
-                type="text"
-                disabled={busy}
-                value={tag}
-                placeholder="custom tag…"
-                onChange={(event) => setTag(event.target.value)}
-                className="mari-chrome-field h-8 min-w-0 flex-1 rounded px-2 text-xs disabled:opacity-60"
-              />
-            </div>
-            <p id="lm-entry-tag-hint" className="text-[0.625rem] text-[var(--muted-foreground)]">
-              Comma-separate for multi-tags (e.g. location, faction)
-            </p>
-            {editTemplateFields.length > 0 ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleApplyEditTemplate}
-                className="mari-chrome-control mari-chrome-control--small"
-              >
-                Fill {editTemplateKey} sheet
-              </button>
-            ) : null}
-          </div>
+          <TagField tag={form.tag} setTag={form.setTag} disabled={busy} dim placementGroups={placementGroups} hint>
+            <SheetTemplateButton template={editTemplate} disabled={busy} setContent={form.setContent} />
+          </TagField>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1">
-            <span className="block font-medium text-[var(--muted-foreground)]">Primary keywords (comma-separated)</span>
-            <input
-              type="text"
-              disabled={busy}
-              value={keysText}
-              onChange={(event) => setKeysText(event.target.value)}
-              className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="block font-medium text-[var(--muted-foreground)]">
-              Secondary keywords (comma-separated)
-            </span>
-            <input
-              type="text"
-              disabled={busy}
-              value={secondaryKeysText}
-              onChange={(event) => setSecondaryKeysText(event.target.value)}
-              className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
-            />
-          </label>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="flex items-center gap-1.5 pt-4">
-            <input
-              type="checkbox"
-              disabled={busy}
-              checked={selective}
-              onChange={(event) => setSelective(event.target.checked)}
-            />
-            <span>Selective (use secondary keys condition)</span>
-          </label>
-          <label className="space-y-1">
-            <span className="block font-medium text-[var(--muted-foreground)]">Selective logic</span>
-            <LmSelect
-              label="Selective logic"
-              disabled={busy || !selective}
-              value={selectiveLogic}
-              onChange={(nextValue) => setSelectiveLogic(nextValue as EngineSelectiveLogic)}
-              className="mari-chrome-field h-8 w-full rounded px-2 text-xs disabled:opacity-60"
-              options={SELECTIVE_LOGIC_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
-            />
-          </label>
-        </div>
-
-        <label className="block space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
-          <textarea
-            rows={2}
-            disabled={busy}
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            className="mari-chrome-field w-full rounded p-2 text-xs disabled:opacity-60"
-          />
-        </label>
-
-        <EntryPlacementFields value={placement} onChange={setPlacement} disabled={busy} />
-        <label className="block space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
-          <textarea
-            rows={8}
-            disabled={busy}
-            value={content}
-            onChange={(event) => setContent(event.target.value)}
-            className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed disabled:opacity-60"
-          />
-        </label>
+        <EntryFormFields form={form} disabled={busy} logicDisabled={busy} dim contentRows={8} />
         {scribe.result ? (
           <ScribeResultBar
             acceptLabel="Accept and save"
@@ -792,26 +608,7 @@ export function EntryReaderModal({
         ) : null}
 
         <div className="space-y-3 pt-1">
-          <div className="flex items-center gap-4">
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={enabled}
-                onChange={(event) => setEnabled(event.target.checked)}
-              />
-              <span>Enabled</span>
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={constant}
-                onChange={(event) => setConstant(event.target.checked)}
-              />
-              <span>Constant</span>
-            </label>
-          </div>
+          <EntryFlags form={form} disabled={busy} />
           {lorebooks && lorebooks.length > 0 ? (
             <div className="space-y-1 rounded border border-[var(--border)] p-2">
               <span className="block font-medium">Move or copy to lorebook</span>
@@ -1051,21 +848,11 @@ export function CreateEntryModal({
   onCreated: (entryId: string) => void;
 }) {
   const [lorebookId, setLorebookId] = useState("");
-  const [name, setName] = useState("");
-  const [tag, setTag] = useState("");
-  const [keysText, setKeysText] = useState("");
-  const [secondaryKeysText, setSecondaryKeysText] = useState("");
-  const [selective, setSelective] = useState(false);
-  const [selectiveLogic, setSelectiveLogic] = useState<EngineSelectiveLogic>("and");
-  const [description, setDescription] = useState("");
-  const [content, setContent] = useState("");
-  const [enabled, setEnabled] = useState(true);
-  const [constant, setConstant] = useState(false);
-  const [placement, setPlacement] = useState<EntryPlacement>(() => entryPlacement());
+  const form = useEntryFields();
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
-  const scribe = useScribeForm({ content, description, keysText, setContent, setDescription, setKeysText });
+  const scribe = useScribeForm(form);
   const blocked = saving || fillBusy || scribe.deciding;
 
   useEffect(() => {
@@ -1075,17 +862,7 @@ export function CreateEntryModal({
         ? defaultLorebookId
         : (lorebooks[0]?.id ?? ""),
     );
-    setName("");
-    setTag("");
-    setKeysText("");
-    setSecondaryKeysText("");
-    setSelective(false);
-    setSelectiveLogic("and");
-    setDescription("");
-    setContent("");
-    setEnabled(true);
-    setConstant(false);
-    setPlacement(entryPlacement());
+    form.load(emptyEntryFields());
     setErrorMsg(null);
     setFillBusy(false);
     scribe.reset();
@@ -1103,7 +880,9 @@ export function CreateEntryModal({
   }, [open, defaultLorebookId, lorebooks]);
 
   const HostModal = getHostComponents().Modal;
-  const typedSomething = [name, keysText, secondaryKeysText, description, content].some((text) => text.trim());
+  const typedSomething = [form.name, form.keysText, form.secondaryKeysText, form.description, form.content].some(
+    (text) => text.trim(),
+  );
   const requestClose = useGuardedClose(onClose, blocked, typedSomething || Boolean(scribe.result));
 
   useEffect(() => {
@@ -1121,45 +900,27 @@ export function CreateEntryModal({
   if (!open || typeof document === "undefined") return null;
 
   const selectedBook = lorebooks.find((b) => b.id === lorebookId);
-  const createTagOptions = buildTagPresetOptions(placementGroups);
-  const firstTag = tag.split(",")[0]?.trim().toLowerCase() ?? "";
-  const resolvedFamily = classifyEntryWithFallback(tag, selectedBook?.category ?? "").family;
-  const customSheetKey = firstTag && sheetOverrides?.[firstTag]?.length ? firstTag : null;
-  const templateKey = customSheetKey ?? resolvedFamily;
-  const templateFields = sheetFields(templateKey, sheetOverrides);
-
-  const handleApplyTemplate = () => {
-    if (templateFields.length === 0) return;
-    const existingFields = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
-    const lines = templateFields
-      .filter((field) => !existingFields.has(field.toLowerCase()))
-      .map((field) => `${field}: `);
-    if (lines.length === 0) return;
-    setContent((prev) => {
-      const trimmed = prev.trimEnd();
-      return trimmed ? `${trimmed}\n${lines.join("\n")}` : lines.join("\n");
-    });
-  };
+  const template = sheetTemplate(form.tag, selectedBook?.category ?? "", sheetOverrides);
 
   // Create entry, also as a Scribe result's Accept: the form as it is now, then the suggestion is closed.
   const handleCreate = async () => {
-    if (!lorebookId || !name.trim() || blocked) return;
+    if (!lorebookId || !form.name.trim() || blocked) return;
     setSaving(true);
     setErrorMsg(null);
     try {
       const id = await createEntryApi({
-        ...entryPlacement(placement),
+        ...entryPlacement(form.placement),
         lorebookId,
-        name: name.trim(),
-        tag: tag.trim(),
-        keys: parseCommaSeparatedList(keysText),
-        secondaryKeys: parseCommaSeparatedList(secondaryKeysText),
-        selective,
-        selectiveLogic,
-        description,
-        content,
-        enabled,
-        constant,
+        name: form.name.trim(),
+        tag: form.tag.trim(),
+        keys: parseCommaSeparatedList(form.keysText),
+        secondaryKeys: parseCommaSeparatedList(form.secondaryKeysText),
+        selective: form.selective,
+        selectiveLogic: form.selectiveLogic,
+        description: form.description,
+        content: form.content,
+        enabled: form.enabled,
+        constant: form.constant,
       });
       await scribe.kept();
       onCreated(id);
@@ -1196,128 +957,33 @@ export function CreateEntryModal({
           <input
             type="text"
             disabled={blocked}
-            value={name}
+            value={form.name}
             placeholder="e.g. North Harbor"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => form.setName(event.target.value)}
             className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
           />
         </label>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="min-w-0 space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">Category / Tag</span>
-          <div className="flex gap-1.5">
-            <LmSelect
-              label="Tag preset"
-              disabled={blocked}
-              value={createTagOptions.some((p) => p.value === tag) ? tag : "__custom__"}
-              onChange={(nextValue) => {
-                if (nextValue !== "__custom__") setTag(nextValue);
-              }}
-              className="mari-chrome-field h-8 w-36 rounded px-1.5 text-xs"
-              options={[
-                ...createTagOptions,
-                ...(!createTagOptions.some((p) => p.value === tag) ? [{ value: "__custom__", label: "custom" }] : []),
-              ]}
-            />
-            <input
-              type="text"
-              aria-label="Custom tag"
-              disabled={blocked}
-              value={tag}
-              placeholder="custom tag…"
-              onChange={(event) => setTag(event.target.value)}
-              className="mari-chrome-field h-8 min-w-0 flex-1 rounded px-2 text-xs"
-            />
-          </div>
-        </div>
+        <TagField
+          tag={form.tag}
+          setTag={form.setTag}
+          disabled={blocked}
+          dim={false}
+          placementGroups={placementGroups}
+          hint={false}
+        />
         <div className="flex items-end">
-          {templateFields.length > 0 ? (
-            <button
-              type="button"
-              disabled={blocked}
-              onClick={handleApplyTemplate}
-              className="mari-chrome-control mari-chrome-control--small"
-            >
-              Fill {templateKey} sheet
-            </button>
-          ) : null}
+          <SheetTemplateButton template={template} disabled={blocked} setContent={form.setContent} />
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">Primary keywords (comma-separated)</span>
-          <input
-            type="text"
-            disabled={blocked}
-            value={keysText}
-            onChange={(event) => setKeysText(event.target.value)}
-            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">Secondary keywords (comma-separated)</span>
-          <input
-            type="text"
-            disabled={blocked}
-            value={secondaryKeysText}
-            onChange={(event) => setSecondaryKeysText(event.target.value)}
-            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
-          />
-        </label>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="flex items-center gap-1.5 pt-4">
-          <input
-            type="checkbox"
-            disabled={blocked}
-            checked={selective}
-            onChange={(event) => setSelective(event.target.checked)}
-          />
-          <span>Selective (use secondary keys condition)</span>
-        </label>
-        <label className="space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">Selective logic</span>
-          <LmSelect
-            label="Selective logic"
-            disabled={saving || !selective}
-            value={selectiveLogic}
-            onChange={(nextValue) => setSelectiveLogic(nextValue as EngineSelectiveLogic)}
-            className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
-            options={SELECTIVE_LOGIC_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
-          />
-        </label>
-      </div>
-
-      <label className="block space-y-1">
-        <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
-        <textarea
-          rows={2}
-          disabled={blocked}
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          className="mari-chrome-field w-full rounded p-2 text-xs"
-        />
-      </label>
-
-      <EntryPlacementFields value={placement} onChange={setPlacement} disabled={blocked} />
-      <label className="block space-y-1">
-        <span className="block font-medium text-[var(--muted-foreground)]">Content</span>
-        <textarea
-          rows={6}
-          disabled={blocked}
-          value={content}
-          onChange={(event) => setContent(event.target.value)}
-          className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed"
-        />
-      </label>
+      <EntryFormFields form={form} disabled={blocked} logicDisabled={saving} dim={false} contentRows={6} />
       {scribe.result ? (
         <ScribeResultBar
           acceptLabel="Accept and create"
-          disabled={blocked || !lorebookId || !name.trim()}
+          disabled={blocked || !lorebookId || !form.name.trim()}
           detail={scribe.result.detail}
           onAccept={() => void handleCreate()}
           onRedo={() => void scribe.decide("redo")}
@@ -1335,12 +1001,12 @@ export function CreateEntryModal({
               mode: "create",
               create: {
                 lorebookId,
-                name: name.trim(),
-                tag: tag.trim(),
-                keys: parseCommaSeparatedList(keysText),
-                description: description.trim(),
+                name: form.name.trim(),
+                tag: form.tag.trim(),
+                keys: parseCommaSeparatedList(form.keysText),
+                description: form.description.trim(),
               },
-              draft: content,
+              draft: form.content,
             }}
             graphNodes={graphNodes}
             onBusyChange={setFillBusy}
@@ -1350,26 +1016,7 @@ export function CreateEntryModal({
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        <div className="flex items-center gap-4">
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              disabled={blocked}
-              checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
-            />
-            <span>Enabled</span>
-          </label>
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              disabled={blocked}
-              checked={constant}
-              onChange={(event) => setConstant(event.target.checked)}
-            />
-            <span>Constant</span>
-          </label>
-        </div>
+        <EntryFlags form={form} disabled={blocked} />
       </div>
     </div>
   );
@@ -1386,7 +1033,7 @@ export function CreateEntryModal({
       </button>
       <button
         type="button"
-        disabled={blocked || !lorebookId || !name.trim()}
+        disabled={blocked || !lorebookId || !form.name.trim()}
         className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
         onClick={() => void handleCreate()}
       >

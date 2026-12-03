@@ -473,8 +473,16 @@ async function linkCreationCases() {
     "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/GraphInspector.tsx",
     "utf8",
   );
-  const slice = (start: string, end: string) =>
-    source.slice(source.indexOf(`  const ${start} =`), source.indexOf(`  const ${end} =`));
+  const slice = (start: string, end: string) => {
+    const startMarker = `  const ${start} =`;
+    const endMarker = `  const ${end} =`;
+    const startIndex = source.indexOf(startMarker);
+    const endIndex = source.indexOf(endMarker);
+    assert.ok(startIndex >= 0, `Missing marker: ${startMarker}`);
+    assert.ok(endIndex >= 0, `Missing marker: ${endMarker}`);
+    assert.ok(endIndex > startIndex, `Marker ${endMarker} must follow ${startMarker}`);
+    return source.slice(startIndex, endIndex);
+  };
   const code =
     slice("oppositeNeedsGate", "isSectionOpen") +
     slice("changeLinkRelation", "canPromoteForOther") +
@@ -573,10 +581,14 @@ async function transferCases() {
     "packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/EntryReaderModal.tsx",
     "utf8",
   );
-  const code = source.slice(
-    source.indexOf("  const handleTransfer ="),
-    source.indexOf("  const handleApplyEditTemplate ="),
-  );
+  const startMarker = "  const handleTransfer =";
+  const endMarker = "  const handleSave =";
+  const startIndex = source.indexOf(startMarker);
+  const endIndex = source.indexOf(endMarker);
+  assert.ok(startIndex >= 0, `Missing marker: ${startMarker}`);
+  assert.ok(endIndex >= 0, `Missing marker: ${endMarker}`);
+  assert.ok(endIndex > startIndex, `Marker ${endMarker} must follow ${startMarker}`);
+  const code = source.slice(startIndex, endIndex);
   for (const scenario of [
     "move",
     "unsupported-remap",

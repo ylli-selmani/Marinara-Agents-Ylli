@@ -724,8 +724,6 @@ export interface LmProposalInput {
   duplicateOfEntryId?: string | null;
   /** Made by a range re-read (D3a): always waits in Review; Automatic never applies or folds into it. */
   reread?: boolean;
-  /** A re-read suggested a new entry whose name was dismissed before. */
-  dismissedBefore?: boolean;
   /**
    * Made by Fill entry (D3b): asked for on purpose, so Apply may replace sheet lines it saw (only while they still read
    * `from`) and the description. Ordinary Scribe cards only fill blanks.
@@ -738,10 +736,9 @@ export interface LmProposalInput {
 }
 
 export interface LmProposal extends Required<
-  Omit<LmProposalInput, "reason" | "reread" | "dismissedBefore" | "fill" | "fillBase" | "fillDescriptionBase">
+  Omit<LmProposalInput, "reason" | "reread" | "fill" | "fillBase" | "fillDescriptionBase">
 > {
   reread?: boolean;
-  dismissedBefore?: boolean;
   fill?: boolean;
   fillBase?: string;
   fillDescriptionBase?: string;

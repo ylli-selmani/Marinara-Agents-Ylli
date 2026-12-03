@@ -1279,6 +1279,7 @@ async function settingsNavigationCases() {
     "./PlacementFields": { PlacementFields: "placement-fields" },
     "./RecallFields": { RecallFields: "recall-fields" },
     "./AgentFields": { LoresmithOverrideFields: "loresmith-fields" },
+    "./ForbiddenNames": { ForbiddenNames: "forbidden-names" },
     "./LmSelect": { LmSelect: "lm-select" },
     "./useCompactViewport": { useCompactViewport: () => false },
     "./useFillHeight": { useFillHeight: () => undefined },

@@ -65,6 +65,7 @@ import {
   undoProposal,
 } from "./proposals-store.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
+import { forbidProposal, listForbidden, unforbidName } from "./forbid-store.js";
 import { getSettings, resetSettings, saveSettings, type SaveSettingsInput } from "./settings-store.js";
 import { entryVectorSource, indexLorebooks, semanticScoresFor, type EntryVectorSource } from "./semantic-index.js";
 
@@ -1069,6 +1070,35 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
     try {
       const { id } = request.params as { id: string };
       return { proposal: await dismissProposal(getLorebookManagerRuntime().persistence.documents, id) };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/proposals/:id/forbid", async (request, reply) => {
+    try {
+      const { id } = request.params as { id: string };
+      return { proposal: await forbidProposal(getLorebookManagerRuntime().persistence.documents, id) };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.get("/compendiums/:id/forbidden", async (request, reply) => {
+    try {
+      const { id } = request.params as { id: string };
+      return { names: await listForbidden(getLorebookManagerRuntime().persistence.documents, id) };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/compendiums/:id/forbidden/remove", async (request, reply) => {
+    try {
+      const { id } = request.params as { id: string };
+      const { name } = (request.body ?? {}) as { name?: unknown };
+      if (typeof name !== "string") throw new CompendiumStoreError("A name is required", 400);
+      return { names: await unforbidName(getLorebookManagerRuntime().persistence.documents, id, name) };
     } catch (error) {
       return sendRouteError(reply, error);
     }

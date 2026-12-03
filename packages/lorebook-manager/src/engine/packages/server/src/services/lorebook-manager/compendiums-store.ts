@@ -322,6 +322,13 @@ export async function deleteCompendium(
     // Best effort: a leftover state only keeps entries counted as checked.
   }
 
+  try {
+    const forbidden = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, `loresmith_forbid:${cleanId}`);
+    if (forbidden) await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, forbidden.id, forbidden.revision);
+  } catch {
+    // Best effort: this Compendium's forbidden names are no longer read.
+  }
+
   // Clear every chat binding that still points at the deleted Compendium. Best effort per binding:
   // getChatCompendiumBinding also treats a dangling id as unbound, so a lost race here is harmless.
   let bindingDocs: Awaited<ReturnType<typeof documents.list>> = [];

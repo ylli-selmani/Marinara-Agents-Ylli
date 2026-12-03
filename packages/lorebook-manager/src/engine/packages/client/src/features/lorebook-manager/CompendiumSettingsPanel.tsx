@@ -23,6 +23,7 @@ import { RecallFields, type RecallKey } from "./RecallFields";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { fetchCompendiums } from "./api";
+import { ForbiddenNames } from "./ForbiddenNames";
 import { confirmWithHostOrBrowser } from "./host-components";
 
 export type CompendiumSettingsTab = "recall" | "categories" | "placement" | "loresmith" | "simulate";
@@ -566,6 +567,7 @@ export function CompendiumSettingsPanel({
           }}
           disabled={saving}
         />
+        <ForbiddenNames compendiumId={compendium.id} enabled={activeTab === "loresmith"} />
       </div>
     </section>
   );

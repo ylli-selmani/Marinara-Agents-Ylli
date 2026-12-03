@@ -55,6 +55,7 @@ import {
 } from "./proposals-store.js";
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { getSettings } from "./settings-store.js";
+import { listForbidden } from "./forbid-store.js";
 import {
   LORESMITH_CATEGORIES,
   composePrompt,
@@ -810,9 +811,9 @@ export async function runLoresmith(
     ...candidates.map((entry, index) => [`c${index + 1}`, entry] as const),
   ]);
 
-  const [pendingProposals, dismissedProposals] = await Promise.all([
+  const [pendingProposals, forbiddenNames] = await Promise.all([
     listProposals(documents, "pending"),
-    listProposals(documents, "dismissed"),
+    listForbidden(documents, compendium.id),
   ]);
   const loresmithPending = pendingProposals.filter((proposal) => proposal.source === "loresmith");
   // Range cards and ordinary cards never fold into each other, so Automatic can't apply a re-read through a fold.
@@ -839,7 +840,6 @@ export async function runLoresmith(
         !madeFromOlder(proposal) &&
         normalizeFieldEdits(proposal.patch.fieldEdits).some((edit) => edit.field.toLowerCase() === "currently"),
     );
-  const loresmithDismissed = dismissedProposals.filter((proposal) => proposal.source === "loresmith");
   const { categories: allowedCategories, tagToCategory } = configuredCategories(settings.placement);
   const hasCustomCategories = allowedCategories.length > LORESMITH_CATEGORIES.length;
   // Overlay pending field edits for the prompt so backfill / consecutive runs don't re-suggest the same changes,
@@ -1037,6 +1037,11 @@ export async function runLoresmith(
   for (const raw of (Array.isArray(parsed.creates) ? parsed.creates : []).slice(0, MAX_CREATES)) {
     const item = asRecord(raw);
     const name = cleanText(item.name, 80);
+    // Exact names only: forbidding "Mira" must not also block "Mira's Tower".
+    if (forbiddenNames.some((forbidden) => comparableFact(forbidden) === comparableFact(name))) {
+      skipped.push({ name, why: "forbidden" });
+      continue;
+    }
     const rawCategory = cleanText(item.category, 40).toLowerCase();
     const category: string = tagToCategory.get(rawCategory) ?? "concept";
     const entity =
@@ -1073,12 +1078,6 @@ export async function runLoresmith(
       skipped.push({ name, why: "already suggested" });
       continue;
     }
-    // Re-reading an arc on purpose may bring back a dismissed name: suggest it again, marked.
-    const dismissedBefore = suggestedBefore(name, loresmithDismissed);
-    if (dismissedBefore && !range) {
-      skipped.push({ name, why: "dismissed before" });
-      continue;
-    }
     const keys = [
       ...new Set(
         (Array.isArray(item.keys) ? item.keys : [])
@@ -1107,7 +1106,6 @@ export async function runLoresmith(
       sourceMessageRefs,
       duplicateOfEntryId: duplicate?.id ?? null,
       ...(range ? { reread: true } : {}),
-      ...(range && dismissedBefore ? { dismissedBefore: true } : {}),
     });
     loresmithPending.push(proposal);
     await handleProposal(proposal);

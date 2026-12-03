@@ -60,7 +60,6 @@ function toProposal(id: string, revision: number, raw: unknown): LmProposal | nu
       : [],
     duplicateOfEntryId: typeof data.duplicateOfEntryId === "string" ? data.duplicateOfEntryId : null,
     ...(data.reread === true ? { reread: true } : {}),
-    ...(data.dismissedBefore === true ? { dismissedBefore: true } : {}),
     ...(data.fill === true ? { fill: true } : {}),
     ...(typeof data.fillBase === "string" && data.fillBase ? { fillBase: data.fillBase } : {}),
     ...(typeof data.fillDescriptionBase === "string" && data.fillDescriptionBase
@@ -473,7 +472,6 @@ export async function createProposal(
     sourceMessageRefs: input.sourceMessageRefs ?? [],
     duplicateOfEntryId: input.duplicateOfEntryId ?? null,
     ...(input.reread ? { reread: true } : {}),
-    ...(input.dismissedBefore ? { dismissedBefore: true } : {}),
     ...(input.fill ? { fill: true } : {}),
     ...(input.fillBase ? { fillBase: input.fillBase } : {}),
     ...(input.fillDescriptionBase ? { fillDescriptionBase: input.fillDescriptionBase } : {}),
@@ -508,6 +506,18 @@ export async function listProposals(
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/** Keep recent decisions for Activity and Undo, without deleting waiting suggestions. */
+export async function pruneDecidedProposals(documents: LorebookManagerDocumentStore, keep = 500): Promise<void> {
+  const decided = (await listProposals(documents))
+    .filter((proposal) => proposal.status !== "pending")
+    .sort((a, b) => (b.decidedAt || b.createdAt).localeCompare(a.decidedAt || a.createdAt));
+  for (const proposal of decided.slice(Math.max(0, keep))) {
+    await documents.remove(LOREBOOK_MANAGER_PACKAGE_ID, proposal.id, proposal.revision).catch(() => undefined);
+  }
+}
+
+let decisionsSincePrune = 0;
+
 async function loadPending(documents: LorebookManagerDocumentStore, id: string): Promise<LmProposal> {
   const doc = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, id);
   const proposal = doc && doc.kind === PROPOSAL_DOC_KIND ? toProposal(doc.id, doc.revision, doc.data) : null;
@@ -527,6 +537,8 @@ async function saveDecision(documents: LorebookManagerDocumentStore, next: LmPro
     updatedAt: new Date().toISOString(),
   });
   if (!updated) throw new CompendiumStoreError("Suggestion changed meanwhile; reload and try again", 409);
+  // In the background: the first prune on a long-used install may remove thousands, and the click shouldn't wait.
+  if (++decisionsSincePrune % 25 === 0) void pruneDecidedProposals(documents).catch(() => undefined);
   return { ...next, revision: updated.revision };
 }
 

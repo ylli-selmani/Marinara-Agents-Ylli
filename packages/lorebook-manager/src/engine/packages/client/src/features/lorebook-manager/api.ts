@@ -38,6 +38,7 @@ export const lmQueryKeys = {
   graphRoot: ["lorebook-manager", "graph"] as const,
   graph: (scopeKey: string) => ["lorebook-manager", "graph", scopeKey] as const,
   compendiums: ["lorebook-manager", "compendiums"] as const,
+  forbidden: (compendiumId: string) => ["lorebook-manager", "forbidden", compendiumId] as const,
   chatBinding: (chatId: string) => ["lorebook-manager", "chat-binding", chatId] as const,
   status: ["lorebook-manager", "status"] as const,
   connections: ["lorebook-manager", "connections"] as const,
@@ -546,10 +547,30 @@ export async function fetchProposals(status?: LmProposalStatus): Promise<LmPropo
   return Array.isArray(payload.proposals) ? payload.proposals : [];
 }
 
+export async function forbidProposal(id: string): Promise<LmProposal> {
+  return decideProposalApi(id, "forbid");
+}
+
+export async function fetchForbidden(compendiumId: string): Promise<string[]> {
+  const payload = await readJson<{ names?: string[] }>(`/compendiums/${encodeURIComponent(compendiumId)}/forbidden`);
+  return Array.isArray(payload.names) ? payload.names : [];
+}
+
+export async function unforbidName(compendiumId: string, name: string): Promise<string[]> {
+  const response = await fetch(`${API_ROOT}/compendiums/${encodeURIComponent(compendiumId)}/forbidden/remove`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify({ name }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return ((await response.json()) as { names: string[] }).names;
+}
+
 /** `patch`: the suggestion as trimmed in Review (Apply only); the server takes only less of it. */
 export async function decideProposalApi(
   id: string,
-  decision: "apply" | "dismiss" | "undo",
+  decision: "apply" | "dismiss" | "undo" | "forbid",
   patch?: Record<string, unknown>,
   /** The revision the patch and extra links were edited on. */
   revision?: number,

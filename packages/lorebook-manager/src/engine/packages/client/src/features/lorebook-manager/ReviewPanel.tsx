@@ -22,6 +22,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
   decideProposalApi,
+  forbidProposal,
   fetchScribePending,
   fetchScribeRuns,
   fetchProposals,
@@ -404,7 +405,11 @@ function ProposalCard({
   lorebookName: string;
   linkTargets: readonly LinkTargetOption[];
   busy: boolean;
-  onDecide: (decision: "apply" | "dismiss", patch?: Record<string, unknown>, extraLinks?: ReviewLink[]) => void;
+  onDecide: (
+    decision: "apply" | "dismiss" | "forbid",
+    patch?: Record<string, unknown>,
+    extraLinks?: ReviewLink[],
+  ) => void;
   onInspectNode: (ref: string) => void;
 }) {
   const isCreate = proposal.kind === "create_entry";
@@ -478,9 +483,6 @@ function ProposalCard({
                 : "Loresmith"}
             {proposal.fill ? " · fill" : null}
           </span>
-          {proposal.dismissedBefore ? (
-            <span className="text-[0.625rem] text-[var(--muted-foreground)]">· dismissed before</span>
-          ) : null}
           {edited || hasExtras ? (
             <span className="text-[0.625rem] text-[var(--muted-foreground)]">· Edited</span>
           ) : null}
@@ -523,6 +525,17 @@ function ProposalCard({
                 <X aria-hidden="true" size="0.8rem" />
                 Dismiss
               </button>
+              {proposal.source === "loresmith" && proposal.kind === "create_entry" && proposal.compendiumId ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
+                  title="Dismiss, and never suggest this name again in this Compendium"
+                  onClick={() => onDecide("forbid")}
+                >
+                  Forbid
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={
@@ -907,7 +920,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
 
   const decide = async (
     proposal: LmProposal,
-    decision: "apply" | "dismiss",
+    decision: "apply" | "dismiss" | "forbid",
     patch?: Record<string, unknown>,
     extraLinks?: readonly ReviewLink[],
   ) => {
@@ -915,17 +928,23 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
     try {
       if (decision === "apply") {
         await applyOneProposal(proposal, patch, extraLinks);
+      } else if (decision === "forbid") {
+        await forbidProposal(proposal.id);
       } else {
         await decideProposalApi(proposal.id, decision);
       }
       draftCache.delete(draftKey(proposal));
-      toast.success(decision === "apply" ? "Change applied" : "Suggestion dismissed");
+      toast.success(
+        decision === "apply" ? "Change applied" : decision === "forbid" ? "Name forbidden" : "Suggestion dismissed",
+      );
       await queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] }),
         queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] }),
       ]);
       if (decision === "apply") await queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+      if (decision === "forbid" && proposal.compendiumId)
+        await queryClient.invalidateQueries({ queryKey: lmQueryKeys.forbidden(proposal.compendiumId) });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update the suggestion");
       // A suggestion that changed meanwhile shows its new version (the card's draft starts over).

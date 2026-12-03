@@ -69,6 +69,7 @@ import {
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
 import { activate } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/server-entry.js";
 import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
+import { forbidName } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/forbid-store.js";
 
 function makeMemoryDocStore(): LorebookManagerDocumentStore & { docs: Map<string, LorebookManagerDocumentRecord> } {
   const docs = new Map<string, LorebookManagerDocumentRecord>();
@@ -453,7 +454,7 @@ async function main() {
     await dismissProposal(documents, createAndFill.id);
     await dismissProposal(documents, ivoryGate.id);
 
-    // ── Apply merges the facts into the entry as it is now; a dismissed create is never suggested again. ──
+    // ── Apply merges the facts into the entry as it is now; a dismissed create can be suggested again. ──
     books[0]!.entries[1]!.content = "Syliveera greets {{user}} coldly. She hates iron.\r\nRank: Genin";
     const applied = await applyProposal(runtime, update.id);
     assert.equal(
@@ -480,8 +481,25 @@ async function main() {
           { name: "Brannoc the Smith", category: "character", fields: [{ field: "Role", value: "Smith" }], keys: [] },
         ],
       });
+    // A forbidden name blocks only its own spelling: "Brannoc" leaves "Brannoc the Smith" alone.
+    await forbidName(documents, compendium.id, "Brannoc");
     const third = await runLoresmith("chat-1");
-    assert.deepEqual(third.run!.skipped, [{ name: "Brannoc the Smith", why: "dismissed before" }]);
+    assert.deepEqual(
+      third.run!.skipped,
+      [],
+      "a dismissed name comes back, and a shorter forbidden name doesn't block it",
+    );
+    const suggestedAgain = (await listProposals(documents, "pending")).find(
+      (proposal) => third.run!.proposalIds.includes(proposal.id) && proposal.entryName === "Brannoc the Smith",
+    )!;
+    assert.ok(suggestedAgain, "an ordinary run suggests a dismissed name again");
+    assert.ok(!("dismissedBefore" in suggestedAgain), "there is no dismissal marker");
+    await dismissProposal(documents, suggestedAgain.id);
+    await forbidName(documents, compendium.id, "BRANNOC THE SMITH");
+    messages = [...messages, message("forbid-new", "assistant", "Brannoc returns.")];
+    const forbiddenOrdinary = await runLoresmith("chat-1", { force: true });
+    assert.deepEqual(forbiddenOrdinary.run!.skipped, [{ name: "Brannoc the Smith", why: "forbidden" }]);
+    assert.equal(forbiddenOrdinary.run!.creates, 0);
 
     // ── A failing model: the watermark stays, auto runs cool down, Run now still goes. ──
     messages = [
@@ -1788,7 +1806,31 @@ async function main() {
     assert.equal(books[0]!.entries.find((entry) => entry.id === "mirel")!.content, "Role: Warden");
     const wardenCard = rangeCards.find((proposal) => proposal.entryName === "Thorn Warden")!;
     assert.equal(wardenCard.reread, true);
-    assert.equal(wardenCard.dismissedBefore, true, "a re-read brings back a dismissed name, marked");
+    assert.ok(!("dismissedBefore" in wardenCard), "a re-read brings back a dismissed name without a marker");
+    await dismissProposal(documents, wardenCard.id);
+    await forbidName(documents, compendium.id, "thorn warden");
+    // Only the create: the Mirel updates above would fold into the waiting re-read card and change what follows.
+    const rangeAnswer = answer;
+    answer = () =>
+      JSON.stringify({
+        updates: [],
+        creates: [
+          {
+            name: "Thorn Warden",
+            category: "character",
+            keys: ["Thorn Warden"],
+            fields: [{ field: "Role", value: "Guard" }],
+          },
+        ],
+      });
+    const forbiddenRange = await runLoresmith("chat-range", {
+      mode: "backfill",
+      range: { windowIds: ["history:36", "history:37"], label: "37–38" },
+    });
+    answer = rangeAnswer;
+    assert.deepEqual(forbiddenRange.run!.skipped, [{ name: "Thorn Warden", why: "forbidden" }]);
+    assert.equal(forbiddenRange.run!.creates, 0);
+    assert.deepEqual(forbiddenRange.run!.proposalIds, [], "a forbidden re-read leaves Review as it was");
 
     // The range is frozen as message IDs: hiding one mid-job neither shifts the range nor pulls in the next message.
     const heldRange = holdModel();
@@ -1860,20 +1902,26 @@ async function main() {
       "a card from message 16 is newer than a window ending at 15",
     );
     await dismissProposal(documents, newerCurrently.id);
-    await createProposal(documents, {
-      kind: "update_entry",
-      lorebookId: "court",
-      targetEntryId: "mirel",
-      entryName: "Mirel",
-      patch: { fieldEdits: [{ field: "Currently", from: null, to: "On the east tower" }] },
-      source: "loresmith",
-      chatId: "chat-range",
-      // Overlaps the window's start but ends before its newest message: older, so the re-read may suggest its own.
-      sourceMessageRefs: [
-        { messageId: "history:3", swipeIndex: 0 },
-        { messageId: "history:10", swipeIndex: 0 },
-      ],
-    });
+    await createProposal(
+      documents,
+      {
+        kind: "update_entry",
+        lorebookId: "court",
+        targetEntryId: "mirel",
+        entryName: "Mirel",
+        patch: { fieldEdits: [{ field: "Currently", from: null, to: "On the east tower" }] },
+        source: "loresmith",
+        chatId: "chat-range",
+        // Overlaps the window's start but ends before its newest message: older, so the re-read may suggest its own.
+        sourceMessageRefs: [
+          { messageId: "history:3", swipeIndex: 0 },
+          { messageId: "history:10", swipeIndex: 0 },
+        ],
+      },
+      new Date(Date.now() - 1000).toISOString(),
+    );
+    // ^ A second older than the card below: a fast run in between left both on the same millisecond, and the race
+    // below then folded into this card instead of the newest one.
     const allowed = await runLoresmith("chat-range", { mode: "backfill", range: { windowIds, label: "6–15" } });
     assert.ok(!allowed.run!.skipped.some((item) => item.name === "Mirel · Currently"));
 

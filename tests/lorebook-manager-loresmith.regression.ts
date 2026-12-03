@@ -1560,6 +1560,15 @@ async function main() {
     };
     const personaPrompt = loresmithUserPrompt([personaStubEntry], [], [message("p1", "user", "Hi")]);
     assert.match(personaPrompt, /c1 sheet: [^\n]*Aliases, Role, Affiliation/, "Persona stub uses full stubSheetFields");
+    // The chat block (H2-5.8): Player / Story, a blank line between, each message cut at the window's budget.
+    const chatBlock = loresmithUserPrompt(
+      [],
+      [],
+      [message("p1", "user", "  Hi  "), message("p2", "assistant", "Hello"), message("p3", "user", "y".repeat(16_005))],
+    );
+    assert.match(chatBlock, /Player: Hi\n\nStory: Hello\n\nPlayer: y{16000}(?!y)/u);
+    const emojiCut = loresmithUserPrompt([], [], [message("p4", "user", "y".repeat(15_999) + "🙂 tail")]);
+    assert.match(emojiCut, /Player: y{15999}$/mu, "the cut never leaves half an emoji");
 
     await saveSettings(documents, {
       placement: {

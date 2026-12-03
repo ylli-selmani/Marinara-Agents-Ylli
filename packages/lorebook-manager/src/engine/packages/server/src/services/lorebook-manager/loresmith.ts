@@ -41,6 +41,7 @@ import type {
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import { scribeAfterLoresmith } from "./scribe-weaver.js";
 import { agentAddedToChat, compendiumForChat } from "./live-claims.js";
+import { STORY_SPEAKERS, clipText, formatChatMessages, messageBody } from "./chat-excerpts.js";
 import { parseExtra } from "./live-retrieval.js";
 import {
   getLorebookManagerRuntime,
@@ -445,7 +446,7 @@ export function visibleMessages(messages: readonly LorebookManagerMessageRecord[
   return messages.filter((message) => {
     if (message.role !== "user" && message.role !== "assistant") return false;
     if (parseExtra(message.extra).hiddenFromAI === true) return false;
-    return Boolean((message.agentContent ?? message.content ?? "").trim());
+    return Boolean(messageBody(message));
   });
 }
 
@@ -466,8 +467,7 @@ export function settledMessages(
 }
 
 /** A message's text, capped so one huge message can't blow the window. */
-const messageText = (message: LorebookManagerMessageRecord) =>
-  (message.agentContent ?? message.content ?? "").trim().slice(0, MAX_WINDOW_CHARS);
+const messageText = (message: LorebookManagerMessageRecord) => clipText(messageBody(message), MAX_WINDOW_CHARS);
 
 /**
  * The unprocessed messages that fit the prompt, in chat order. With a forward boundary: oldest first, so nothing
@@ -525,9 +525,10 @@ export function loresmithUserPrompt(
     (entry, index) =>
       `d${index + 1} | ${entry.name} | ${entry.tag || entry.family || "-"} | ${entry.keys.slice(0, 4).join(", ") || "-"}`,
   );
-  const messages = window
-    .map((message) => `${message.role === "user" ? "Player" : "Story"}: ${messageText(message)}`)
-    .join("\n\n");
+  const messages = formatChatMessages(
+    window.map((message) => ({ role: message.role, text: messageText(message) })),
+    STORY_SPEAKERS,
+  );
   const templates = ENTITY_FAMILIES.map(
     (family) => `${family} sheet: ${sheetFields(family, sheets).join(", ") || "prose"}`,
   );

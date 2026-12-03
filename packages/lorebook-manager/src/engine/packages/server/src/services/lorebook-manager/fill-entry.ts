@@ -42,6 +42,7 @@ import {
   sheetFieldEdits,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
+import { CHAT_SPEAKERS, clipText, formatChatMessages, messageBody } from "./chat-excerpts.js";
 import { backgroundModelSignal, listLoresmithRuns, settledMessages, visibleMessages } from "./loresmith.js";
 import { getLorebookManagerRuntime, type LorebookManagerMessageRecord } from "./package-runtime.js";
 import { createProposal, fillContentHash, listProposals } from "./proposals-store.js";
@@ -250,8 +251,7 @@ export function mentionMatcher(terms: readonly string[]): (text: string) => bool
   return (text) => compiled.some((term) => term.regex.test(text));
 }
 
-const messageText = (message: LorebookManagerMessageRecord) =>
-  (message.agentContent ?? message.content ?? "").trim().slice(0, MESSAGE_CHARS);
+const messageText = (message: LorebookManagerMessageRecord) => clipText(messageBody(message), MESSAGE_CHARS);
 
 /**
  * The messages that mention the entry, each followed by the one before it, newest first until the budget is spent, shown
@@ -280,10 +280,10 @@ export function chatExcerpt(
       used += length;
     }
   }
-  const text = [...picked]
-    .sort((a, b) => a - b)
-    .map((at) => `${messages[at]!.role === "user" ? "User" : "Assistant"}: ${messageText(messages[at]!)}`)
-    .join("\n\n");
+  const text = formatChatMessages(
+    [...picked].sort((a, b) => a - b).map((at) => ({ role: messages[at]!.role, text: messageText(messages[at]!) })),
+    CHAT_SPEAKERS,
+  );
   return { text, mentionCount: hits.length };
 }
 

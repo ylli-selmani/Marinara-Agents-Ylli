@@ -33,6 +33,7 @@ import {
   type LorebookManagerGameStateRecord,
   type LorebookManagerMessageRecord,
 } from "./package-runtime.js";
+import { messageBody } from "./chat-excerpts.js";
 import { buildLorebookManagerGraphPayload } from "./routes.js";
 import { semanticScoresFor, type EntryVectorSource } from "./semantic-index.js";
 import { runStage2Gate, type GateQueryMessage } from "./stage2-gate.js";
@@ -256,7 +257,7 @@ export function recentQueryMessages(
     const message = messages[index]!;
     if (message.role !== "user" && message.role !== "assistant") continue;
     if (parseExtra(message.extra).hiddenFromAI === true) continue;
-    const text = (message.agentContent ?? message.content ?? "").trim();
+    const text = messageBody(message);
     if (text) picked.push({ role: message.role, content: text });
   }
   return picked.reverse();

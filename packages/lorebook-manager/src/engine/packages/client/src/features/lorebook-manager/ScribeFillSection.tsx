@@ -1,14 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
 import { LmSelect } from "./LmSelect";
+import { DEFAULT_FAMILY_PLURAL_LABELS } from "./category-icons";
 import { getHostComponents, type HostPickerListItem } from "./host-components";
-import type {
-  LmFillCreate,
-  LmFillOptions,
-  LmGraphNode,
-  LmNodeToolJob,
-  LmProposal,
+import {
+  ENTITY_FAMILIES,
+  type LmFillCreate,
+  type LmFillOptions,
+  type LmFillReference,
+  type LmGraphNode,
+  type LmNodeToolJob,
+  type LmProposal,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import {
+  applyFieldEdits,
+  normalizeFieldEdits,
+} from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import {
   decideProposalApi,
   fetchNodeTool,
@@ -22,21 +30,28 @@ import {
 
 // Write with the Scribe (D3b-4), in New entry (creates the entry) and Edit entry (fills the saved one). Same job as
 // Fill entry in Node tools, plus what only a person can give: instructions, a draft (New entry's Content) and picked
-// references. The result is one suggestion shown here with Accept / Redo / Discard; left alone, it waits in Review.
+// references. The result is one suggestion, laid into the form (D3b-4b): Accept saves the form, Redo writes again,
+// Discard puts the form back. Left alone, it waits in Review.
 
 const MODEL_ON =
   "The model may add what it knows about this name (a canon character, a real place) and make up details that fit your instructions and the world. It can be wrong; your sources win";
 const MODEL_OFF = {
   create: "Off: only what your instructions, draft, references and the chat state",
-  edit: "Off: only what your instructions, the entry, its card and links, references and the chat state",
+  edit: "Off: only what your instructions, the entry, its card, references and the chat state",
 };
 const REFERENCES_HINT = {
-  create: "Entries your name, draft or instructions mention are added for you; remove any that don't belong.",
-  edit: "Entries the entry or your instructions mention are added for you; remove any that don't belong.",
+  create:
+    "Entries your name, draft or instructions mention, and entries that already mention it, are added for you; remove any that don't belong.",
+  edit: "The entry's links and mentions (both ways) and what your instructions mention are added for you; remove any that don't belong.",
 };
 const FIELD = "mari-chrome-field w-full rounded p-2 text-xs leading-relaxed";
 const CONTROL = "mari-chrome-control min-h-11";
 const CONTROL_STYLE = { minHeight: 44, paddingInline: 12 };
+/** PickerListField's own row, so the grouped list reads as the same field. */
+const REFERENCE_ROW =
+  "flex items-start gap-2.5 rounded-lg bg-[var(--primary)]/10 px-3 py-2 ring-1 ring-[var(--primary)]/30";
+const REMOVE_BUTTON =
+  "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--destructive)]/15 hover:text-[var(--destructive)] disabled:opacity-50 max-md:-my-2 max-md:h-11 max-md:w-11";
 
 const running = (job: LmNodeToolJob | undefined) => job?.status === "running" || job?.status === "queued";
 const chatPrefKey = (compendiumId: string) => `lm-fill-sources:${compendiumId}`;
@@ -52,49 +67,91 @@ function savedChat(compendiumId: string): { chat: boolean | null; chatId: string
   }
 }
 
-type SectionTarget =
-  { mode: "create"; create: LmFillCreate; draft: string } | { mode: "edit"; rootRef: string; formDirty: boolean };
+type SectionTarget = { mode: "create"; create: LmFillCreate; draft: string } | { mode: "edit"; rootRef: string };
 
-/** The suggestion's text as it would read once applied: a new entry's content, or an update's lines and summary. */
-function resultLines(proposal: LmProposal): { text: string; keys: string[]; summary: string } {
+/** What the form does with a result: "kept" after the form saved it, "redo" to write again, "discard" to drop it. */
+export type ScribeDecision = "kept" | "redo" | "discard";
+
+/** A result waiting in the form. `decide` closes the suggestion; it resolves false when that failed (the section says why). */
+export interface ScribeResult {
+  proposal: LmProposal;
+  /** What the run left out, and why. */
+  detail: string | null;
+  decide: (decision: ScribeDecision) => Promise<boolean>;
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+
+/**
+ * The form's Content, summary and keys with a suggestion laid in, from the form as it was before: a new entry's text and
+ * keys, or an update's lines applied to the entry's text and its keys added.
+ */
+export function scribeFormValues(
+  proposal: LmProposal,
+  content: string,
+  keys: readonly string[],
+): { content: string; description: string | null; keys: string[] } {
   const patch = proposal.patch;
-  const summary = typeof patch.description === "string" ? patch.description : "";
+  const description = typeof patch.description === "string" && patch.description.trim() ? patch.description : null;
   if (proposal.kind === "create_entry") {
+    const created = Array.isArray(patch.keys) ? patch.keys.filter(isString) : [];
     return {
-      text: typeof patch.content === "string" ? patch.content : "",
-      keys: Array.isArray(patch.keys) ? patch.keys.filter((key): key is string => typeof key === "string") : [],
-      summary,
+      content: typeof patch.content === "string" ? patch.content : content,
+      description,
+      keys: created.length > 0 ? created : [...keys],
     };
   }
-  const edits = Array.isArray(patch.fieldEdits) ? patch.fieldEdits : [];
-  const lines = edits.flatMap((edit) => {
-    const record = edit && typeof edit === "object" ? (edit as Record<string, unknown>) : {};
-    return typeof record.field === "string" && typeof record.to === "string" ? [`${record.field}: ${record.to}`] : [];
-  });
+  const merged = [...keys];
+  for (const key of Array.isArray(patch.addKeys) ? patch.addKeys.filter(isString) : []) {
+    if (key.trim() && !merged.some((known) => known.trim().toLowerCase() === key.trim().toLowerCase())) {
+      merged.push(key.trim());
+    }
+  }
   return {
-    text: typeof patch.content === "string" ? patch.content : lines.join("\n"),
-    keys: Array.isArray(patch.addKeys) ? patch.addKeys.filter((key): key is string => typeof key === "string") : [],
-    summary,
+    content:
+      typeof patch.content === "string"
+        ? patch.content
+        : applyFieldEdits(content, normalizeFieldEdits(patch.fieldEdits)),
+    description,
+    keys: merged,
   };
 }
+
+/** How a reference is related, as its row says it. */
+function relationText(reference: LmFillReference): string {
+  const labels = reference.relationLabels.join(", ");
+  const how =
+    reference.relation === "links_to"
+      ? `linked${labels ? `: ${labels}` : ""}`
+      : reference.relation === "linked_from"
+        ? `links here${labels ? `: ${labels}` : ""}`
+        : reference.relation === "mentions"
+          ? "mentioned"
+          : reference.relation === "mentioned_by"
+            ? "mentions this"
+            : "added by you";
+  return reference.kind === "lore" ? how : `${how} · ${reference.kind === "persona" ? "persona" : "card"}`;
+}
+
+const CARDS_GROUP = "cards";
 
 export function ScribeFillSection({
   compendiumId,
   target,
   graphNodes,
   onBusyChange,
-  onResultChange,
-  onAccepted,
+  onResult,
+  beforeRun,
 }: {
   compendiumId: string;
   target: SectionTarget;
   /** The Compendium's graph nodes, for the references picker. */
   graphNodes: readonly LmGraphNode[];
   onBusyChange: (busy: boolean) => void;
-  /** Whether a result card is showing (New entry holds Create entry back meanwhile). */
-  onResultChange?: (showing: boolean) => void;
-  /** After Accept: a new entry's id (create) or the updated entry's (edit). */
-  onAccepted: (proposal: LmProposal) => void;
+  /** The result to lay into the form, or null when there is none (any more): the form then puts back what it had. */
+  onResult: (result: ScribeResult | null) => void;
+  /** Edit entry: save the form before a run, since the Scribe fills the saved entry. False stops the run. */
+  beforeRun?: () => Promise<boolean>;
 }) {
   const queryClient = useQueryClient();
   const PickerListField = getHostComponents().PickerListField;
@@ -138,6 +195,8 @@ export function ScribeFillSection({
     ...(skipped.length > 0 ? { skipReferences: skipped } : {}),
   };
   const input = { compendiumId, rootRef, mode: "fill" as const, includeNeighbors: false, fill };
+  // Redo repeats the last run as it was, whatever the form holds now (the result itself, while it shows).
+  const lastInput = useRef(input);
 
   const jobQuery = useQuery({
     queryKey: ["lorebook-manager", "node-tool-job", jobId],
@@ -163,14 +222,15 @@ export function ScribeFillSection({
       skipped,
     ],
     queryFn: () => planNodeTool(input),
-    enabled: ready && !busy,
+    // While a result shows, the form holds the result, not the user's draft: no plan from it.
+    enabled: ready && !busy && !showingResult,
     staleTime: 0,
     retry: false,
     placeholderData: (previous) => previous,
   });
   const typing = settledKey !== typedKey;
   const plannable = target.mode === "edit" || Boolean(target.create.name.trim() && target.create.lorebookId);
-  const plan = ready || (typing && plannable) ? planQuery.data?.fill : undefined;
+  const plan = ready || (typing && plannable) || showingResult ? planQuery.data?.fill : undefined;
   // The first plan lists the bound chats; until the chat is chosen from it, "nothing to fill from" is premature.
   const awaitingChat = useChat && chats.length === 0 && (plan?.chats.length ?? 0) > 0;
   useEffect(() => {
@@ -178,10 +238,8 @@ export function ScribeFillSection({
   }, [plan]);
   useEffect(() => onBusyChange(busy), [busy, onBusyChange]);
   useEffect(() => () => onBusyChange(false), [onBusyChange]);
-  useEffect(() => onResultChange?.(showingResult), [showingResult, onResultChange]);
-  useEffect(() => () => onResultChange?.(false), [onResultChange]);
 
-  // A finished job: its suggestion becomes the result card here. Outside knowledge is asked for again next time, once
+  // A finished job: its suggestion becomes the result in the form. Outside knowledge is asked for again next time, once
   // the result is decided (Redo repeats the run as it was).
   const finished = useRef<string | null>(null);
   useEffect(() => {
@@ -202,8 +260,91 @@ export function ScribeFillSection({
   const jobGone = jobQuery.error instanceof NodeToolJobMissingError;
   const source = (key: "chat" | "model") => plan?.sources.find((item) => item.key === key);
 
-  // References: the auto-found ones (a removal is remembered) and the picked ones, in the host's several-items field.
-  const autoRefs = (plan?.references ?? []).filter((reference) => reference.auto).map((reference) => reference.ref);
+  const start = async (runInput = input, redo = false) => {
+    setChanging(true);
+    setError(null);
+    try {
+      if (!redo && beforeRun && !(await beforeRun())) return;
+      const next = await startNodeTool(runInput);
+      lastInput.current = runInput;
+      queryClient.setQueryData(["lorebook-manager", "node-tool-job", next.id], next);
+      setResultId(null);
+      setJobId(next.id);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not start the Scribe");
+      void planQuery.refetch();
+    } finally {
+      setChanging(false);
+    }
+  };
+  const stop = async () => {
+    if (!jobId) return;
+    setChanging(true);
+    try {
+      queryClient.setQueryData(["lorebook-manager", "node-tool-job", jobId], await stopNodeTool(jobId));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not stop the Scribe");
+    } finally {
+      setChanging(false);
+    }
+  };
+  // Every decision dismisses the suggestion: "kept" because the form wrote it already (applying it would write twice).
+  const decide = async (decision: ScribeDecision): Promise<boolean> => {
+    if (!resultId) return false;
+    setChanging(true);
+    setError(null);
+    try {
+      await decideProposalApi(resultId, "dismiss");
+    } catch (failure) {
+      // Kept: the form saved it; a suggestion that is gone from Review meanwhile is no error then.
+      if (decision !== "kept") {
+        setError(failure instanceof Error ? failure.message : "Could not do that");
+        void resultQuery.refetch();
+        setChanging(false);
+        return false;
+      }
+    }
+    setResultId(null);
+    setJobId(null);
+    if (decision !== "redo") setUseModel(false);
+    void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] });
+    void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] });
+    setChanging(false);
+    // The plan's "Did you mean" named the suggestion just dismissed.
+    if (decision === "discard") void planQuery.refetch();
+    if (decision === "redo") await start(lastInput.current, true);
+    return true;
+  };
+
+  // Hand the result to the form once it loads, and null once it is gone; latest callbacks, so the form reads its state
+  // as it is then.
+  const onResultRef = useRef(onResult);
+  onResultRef.current = onResult;
+  const decideRef = useRef(decide);
+  decideRef.current = decide;
+  const sentId = useRef<string | null>(null);
+  useEffect(() => {
+    const id = result?.id ?? null;
+    if (id === sentId.current) return;
+    // Loading, or handled elsewhere: wait until the card is cleared ("Start over").
+    if (!id && resultId) return;
+    sentId.current = id;
+    onResultRef.current(
+      result
+        ? {
+            proposal: result,
+            detail: job?.detail && job.detail !== "Stopped" ? job.detail : null,
+            decide: (decision) => decideRef.current(decision),
+          }
+        : null,
+    );
+  }, [result, resultId, job]);
+
+  // References: the plan's (the entry's neighbours, auto-found; a removal is remembered) and the picked ones, grouped
+  // by category, each with its summary and how it is related.
+  const references = plan?.references ?? [];
+  const autoRefs = references.filter((reference) => reference.auto).map((reference) => reference.ref);
   const pickerItems = useMemo<HostPickerListItem[]>(
     () =>
       graphNodes.flatMap((node): HostPickerListItem[] => {
@@ -228,14 +369,6 @@ export function ScribeFillSection({
       }),
     [graphNodes, rootRef],
   );
-  // A card or persona says so, so "Mina Ashido" the entry and "Mina Ashido" the card are told apart.
-  const referenceItems = pickerItems.map((item) => {
-    const kind = item.group === "Personas" ? "persona" : item.group === "Character cards" ? "card" : null;
-    const text = [autoRefs.includes(item.id) ? "mentioned" : null, kind].filter(Boolean).join(" · ");
-    return text
-      ? { ...item, badge: <span className="text-[0.625rem] text-[var(--muted-foreground)]">{text}</span> }
-      : item;
-  });
   const selectedRefs = [...autoRefs, ...picked.filter((ref) => !autoRefs.includes(ref))];
   const toggleReference = (ref: string) => {
     if (selectedRefs.includes(ref)) {
@@ -247,71 +380,40 @@ export function ScribeFillSection({
     setSkipped(skipped.filter((other) => !refs.includes(other)));
     setPicked([...picked, ...refs.filter((ref) => !picked.includes(ref))]);
   };
+  // A just-picked one isn't in the plan until it refreshes: shown from the graph meanwhile.
+  const shownReferences = selectedRefs.flatMap((ref): LmFillReference[] => {
+    const known = references.find((reference) => reference.ref === ref);
+    if (known) return [known];
+    const node = graphNodes.find((candidate) => candidate.ref === ref);
+    if (!node || node.nodeType === "lorebook") return [];
+    return [
+      {
+        ref,
+        name: node.name,
+        kind: node.nodeType === "lore" ? "lore" : node.nodeType,
+        detail: "",
+        auto: false,
+        relation: "picked",
+        relationLabels: [],
+        family: node.family,
+        summary: "",
+      },
+    ];
+  });
+  const groups = [...ENTITY_FAMILIES, CARDS_GROUP]
+    .map((group) => ({
+      group,
+      label:
+        group === CARDS_GROUP
+          ? "Cards & personas"
+          : DEFAULT_FAMILY_PLURAL_LABELS[group as keyof typeof DEFAULT_FAMILY_PLURAL_LABELS],
+      items: shownReferences.filter((reference) =>
+        group === CARDS_GROUP ? reference.kind !== "lore" : reference.kind === "lore" && reference.family === group,
+      ),
+    }))
+    .filter((group) => group.items.length > 0);
 
-  const start = async () => {
-    setChanging(true);
-    setError(null);
-    try {
-      const next = await startNodeTool(input);
-      queryClient.setQueryData(["lorebook-manager", "node-tool-job", next.id], next);
-      setResultId(null);
-      setJobId(next.id);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not start the Scribe");
-      void planQuery.refetch();
-    } finally {
-      setChanging(false);
-    }
-  };
-  const stop = async () => {
-    if (!jobId) return;
-    setChanging(true);
-    try {
-      queryClient.setQueryData(["lorebook-manager", "node-tool-job", jobId], await stopNodeTool(jobId));
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not stop the Scribe");
-    } finally {
-      setChanging(false);
-    }
-  };
-  const decide = async (decision: "accept" | "redo" | "discard") => {
-    if (!resultId) return;
-    setChanging(true);
-    setError(null);
-    try {
-      if (decision === "accept") {
-        const applied = await decideProposalApi(resultId, "apply");
-        setResultId(null);
-        setJobId(null);
-        setUseModel(false);
-        void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
-        void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-pending"] });
-        void queryClient.invalidateQueries({ queryKey: ["lorebook-manager", "scribe-untidied"] });
-        await queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
-        onAccepted(applied);
-        return;
-      }
-      await decideProposalApi(resultId, "dismiss");
-      setResultId(null);
-      setJobId(null);
-      if (decision === "discard") setUseModel(false);
-      void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
-      // The plan's "Did you mean" named the suggestion just dismissed.
-      if (decision === "discard") void planQuery.refetch();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not do that");
-      void resultQuery.refetch();
-      return;
-    } finally {
-      setChanging(false);
-    }
-    if (decision === "redo") await start();
-  };
-
-  const formDirty = target.mode === "edit" && target.formDirty;
-  const canRun =
-    ready && !busy && !formDirty && Boolean(plan) && !awaitingChat && !plan?.blocked && !planQuery.isFetching;
-  const shown = result ? resultLines(result) : null;
+  const canRun = ready && !busy && Boolean(plan) && !awaitingChat && !plan?.blocked && !planQuery.isFetching;
 
   return (
     <div className="space-y-2 rounded border border-[var(--border)] p-3">
@@ -321,8 +423,8 @@ export function ScribeFillSection({
         </legend>
         <p className="text-[var(--muted-foreground)]">
           {target.mode === "create"
-            ? "Say what this entry should be; the Scribe writes its sheet. Content above is used as your draft. Nothing is created until you accept."
-            : "Say what to add; the Scribe fills the saved entry. Nothing changes until you accept."}
+            ? "Say what this entry should be; the Scribe writes its sheet into the form. Content above is used as your draft. Nothing is created until you accept."
+            : "Say what to add; the Scribe writes it into the form. Fill entry saves your changes first. Nothing more is saved until you accept."}
         </p>
         {plan && plan.similar.length > 0 && !showingResult ? (
           <p className="text-[var(--muted-foreground)]">Did you mean {plan.similar.join(", ")}?</p>
@@ -341,32 +443,59 @@ export function ScribeFillSection({
         <div className="space-y-1">
           <span className="block font-medium text-[var(--muted-foreground)]">References</span>
           {PickerListField ? (
-            <PickerListField
-              items={referenceItems}
-              selectedIds={selectedRefs}
-              onToggle={toggleReference}
-              onAdd={addReferences}
-              title="References"
-              triggerLabel="Add entries the Scribe should use"
-              triggerClassName="mari-chrome-field min-h-11 w-full rounded px-2 text-xs"
-              removeLabel={(name) => `Remove ${name}`}
-              searchLabel="Search entries, cards and personas"
-              emptyLabel="No entries in this Compendium"
-              noMatchesLabel="No match"
-              disabled={busy || showingResult}
-            />
-          ) : (
-            <ul className="space-y-1">
-              {selectedRefs.map((ref) => (
-                <li key={ref} className="flex items-center justify-between gap-2">
-                  <span className="truncate">{pickerItems.find((item) => item.id === ref)?.label ?? ref}</span>
-                  <button type="button" className={CONTROL} style={CONTROL_STYLE} onClick={() => toggleReference(ref)}>
-                    Remove
+            // The field's own flat list is hidden: the grouped list below shows the same picks with more to read.
+            <div data-lm-refs-picker>
+              <style>{`[data-lm-refs-picker] > div > div.flex-col { display: none; }`}</style>
+              <PickerListField
+                items={pickerItems}
+                selectedIds={selectedRefs}
+                onToggle={toggleReference}
+                onAdd={addReferences}
+                title="References"
+                triggerLabel="Add entries the Scribe should use"
+                triggerClassName="mari-chrome-field min-h-11 w-full rounded px-2 text-xs"
+                removeLabel={(name) => `Remove ${name}`}
+                searchLabel="Search entries, cards and personas"
+                emptyLabel="No entries in this Compendium"
+                noMatchesLabel="No match"
+                disabled={busy || showingResult}
+              />
+            </div>
+          ) : null}
+          {groups.map((group) => (
+            <div key={group.group} className="space-y-1">
+              <p className="pt-1 text-[0.6875rem] font-medium text-[var(--muted-foreground)]">
+                {group.label} · {group.items.length}
+              </p>
+              {group.items.map((reference) => (
+                <div key={reference.ref} className={REFERENCE_ROW}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 truncate text-xs">{reference.name}</span>
+                      <span className="shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">
+                        {relationText(reference)}
+                      </span>
+                    </div>
+                    {reference.summary ? (
+                      <p className="line-clamp-2 text-[0.6875rem] text-[var(--muted-foreground)]">
+                        {reference.summary}
+                      </p>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || showingResult}
+                    onClick={() => toggleReference(reference.ref)}
+                    className={REMOVE_BUTTON}
+                    title="Remove"
+                    aria-label={`Remove ${reference.name}`}
+                  >
+                    <Trash2 size="0.6875rem" />
                   </button>
-                </li>
+                </div>
               ))}
-            </ul>
-          )}
+            </div>
+          ))}
           <p className="text-[var(--muted-foreground)]">{REFERENCES_HINT[target.mode]}</p>
         </div>
         <label className="flex min-h-11 items-center gap-2">
@@ -403,7 +532,6 @@ export function ScribeFillSection({
         </p>
       </fieldset>
 
-      {formDirty ? <p role="alert">Save or undo your changes first: the Scribe fills the saved entry.</p> : null}
       {plan && !awaitingChat && !busy && !showingResult ? (
         plan.blocked ? (
           <p role="alert">{plan.blocked}</p>
@@ -424,61 +552,12 @@ export function ScribeFillSection({
       ) : null}
       {error ? <p role="alert">{error}</p> : null}
 
-      {result && shown ? (
-        <div className="space-y-2 rounded border border-[var(--border)] p-2" aria-label="The Scribe's suggestion">
-          <p className="font-medium">{result.entryName}</p>
-          {shown.summary ? <p className="text-[var(--muted-foreground)]">{shown.summary}</p> : null}
-          {shown.keys.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {shown.keys.map((key) => (
-                <span
-                  key={key}
-                  className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]"
-                >
-                  {key}
-                </span>
-              ))}
-            </div>
-          ) : null}
-          {shown.text ? (
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed">
-              {shown.text}
-            </pre>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={CONTROL}
-              style={CONTROL_STYLE}
-              disabled={changing || formDirty}
-              onClick={() => void decide("accept")}
-            >
-              {target.mode === "create" ? "Accept and create" : "Accept"}
-            </button>
-            <button
-              type="button"
-              className={CONTROL}
-              style={CONTROL_STYLE}
-              disabled={changing || formDirty}
-              onClick={() => void decide("redo")}
-            >
-              Redo
-            </button>
-            <button
-              type="button"
-              className={CONTROL}
-              style={CONTROL_STYLE}
-              disabled={changing}
-              onClick={() => void decide("discard")}
-            >
-              Discard
-            </button>
-          </div>
-          {job?.detail && job.detail !== "Stopped" ? (
-            <p className="text-[var(--muted-foreground)]">{job.detail}</p>
-          ) : null}
-          <p className="text-[var(--muted-foreground)]">Left alone, it waits in Review.</p>
-        </div>
+      {result ? (
+        <p role="status">
+          The Scribe's version is in the form above: Accept, Redo or Discard it under Content. Left alone, it waits in
+          Review.
+          {job?.detail && job.detail !== "Stopped" ? ` ${job.detail}.` : ""}
+        </p>
       ) : resultId && (resultQuery.isError || (resultQuery.isSuccess && !result)) ? (
         <div className="flex flex-wrap items-center gap-2" role="status">
           <span>

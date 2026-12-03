@@ -8,6 +8,8 @@ export interface HostModalProps {
   children: ReactNode;
   width?: string;
   mobileFullscreen?: boolean;
+  /** Pinned under the scrolling body (Save / Cancel). */
+  footer?: ReactNode;
 }
 
 export interface HostSelectOption<T extends string = string> {

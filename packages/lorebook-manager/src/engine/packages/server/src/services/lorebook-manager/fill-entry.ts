@@ -4,7 +4,10 @@ import {
   representedEntityRefs,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { composePrompt } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
-import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
+import {
+  classifyEntryWithFallback,
+  mentionEdgesOf,
+} from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmCompendium,
   LmEntityNode,
@@ -14,6 +17,7 @@ import type {
   LmFillOptions,
   LmFillPlan,
   LmFillReference,
+  LmFillReferenceRelation,
   LmFillSourceState,
   LmGraphPayload,
   LmScribeRunRecord,
@@ -44,7 +48,6 @@ const CHAT_CHARS = 12_000;
 const MESSAGE_CHARS = 4_000;
 /** One card field, so a huge description can't push the chat out. */
 const CARD_FIELD_CHARS = 2_000;
-const MAX_LINKED = 12;
 const LINKED_SUMMARY_CHARS = 200;
 /** The entry's own text as the model reads it. */
 const ENTRY_CHARS = 8_000;
@@ -58,8 +61,11 @@ const VAGUE_VALUE = /^(?:unknown|none|n\/a|unspecified|unstated|-|—|\?)$/iu;
 const INSTRUCTIONS_CHARS = 1_200;
 const DRAFT_CHARS = 8_000;
 const MAX_PICKED_REFERENCES = 12;
-const MAX_AUTO_REFERENCES = 8;
+/** The entry's neighbours read without being picked: id links first, then mentions. */
+const MAX_AUTO_REFERENCES = 20;
 const REFERENCE_SUMMARY_CHARS = 300;
+/** A reference's summary as the list shows it. */
+const REFERENCE_LIST_SUMMARY_CHARS = 160;
 const MAX_WORLD_LINES = 8;
 const WORLD_CHARS = 1_600;
 const WORLD_LINE_CHARS = 200;
@@ -349,34 +355,6 @@ export async function boundChats(compendiumId: string): Promise<LmFillChatChoice
   );
 }
 
-/** The entries the entry is linked to (either direction), each with its summary or the start of its text. */
-function linkedText(payload: LmGraphPayload, root: LmEntryNode): { text: string; count: number; refs: Set<string> } {
-  const nodesByRef = new Map(payload.nodes.map((node) => [node.ref, node] as const));
-  const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
-  const lines: string[] = [];
-  const seen = new Set<string>();
-  const refs = new Set<string>();
-  for (const edge of payload.explicitEdges) {
-    const outgoing = edge.sourceRef === root.ref;
-    if (!outgoing && edge.targetRef !== root.ref) continue;
-    const otherRef = parseEntityRef(outgoing ? edge.targetRef : edge.sourceRef)?.ref ?? "";
-    const other = nodesByRef.get(otherRef);
-    if (!other || other.nodeType === "lorebook" || otherRef === root.ref || represented.has(otherRef)) continue;
-    if (seen.has(`${otherRef}:${edge.relation}`)) continue;
-    seen.add(`${otherRef}:${edge.relation}`);
-    refs.add(otherRef);
-    const summary =
-      other.nodeType === "lore"
-        ? summaryText(other.description) || other.content.replace(/\s+/gu, " ").trim()
-        : other.description.replace(/\s+/gu, " ").trim();
-    const relation = edge.relation.replace(/_/gu, " ");
-    const link = outgoing ? `${root.name} ${relation} ${other.name}` : `${other.name} ${relation} ${root.name}`;
-    lines.push(`- ${link}${summary ? `: ${summary.slice(0, LINKED_SUMMARY_CHARS)}` : ""}`);
-    if (lines.length >= MAX_LINKED) break;
-  }
-  return { text: lines.join("\n"), count: lines.length, refs };
-}
-
 /**
  * "Did you mean …?" for a Create & fill: entries of the Compendium, cards, personas and waiting creates whose name (or a
  * key) is the typed name or contains it as whole words (Loresmith's same-name rule). Notes only, never a block (Ylli,
@@ -431,60 +409,124 @@ const nodeSummary = (node: LmEntryNode | LmEntityNode, max: number): string => {
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
 };
 
+const RELATION_ORDER: Record<LmFillReferenceRelation, number> = {
+  links_to: 0,
+  linked_from: 1,
+  mentions: 2,
+  mentioned_by: 3,
+  picked: 4,
+};
+
 /**
- * The references a fill reads: the picked ones (only entries of the Compendium's books, its cards and personas), then
- * the ones its name, text, summary or instructions mention as whole words, minus the root, what it already links to and
- * the ones the user removed. Each as "name (tag): summary or the start of its text". The entry's own card or persona is
- * never auto-added: the Card source owns it (and its off switch). Disabled entries are only read when picked.
+ * The references a fill reads: the entry's neighbours in the graph, as the Graph draws them (id links and mentions,
+ * both ways; Node tools' neighbours are the same edges), then the picked ones. A new entry isn't in the graph yet, so
+ * its mentions are found with the graph's own terms from its name, draft and summary. Mentions in the instructions
+ * count too. The entry's own card or persona is never one (the Card source owns it and its off switch); disabled
+ * entries are only read when picked; removed ones aren't read at all.
+ * Id links go to the model as `<linked>` lines ("Mina sibling of Tommy: …"), the rest as `<references>`.
  */
 function fillReferences(
   ctx: FillContext,
   options: LmFillOptions,
-  mentionText: string,
-  linkedRefs: ReadonlySet<string>,
-  representedRefs: ReadonlySet<string>,
-): { list: LmFillReference[]; text: string } {
+  instructions: string,
+): { list: LmFillReference[]; linkedText: string; linkedCount: number; text: string } {
+  const { payload, root } = ctx;
   const books = new Set(ctx.compendium.lorebookIds);
-  const usable = (node: LmGraphPayload["nodes"][number]): node is LmEntryNode | LmEntityNode =>
-    node.ref !== ctx.root.ref &&
-    ((node.nodeType === "lore" && books.has(node.lorebookId)) ||
-      node.nodeType === "character" ||
-      node.nodeType === "persona");
-  const byRef = new Map(ctx.payload.nodes.map((node) => [node.ref, node] as const));
+  const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
+  const rootRefs = new Set([root.ref, ...represented]);
+  const byRef = new Map(payload.nodes.map((node) => [node.ref, node] as const));
   const skip = new Set(options.skipReferences ?? []);
+  const readable = (node: LmGraphPayload["nodes"][number] | undefined): node is LmEntryNode | LmEntityNode =>
+    Boolean(node) &&
+    node!.ref !== root.ref &&
+    !represented.has(node!.ref) &&
+    ((node!.nodeType === "lore" && books.has(node!.lorebookId)) ||
+      node!.nodeType === "character" ||
+      node!.nodeType === "persona");
+
+  const edges = ctx.create
+    ? mentionEdgesOf(root, payload.nodes, [root.name, root.description, root.content, instructions].join("\n"), true)
+    : [
+        ...payload.explicitEdges,
+        ...payload.mentionEdges,
+        ...(instructions ? mentionEdgesOf(root, payload.nodes, instructions, false) : []),
+      ];
+  const found = new Map<
+    string,
+    { node: LmEntryNode | LmEntityNode; relation: LmFillReferenceRelation; links: string[] }
+  >();
+  const linkLines: Array<{ ref: string; line: string }> = [];
+  for (const edge of edges) {
+    if (edge.kind === "book_link") continue;
+    const outgoing = rootRefs.has(edge.sourceRef);
+    if (!outgoing && !rootRefs.has(edge.targetRef)) continue;
+    const otherRef = parseEntityRef(outgoing ? edge.targetRef : edge.sourceRef)?.ref ?? "";
+    if (rootRefs.has(otherRef) || skip.has(otherRef)) continue;
+    const node = byRef.get(otherRef);
+    if (!readable(node) || (node.nodeType === "lore" && !node.enabled)) continue;
+    const explicit = edge.kind === "explicit";
+    const relation: LmFillReferenceRelation = explicit
+      ? outgoing || edge.bidirectional
+        ? "links_to"
+        : "linked_from"
+      : outgoing
+        ? "mentions"
+        : "mentioned_by";
+    const known = found.get(otherRef);
+    if (!known) found.set(otherRef, { node, relation, links: [] });
+    else if (RELATION_ORDER[relation] < RELATION_ORDER[known.relation]) known.relation = relation;
+    if (!explicit) continue;
+    const label = edge.relation.replace(/_/gu, " ");
+    const entry = found.get(otherRef)!;
+    if (entry.links.includes(label)) continue;
+    entry.links.push(label);
+    const summary = nodeSummary(node, LINKED_SUMMARY_CHARS);
+    const link = outgoing ? `${root.name} ${label} ${node.name}` : `${node.name} ${label} ${root.name}`;
+    linkLines.push({ ref: otherRef, line: `- ${oneLine(link)}${summary ? `: ${summary}` : ""}` });
+  }
+  const auto = [...found.values()]
+    .sort((a, b) => RELATION_ORDER[a.relation] - RELATION_ORDER[b.relation])
+    .slice(0, MAX_AUTO_REFERENCES);
+  const kept = new Set(auto.map((item) => item.node.ref));
   const picked: Array<LmEntryNode | LmEntityNode> = [];
   for (const ref of options.references ?? []) {
     const node = byRef.get(ref);
-    if (node && usable(node) && !picked.includes(node)) picked.push(node);
+    if (readable(node) && !kept.has(ref) && !picked.includes(node)) picked.push(node);
   }
-  const auto: Array<LmEntryNode | LmEntityNode> = [];
-  if (mentionText.trim()) {
-    for (const node of ctx.payload.nodes) {
-      if (auto.length >= MAX_AUTO_REFERENCES) break;
-      if (!usable(node) || skip.has(node.ref) || linkedRefs.has(node.ref) || picked.includes(node)) continue;
-      if (representedRefs.has(node.ref) || (node.nodeType === "lore" && !node.enabled)) continue;
-      const terms = [node.name, ...(node.nodeType === "lore" ? node.keys : [])].filter(
-        (term) => term.trim().length >= 3 || NO_WORD_GAPS.test(term),
-      );
-      if (terms.length > 0 && mentionMatcher(terms)(mentionText)) auto.push(node);
-    }
-  }
-  const describe = (node: LmEntryNode | LmEntityNode, isAuto: boolean): LmFillReference => ({
+
+  const describe = (
+    node: LmEntryNode | LmEntityNode,
+    relation: LmFillReferenceRelation,
+    links: string[],
+  ): LmFillReference => ({
     ref: node.ref,
     name: node.name,
     kind: node.nodeType === "lore" ? "lore" : node.nodeType === "persona" ? "persona" : "character",
     detail: node.nodeType === "lore" ? node.lorebookName : node.nodeType === "persona" ? "persona" : "card",
-    auto: isAuto,
+    auto: relation !== "picked",
+    relation,
+    relationLabels: links,
+    family: node.family,
+    summary: nodeSummary(node, REFERENCE_LIST_SUMMARY_CHARS),
   });
-  const list = [...auto.map((node) => describe(node, true)), ...picked.map((node) => describe(node, false))];
-  const text = [...auto, ...picked]
+  const list = [
+    ...auto.map((item) => describe(item.node, item.relation, item.links)),
+    ...picked.map((node) => describe(node, "picked", [])),
+  ];
+  const linked = linkLines.filter((item) => kept.has(item.ref)).map((item) => item.line);
+  const text = [...auto.filter((item) => item.links.length === 0).map((item) => item.node), ...picked]
     .map((node) => {
       const tag = node.nodeType === "lore" ? node.tag.trim() : node.nodeType === "persona" ? "persona" : "card";
       const summary = nodeSummary(node, REFERENCE_SUMMARY_CHARS);
       return `- ${oneLine(node.name)}${tag ? ` (${oneLine(tag)})` : ""}${summary ? `: ${summary}` : ""}`;
     })
     .join("\n");
-  return { list, text };
+  return {
+    list,
+    linkedText: linked.join("\n"),
+    linkedCount: auto.filter((item) => item.links.length > 0).length,
+    text,
+  };
 }
 
 /** The Compendium's enabled always-on entries, as background for a fill: a line each, capped. */
@@ -539,7 +581,7 @@ export function fillMissingFields(content: string, template: readonly string[]):
  */
 export async function gatherFill(ctx: FillContext, options: LmFillOptions): Promise<FillGathered> {
   const runtime = getLorebookManagerRuntime();
-  const { compendium, payload, root, settings } = ctx;
+  const { compendium, root, settings } = ctx;
   const template = scribeSheetFields(root, settings.sheets, settings.placement);
   // A new entry's text is the user's draft. Its sheet lines count as filled (kept); a draft without sheet lines is
   // notes: read as text, and the card's sheet is built from what the model fills.
@@ -624,14 +666,8 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
     mentionCount = excerpt.mentionCount;
   }
 
-  const linked = linkedText(payload, root);
-  const references = fillReferences(
-    ctx,
-    options,
-    [ctx.create ? root.name : "", instructions, root.content, root.description].join("\n"),
-    linked.refs,
-    new Set(represented.map((entity) => entity.ref)),
-  );
+  const references = fillReferences(ctx, options, instructions);
+  const linked = { text: references.linkedText, count: references.linkedCount };
   const world = worldText(ctx);
 
   const sources: LmFillSourceState[] = [
@@ -696,7 +732,9 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
   const usedLabels = [
     ...(instructions ? ["your instructions"] : []),
     ...(ctx.create && root.content.trim() ? ["your draft"] : []),
-    ...(references.list.length > 0 ? [plural(references.list.length, "reference", "references")] : []),
+    ...(references.list.length > linked.count
+      ? [plural(references.list.length - linked.count, "reference", "references")]
+      : []),
     ...(options.card && card ? [`${cardNames.join(", ")}'s card`] : []),
     ...(chat && chosen ? [`the chat “${chosen.name}”`] : []),
     ...(linked.count > 0 ? [plural(linked.count, "linked entry", "linked entries")] : []),

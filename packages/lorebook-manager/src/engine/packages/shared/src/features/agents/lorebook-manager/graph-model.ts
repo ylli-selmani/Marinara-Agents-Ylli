@@ -226,6 +226,49 @@ function pairKey(a: string, b: string): string {
 }
 
 /**
+ * The mention edges touching one node, matched as {@link extractMentionEdges} matches them: the nodes whose names, keys
+ * or aliases `haystack` names (outgoing), and, with `incoming`, the nodes whose text names the subject. For a node the
+ * graph doesn't hold yet (a new entry) or text it doesn't scan (a fill's instructions).
+ */
+export function mentionEdgesOf(
+  subject: LmGraphNode,
+  nodes: readonly LmGraphNode[],
+  haystack: string,
+  incoming: boolean,
+): LmGraphEdge[] {
+  if (subject.nodeType === "lorebook") return [];
+  const text = haystack.trim();
+  const subjectTerms = incoming ? compileSearchTerms(subject) : [];
+  const edges: LmGraphEdge[] = [];
+  for (const node of nodes) {
+    if (node.nodeType === "lorebook" || node.ref === subject.ref) continue;
+    const hit = text ? compileSearchTerms(node).find((candidate) => candidate.regex.test(text)) : undefined;
+    if (hit) {
+      edges.push({
+        kind: "mention",
+        sourceRef: subject.ref,
+        targetRef: node.ref,
+        relation: "mentions",
+        matchedText: hit.term,
+      });
+    }
+    if (subjectTerms.length === 0) continue;
+    const other = (node.nodeType === "lore" ? `${node.description}\n${node.content}` : node.description).trim();
+    const back = other ? subjectTerms.find((candidate) => candidate.regex.test(other)) : undefined;
+    if (back) {
+      edges.push({
+        kind: "mention",
+        sourceRef: node.ref,
+        targetRef: subject.ref,
+        relation: "mentions",
+        matchedText: back.term,
+      });
+    }
+  }
+  return edges;
+}
+
+/**
  * Scan lore entry content + description (and optional full character/persona text)
  * for whole-word mentions of other nodes' names, keys, or aliases. Pairs that already
  * have an explicit ID link in either direction are skipped so promoting a mention turns

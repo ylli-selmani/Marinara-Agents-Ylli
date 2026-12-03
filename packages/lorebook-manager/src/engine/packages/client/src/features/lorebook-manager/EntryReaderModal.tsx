@@ -27,7 +27,7 @@ import {
 import { parseRelationshipValue } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { toast } from "sonner";
 import { getHostComponents } from "./host-components";
-import { ScribeFillSection } from "./ScribeFillSection";
+import { ScribeFillSection, scribeFormValues, type ScribeResult } from "./ScribeFillSection";
 
 const SELECTIVE_LOGIC_OPTIONS = [
   { value: "and", label: "AND ANY — primary + at least one secondary" },
@@ -122,6 +122,136 @@ export interface EntryReaderModalProps {
   graphNodes?: readonly LmGraphNode[];
 }
 
+/** The form as it was before a Scribe result was laid in, so Discard / Redo can put it back. */
+interface ScribeSnapshot {
+  content: string;
+  description: string;
+  keysText: string;
+}
+
+/**
+ * Lay a Scribe result into a form (Content, summary, keys), or put the form back when the result is gone. The values come
+ * from the form as it was before the first result, so a Redo's result replaces the last one rather than stacking.
+ */
+function useScribeForm(form: {
+  content: string;
+  description: string;
+  keysText: string;
+  setContent: (value: string) => void;
+  setDescription: (value: string) => void;
+  setKeysText: (value: string) => void;
+}) {
+  const [result, setResult] = useState<ScribeResult | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const snapshot = useRef<ScribeSnapshot | null>(null);
+  const handleResult = (next: ScribeResult | null) => {
+    if (!next) {
+      const before = snapshot.current;
+      snapshot.current = null;
+      if (before) {
+        form.setContent(before.content);
+        form.setDescription(before.description);
+        form.setKeysText(before.keysText);
+      }
+      setResult(null);
+      return;
+    }
+    const before = snapshot.current ?? {
+      content: form.content,
+      description: form.description,
+      keysText: form.keysText,
+    };
+    snapshot.current = before;
+    const beforeKeys = parseCommaSeparatedList(before.keysText);
+    const values = scribeFormValues(next.proposal, before.content, beforeKeys);
+    form.setContent(values.content);
+    form.setDescription(values.description ?? before.description);
+    form.setKeysText(
+      values.keys.join("\u0000") === beforeKeys.join("\u0000") ? before.keysText : values.keys.join(", "),
+    );
+    setResult(next);
+  };
+  /** The form saved the result: close the suggestion without putting anything back. */
+  const kept = async () => {
+    const current = result;
+    if (!current) return;
+    snapshot.current = null;
+    setResult(null);
+    await current.decide("kept");
+  };
+  const decide = async (decision: "redo" | "discard") => {
+    if (!result) return;
+    setDeciding(true);
+    try {
+      await result.decide(decision);
+    } finally {
+      setDeciding(false);
+    }
+  };
+  const reset = () => {
+    snapshot.current = null;
+    setResult(null);
+  };
+  return { result, deciding, handleResult, kept, decide, reset };
+}
+
+/** Accept / Redo / Discard for a Scribe result, right under the Content it wrote. */
+function ScribeResultBar({
+  acceptLabel,
+  disabled,
+  detail,
+  onAccept,
+  onRedo,
+  onDiscard,
+}: {
+  acceptLabel: string;
+  disabled: boolean;
+  detail: string | null;
+  onAccept: () => void;
+  onRedo: () => void;
+  onDiscard: () => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="The Scribe's version"
+      className="space-y-1.5 rounded border border-[var(--primary)]/40 bg-[var(--primary)]/5 p-2"
+    >
+      <p className="font-medium">The Scribe wrote Content, the summary and the keys above. Edit them if you like.</p>
+      {detail ? <p className="text-[var(--muted-foreground)]">{detail}.</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={disabled}
+          className="mari-chrome-control mari-chrome-control--small font-medium"
+          onClick={onAccept}
+        >
+          {acceptLabel}
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          className="mari-chrome-control mari-chrome-control--small"
+          onClick={onRedo}
+        >
+          Redo
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          className="mari-chrome-control mari-chrome-control--small"
+          onClick={onDiscard}
+        >
+          Discard
+        </button>
+      </div>
+      <p className="text-[var(--muted-foreground)]">
+        Discard puts your text back. Left alone, the suggestion waits in Review.
+      </p>
+    </div>
+  );
+}
+
 export function EntryReaderModal({
   node,
   initialMode,
@@ -142,8 +272,8 @@ export function EntryReaderModal({
   const [transferTargetLorebookId, setTransferTargetLorebookId] = useState("");
   const [transferring, setTransferring] = useState(false);
   const [scribeBusy, setScribeBusy] = useState(false);
-  const [scribeOpen, setScribeOpen] = useState(false);
-  const busy = saving || transferring || scribeBusy;
+  // Mounted from the first open on, so a result keeps its section when the fold is closed.
+  const [scribeMounted, setScribeMounted] = useState(false);
   const destinationBooks = [...(lorebooks ?? [])].sort(
     (a, b) =>
       Number(compendiumLorebookIds?.includes(b.id) ?? false) - Number(compendiumLorebookIds?.includes(a.id) ?? false) ||
@@ -165,6 +295,8 @@ export function EntryReaderModal({
   const [placement, setPlacement] = useState<EntryPlacement>(() => entryPlacement());
   const [selective, setSelective] = useState(false);
   const [selectiveLogic, setSelectiveLogic] = useState<EngineSelectiveLogic>("and");
+  const scribe = useScribeForm({ content, description, keysText, setContent, setDescription, setKeysText });
+  const busy = saving || transferring || scribeBusy || scribe.deciding;
   const lastNodeRef = useRef<string | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -213,12 +345,14 @@ export function EntryReaderModal({
     }
     if (lastNodeRef.current !== node.ref) {
       lastNodeRef.current = node.ref;
-      setScribeOpen(false);
+      setScribeMounted(false);
+      scribe.reset();
       setMode(node.nodeType === "lore" ? initialMode : "read");
       resetDraftFromNode(node);
     } else if (modeRef.current === "read") {
       resetDraftFromNode(node);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scribe.reset only clears state
   }, [node, initialMode, resetDraftFromNode]);
 
   useEffect(() => {
@@ -354,8 +488,10 @@ export function EntryReaderModal({
     });
   };
 
-  const handleSave = async () => {
-    if (!isLore || busy) return;
+  // Save stays in Edit (Ylli, D3b-4b): what was saved becomes the new baseline. A Scribe result in the form is kept.
+  // From the Scribe: Fill entry saves first, while its own start already counts as busy.
+  const handleSave = async (fromScribe = false): Promise<boolean> => {
+    if (!isLore || (busy && !fromScribe)) return false;
     const base = baselineRef.current;
     const patch: LmEntryPatch = {};
     for (const key of Object.keys(placement) as Array<keyof EntryPlacement>) {
@@ -371,16 +507,17 @@ export function EntryReaderModal({
     if (constant !== base.constant) patch.constant = constant;
     if (selective !== base.selective) patch.selective = selective;
     if (selectiveLogic !== base.selectiveLogic) patch.selectiveLogic = selectiveLogic;
-    if (Object.keys(patch).length === 0) {
-      setMode("read");
-      return;
+    if (Object.keys(patch).length > 0) {
+      try {
+        await onUpdateEntry(node, patch);
+      } catch {
+        // LorebookManagerDetail surfaces the error toast; the form keeps the edits.
+        return false;
+      }
+      baselineRef.current = { ...draft };
     }
-    try {
-      await onUpdateEntry(node, patch);
-      setMode("read");
-    } catch {
-      // LorebookManagerDetail surfaces the error toast; keep the user in edit mode.
-    }
+    await scribe.kept();
+    return true;
   };
 
   const subtitle =
@@ -581,25 +718,38 @@ export function EntryReaderModal({
             className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed disabled:opacity-60"
           />
         </label>
+        {scribe.result ? (
+          <ScribeResultBar
+            acceptLabel="Accept and save"
+            disabled={busy}
+            detail={scribe.result.detail}
+            onAccept={() => void handleSave()}
+            onRedo={() => void scribe.decide("redo")}
+            onDiscard={() => void scribe.decide("discard")}
+          />
+        ) : null}
 
         {compendiumId && compendiumLorebookIds?.includes(node.lorebookId) ? (
           <details
             key={node.ref}
             className="rounded border border-[var(--border)]"
-            onToggle={(event) => setScribeOpen(event.currentTarget.open)}
+            onToggle={(event) => {
+              if (event.currentTarget.open) setScribeMounted(true);
+            }}
           >
             <summary className="flex min-h-11 cursor-pointer items-center px-3 font-medium">
               Scribe &amp; Weaver
             </summary>
-            {scribeOpen ? (
+            {scribeMounted ? (
               <div className="p-2">
                 <ScribeFillSection
                   key={node.ref}
                   compendiumId={compendiumId}
-                  target={{ mode: "edit", rootRef: node.ref, formDirty: hasUnsavedChanges }}
+                  target={{ mode: "edit", rootRef: node.ref }}
                   graphNodes={graphNodes}
                   onBusyChange={setScribeBusy}
-                  onAccepted={() => setMode("read")}
+                  onResult={scribe.handleResult}
+                  beforeRun={() => (hasUnsavedChanges ? handleSave(true) : Promise.resolve(true))}
                 />
               </div>
             ) : null}
@@ -669,28 +819,6 @@ export function EntryReaderModal({
               ) : null}
             </div>
           ) : null}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              className="mari-chrome-control mari-chrome-control--small"
-              onClick={() => {
-                resetDraftFromNode(node);
-                setMode("read");
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="mari-chrome-control mari-chrome-control--small font-medium"
-              onClick={() => void handleSave()}
-            >
-              <Save size="0.75rem" />
-              Save changes
-            </button>
-          </div>
         </div>
       </div>
     ) : (
@@ -775,6 +903,34 @@ export function EntryReaderModal({
       </div>
     );
 
+  // Pinned under the scrolling form, so Save is always in reach. Cancel drops unsaved edits and goes back to reading.
+  const editFooter =
+    isLore && mode === "edit" ? (
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          className="mari-chrome-control mari-chrome-control--small"
+          onClick={() => {
+            scribe.reset();
+            resetDraftFromNode(node);
+            setMode("read");
+          }}
+        >
+          {hasUnsavedChanges ? "Cancel" : "Done"}
+        </button>
+        <button
+          type="button"
+          disabled={busy || (!hasUnsavedChanges && !scribe.result)}
+          className="mari-chrome-control mari-chrome-control--small font-medium"
+          onClick={() => void handleSave()}
+        >
+          <Save size="0.75rem" />
+          {scribe.result ? "Accept and save" : "Save changes"}
+        </button>
+      </div>
+    ) : null;
+
   if (HostModal) {
     return (
       <HostModal
@@ -785,6 +941,7 @@ export function EntryReaderModal({
         title={node.name}
         width="max-w-2xl"
         mobileFullscreen
+        footer={editFooter ?? undefined}
       >
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
@@ -830,6 +987,7 @@ export function EntryReaderModal({
           </div>
         </div>
         {modalBody}
+        {editFooter ? <div className="border-t border-[var(--border)] pt-3">{editFooter}</div> : null}
       </div>
     </div>,
     document.body,
@@ -874,7 +1032,8 @@ export function CreateEntryModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
-  const [fillResult, setFillResult] = useState(false);
+  const scribe = useScribeForm({ content, description, keysText, setContent, setDescription, setKeysText });
+  const blocked = saving || fillBusy || scribe.deciding;
 
   useEffect(() => {
     if (!open) return;
@@ -896,6 +1055,7 @@ export function CreateEntryModal({
     setPlacement(entryPlacement());
     setErrorMsg(null);
     setFillBusy(false);
+    scribe.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -914,14 +1074,14 @@ export function CreateEntryModal({
   useEffect(() => {
     if (!open || HostModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving && !fillBusy) {
+      if (event.key === "Escape" && !blocked) {
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [HostModal, onClose, open, saving, fillBusy]);
+  }, [HostModal, onClose, open, blocked]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -946,8 +1106,9 @@ export function CreateEntryModal({
     });
   };
 
+  // Create entry, also as a Scribe result's Accept: the form as it is now, then the suggestion is closed.
   const handleCreate = async () => {
-    if (!lorebookId || !name.trim() || saving) return;
+    if (!lorebookId || !name.trim() || blocked) return;
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -965,6 +1126,7 @@ export function CreateEntryModal({
         enabled,
         constant,
       });
+      await scribe.kept();
       onCreated(id);
       onClose();
     } catch (error) {
@@ -1117,6 +1279,16 @@ export function CreateEntryModal({
           className="mari-chrome-field w-full rounded p-2 text-xs leading-relaxed"
         />
       </label>
+      {scribe.result ? (
+        <ScribeResultBar
+          acceptLabel="Accept and create"
+          disabled={blocked || !lorebookId || !name.trim()}
+          detail={scribe.result.detail}
+          onAccept={() => void handleCreate()}
+          onRedo={() => void scribe.decide("redo")}
+          onDiscard={() => void scribe.decide("discard")}
+        />
+      ) : null}
 
       {compendiumId ? (
         <ScribeFillSection
@@ -1134,15 +1306,11 @@ export function CreateEntryModal({
           }}
           graphNodes={graphNodes}
           onBusyChange={setFillBusy}
-          onResultChange={setFillResult}
-          onAccepted={(proposal) => {
-            if (proposal.appliedEntryId) onCreated(proposal.appliedEntryId);
-            onClose();
-          }}
+          onResult={scribe.handleResult}
         />
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <div className="flex flex-wrap items-center gap-2 pt-1">
         <div className="flex items-center gap-4">
           <label className="flex items-center gap-1.5">
             <input
@@ -1163,25 +1331,28 @@ export function CreateEntryModal({
             <span>Constant</span>
           </label>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={saving || fillBusy}
-            className="mari-chrome-control mari-chrome-control--small"
-            onClick={onClose}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={saving || fillBusy || fillResult || !lorebookId || !name.trim()}
-            className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
-            onClick={() => void handleCreate()}
-          >
-            {saving ? "Creating…" : "Create entry"}
-          </button>
-        </div>
       </div>
+    </div>
+  );
+  // Pinned under the scrolling form, so Create is always in reach.
+  const footer = (
+    <div className="flex items-center justify-end gap-2">
+      <button
+        type="button"
+        disabled={blocked}
+        className="mari-chrome-control mari-chrome-control--small"
+        onClick={onClose}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        disabled={blocked || !lorebookId || !name.trim()}
+        className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
+        onClick={() => void handleCreate()}
+      >
+        {saving ? "Creating…" : scribe.result ? "Accept and create" : "Create entry"}
+      </button>
     </div>
   );
 
@@ -1189,10 +1360,11 @@ export function CreateEntryModal({
     return (
       <HostModal
         open
-        onClose={() => !saving && !fillBusy && onClose()}
+        onClose={() => !blocked && onClose()}
         title="New Lorebook Entry"
         width="max-w-2xl"
         mobileFullscreen
+        footer={footer}
       >
         {body}
       </HostModal>
@@ -1203,14 +1375,14 @@ export function CreateEntryModal({
       style={{ zIndex: 1100 }}
       className="fixed inset-0 flex items-center justify-center bg-black/60 p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !saving && !fillBusy) onClose();
+        if (event.target === event.currentTarget && !blocked) onClose();
       }}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="New Lorebook Entry"
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col gap-3 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col gap-3 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold">New Lorebook Entry</h2>
@@ -1218,12 +1390,13 @@ export function CreateEntryModal({
             type="button"
             aria-label="Close"
             className="mari-chrome-control mari-chrome-control--small mari-chrome-control--icon"
-            onClick={() => !saving && !fillBusy && onClose()}
+            onClick={() => !blocked && onClose()}
           >
             <X size="0.875rem" />
           </button>
         </div>
-        {body}
+        <div className="min-h-0 flex-1 overflow-y-auto pr-1">{body}</div>
+        <div className="border-t border-[var(--border)] pt-3">{footer}</div>
       </div>
     </div>,
     document.body,

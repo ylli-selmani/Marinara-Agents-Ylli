@@ -985,9 +985,51 @@ async function main() {
     const hermitEdit = (await plan("lore:hermit", options({ instructions: "The hermit once served Brannoc." }))).fill!;
     assert.equal(hermitEdit.blocked, null);
     assert.deepEqual(
-      hermitEdit.references.map((reference) => reference.name),
-      ["Brannoc"],
+      hermitEdit.references.map((reference) => [reference.name, reference.relation]),
+      [["Brannoc", "mentions"]],
     );
+
+    // D3b-4b: references are the graph's own neighbours. Id links both ways, with their relation, summary and category.
+    const millEdit = (await plan("lore:mill", options({}))).fill!;
+    const millRefs = new Map(millEdit.references.map((reference) => [reference.name, reference] as const));
+    assert.deepEqual(
+      ["Brannoc", "River Oath"].map((name) => {
+        const reference = millRefs.get(name)!;
+        return [name, reference.relation, reference.relationLabels, reference.auto];
+      }),
+      [
+        ["Brannoc", "linked_from", ["located in"], true],
+        ["River Oath", "linked_from", ["related to"], true],
+      ],
+    );
+    const brannocEdit = (await plan("lore:brannoc", options({}))).fill!;
+    const toMill = brannocEdit.references.find((reference) => reference.name === "Old Mill")!;
+    assert.deepEqual(
+      [toMill.relation, toMill.relationLabels, toMill.family, toMill.summary],
+      ["links_to", ["located in"], "location", "A water mill on the river."],
+    );
+    // Removing a linked one keeps it out of the run, too.
+    assert.equal(
+      (await plan("lore:brannoc", options({ skipReferences: ["lore:mill"] }))).fill!.references.some(
+        (reference) => reference.ref === "lore:mill",
+      ),
+      false,
+    );
+    // A new entry: entries whose text already names it come in as "mentioned by".
+    entries.push({
+      id: "ledger",
+      name: "Mill Ledger",
+      keys: ["Mill Ledger"],
+      tag: "item",
+      description: "Who owes what.",
+      content: "Pip owes two sacks of flour.",
+    });
+    const pip = (await createPlan(options({ create: create("Pip", { tag: "character" }) }))).fill!;
+    assert.deepEqual(
+      pip.references.map((reference) => [reference.name, reference.relation]),
+      [["Mill Ledger", "mentioned_by"]],
+    );
+    assert.equal(pip.blocked, null, "a mention is something to fill from");
 
     const allPending: LmProposal[] = await listProposals(documents, "pending");
     assert.ok(

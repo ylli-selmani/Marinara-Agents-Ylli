@@ -582,7 +582,13 @@ export interface LmFillOptions {
   skipReferences?: string[];
 }
 
-/** A reference a fill reads: picked by the user, or found because the entry's name, text or instructions mention it. */
+/**
+ * How a reference is related to the entry, from the graph's own edges: an id link either way, a mention either way (its
+ * text names the entry, or the entry's text or the instructions name it), or picked by the user.
+ */
+export type LmFillReferenceRelation = "links_to" | "linked_from" | "mentions" | "mentioned_by" | "picked";
+
+/** A reference a fill reads: the entry's neighbours in the graph, or picked by the user. */
 export interface LmFillReference {
   ref: string;
   name: string;
@@ -590,6 +596,13 @@ export interface LmFillReference {
   /** Its lorebook, or "card" / "persona". */
   detail: string;
   auto: boolean;
+  relation: LmFillReferenceRelation;
+  /** An id link's relations ("located in"); empty otherwise. */
+  relationLabels: string[];
+  /** Its category, for grouping (cards and personas are "character"). */
+  family: EntityFamily;
+  /** Its summary, else the start of its text (a card's or persona's description). */
+  summary: string;
 }
 
 /** A new entry for Create & fill: name, category (tag) and book, plus typed keys and summary kept as typed. */

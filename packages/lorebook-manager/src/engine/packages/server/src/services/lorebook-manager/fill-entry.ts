@@ -7,6 +7,7 @@ import { composePrompt } from "../../../../shared/src/features/agents/lorebook-m
 import {
   classifyEntryWithFallback,
   mentionEdgesOf,
+  mentionHaystack,
 } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmCompendium,
@@ -73,7 +74,10 @@ const MAX_SIMILAR = 3;
 
 export interface FillContext {
   compendium: LmCompendium;
+  /** Built without mention edges: `fillReferences` scans the entry's own. */
   payload: LmGraphPayload;
+  /** Cards' and personas' full text, so their mentions count as the Graph counts them. */
+  scanTextByRef?: ReadonlyMap<string, string>;
   /** The entry being filled, resolved and checked (unlocked, enabled) by the caller just now. */
   root: LmEntryNode;
   settings: CompendiumSettings;
@@ -444,11 +448,21 @@ function fillReferences(
       node!.nodeType === "character" ||
       node!.nodeType === "persona");
 
+  // The Graph's mention edges touching the entry and its card, scanned for just those (O(n)), not for every pair: the
+  // payload is built without them.
+  const scan = { scanTextByRef: ctx.scanTextByRef, explicitEdges: payload.explicitEdges };
   const edges = ctx.create
-    ? mentionEdgesOf(root, payload.nodes, [root.name, root.description, root.content, instructions].join("\n"), true)
+    ? mentionEdgesOf(root, payload.nodes, [root.name, root.description, root.content, instructions].join("\n"), true, {
+        scanTextByRef: ctx.scanTextByRef,
+      })
     : [
         ...payload.explicitEdges,
-        ...payload.mentionEdges,
+        ...[...rootRefs].flatMap((ref) => {
+          const subject = byRef.get(ref);
+          return subject
+            ? mentionEdgesOf(subject, payload.nodes, mentionHaystack(subject, ctx.scanTextByRef), true, scan)
+            : [];
+        }),
         ...(instructions ? mentionEdgesOf(root, payload.nodes, instructions, false) : []),
       ];
   const found = new Map<

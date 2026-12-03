@@ -226,22 +226,51 @@ function pairKey(a: string, b: string): string {
 }
 
 /**
+ * The text a node's mentions are read from: a lore entry's summary and content, a card's or persona's full text when
+ * the graph loaded it (`scanTextByRef`), else its description. Both scanners use it, so they can't drift apart.
+ */
+export function mentionHaystack(node: LmGraphNode, scanTextByRef?: ReadonlyMap<string, string>): string {
+  if (node.nodeType === "lorebook") return "";
+  const raw =
+    node.nodeType === "lore"
+      ? `${node.description}\n${node.content}`
+      : (scanTextByRef?.get(node.ref) ?? node.description);
+  return raw.trim();
+}
+
+export interface MentionEdgesOfOptions {
+  /** Cards' and personas' full text, as the graph build loaded it (see {@link mentionHaystack}). */
+  scanTextByRef?: ReadonlyMap<string, string>;
+  /** Pairs linked by id get no mention edge, as in {@link extractMentionEdges}. */
+  explicitEdges?: readonly LmGraphEdge[];
+}
+
+/**
  * The mention edges touching one node, matched as {@link extractMentionEdges} matches them: the nodes whose names, keys
- * or aliases `haystack` names (outgoing), and, with `incoming`, the nodes whose text names the subject. For a node the
- * graph doesn't hold yet (a new entry) or text it doesn't scan (a fill's instructions).
+ * or aliases `haystack` names (outgoing), and, with `incoming`, the nodes whose text names the subject. O(n) instead of
+ * the full graph's O(n²), for one entry (a fill) or for a node the graph doesn't hold yet (a new entry), or for text it
+ * doesn't scan (a fill's instructions). With `mentionHaystack(subject)` as the haystack and the same options, the
+ * result is exactly the full scan's edges that touch `subject`.
  */
 export function mentionEdgesOf(
   subject: LmGraphNode,
   nodes: readonly LmGraphNode[],
   haystack: string,
   incoming: boolean,
+  options: MentionEdgesOfOptions = {},
 ): LmGraphEdge[] {
   if (subject.nodeType === "lorebook") return [];
   const text = haystack.trim();
   const subjectTerms = incoming ? compileSearchTerms(subject) : [];
+  const linked = new Set(
+    (options.explicitEdges ?? [])
+      .filter((edge) => edge.sourceRef === subject.ref || edge.targetRef === subject.ref)
+      .map((edge) => pairKey(edge.sourceRef, edge.targetRef)),
+  );
   const edges: LmGraphEdge[] = [];
   for (const node of nodes) {
     if (node.nodeType === "lorebook" || node.ref === subject.ref) continue;
+    if (linked.has(pairKey(subject.ref, node.ref))) continue;
     const hit = text ? compileSearchTerms(node).find((candidate) => candidate.regex.test(text)) : undefined;
     if (hit) {
       edges.push({
@@ -253,7 +282,7 @@ export function mentionEdgesOf(
       });
     }
     if (subjectTerms.length === 0) continue;
-    const other = (node.nodeType === "lore" ? `${node.description}\n${node.content}` : node.description).trim();
+    const other = mentionHaystack(node, options.scanTextByRef);
     const back = other ? subjectTerms.find((candidate) => candidate.regex.test(other)) : undefined;
     if (back) {
       edges.push({
@@ -287,12 +316,7 @@ export function extractMentionEdges(
   const emitted = new Set<string>();
 
   for (const source of nodes) {
-    if (source.nodeType === "lorebook") continue;
-    const rawHaystack =
-      source.nodeType === "lore"
-        ? `${source.description}\n${source.content}`
-        : (extraScanTextByRef?.get(source.ref) ?? source.description);
-    const haystack = rawHaystack.trim();
+    const haystack = mentionHaystack(source, extraScanTextByRef);
     if (!haystack) continue;
     for (const target of targets) {
       if (target.node.ref === source.ref) continue;

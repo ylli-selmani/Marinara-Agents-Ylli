@@ -36,8 +36,8 @@ import {
 const MODEL_ON =
   "The model may add what it knows about this name (a canon character, a real place) and make up details that fit your instructions and the world. It can be wrong; your sources win";
 const MODEL_OFF = {
-  create: "Off: only what your instructions, draft, references and the chat state",
-  edit: "Off: only what your instructions, the entry, its card, references and the chat state",
+  create: "Off: the Scribe uses only your instructions, the draft, the references and the chat",
+  edit: "Off: the Scribe uses only your instructions, the entry, its card, the references and the chat",
 };
 const REFERENCES_HINT = {
   create:
@@ -417,14 +417,12 @@ export function ScribeFillSection({
 
   return (
     <div className="space-y-2 rounded border border-[var(--border)] p-3">
+      {/* Titled by the "Write with the Scribe" fold around it (EntryReaderModal's ScribeFold). */}
       <fieldset className="min-w-0 space-y-2" disabled={busy || showingResult}>
-        <legend className="px-1 font-medium">
-          {target.mode === "create" ? "Write with the Scribe" : "Fill this entry"}
-        </legend>
         <p className="text-[var(--muted-foreground)]">
           {target.mode === "create"
             ? "Say what this entry should be; the Scribe writes its sheet into the form. Content above is used as your draft. Nothing is created until you accept."
-            : "Say what to add; the Scribe writes it into the form. Fill entry saves your changes first. Nothing more is saved until you accept."}
+            : "Say what to add; the Scribe rewrites the entry in the form. Rewrite it saves your changes first. Nothing more is saved until you accept."}
         </p>
         {plan && plan.similar.length > 0 && !showingResult ? (
           <p className="text-[var(--muted-foreground)]">Did you mean {plan.similar.join(", ")}?</p>
@@ -597,7 +595,7 @@ export function ScribeFillSection({
         </div>
       ) : !showingResult ? (
         <button type="button" className={CONTROL} style={CONTROL_STYLE} disabled={!canRun} onClick={() => void start()}>
-          {changing ? "Starting…" : target.mode === "create" ? "Write it" : "Fill entry"}
+          {changing ? "Starting…" : target.mode === "create" ? "Write it" : "Rewrite it"}
         </button>
       ) : null}
       {job && !running(job) && !jobQuery.isError && !showingResult ? (

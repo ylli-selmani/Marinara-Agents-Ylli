@@ -49,6 +49,8 @@ import {
   defaultFocus,
   extractMentionEdges,
   layoutGraph,
+  mentionEdgesOf,
+  mentionHaystack,
   neighbourhood,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/graph-model.js";
 import { collectLinkedCastForLorebooks } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/compendium-helpers.js";
@@ -1066,6 +1068,30 @@ assert.ok(
   ),
 );
 assert.ok(cardAliasMentions.some((edge) => edge.sourceRef === "char:izuku" && edge.targetRef === "lore:ua-entry"));
+
+// mentionEdgesOf (a fill's O(n) scan of one entry) gives exactly the full scan's edges touching that node: same
+// haystacks (a card's full text included), same id-linked pairs skipped. Fill entry relies on it (H2-1, 2026-12-03).
+const edgeKeys = (edges: readonly LmGraphEdge[]) =>
+  edges.map((edge) => `${edge.sourceRef}>${edge.targetRef}:${edge.matchedText}`).sort();
+for (const [fixtureNodes, fixtureExplicit, fixtureScan] of [
+  [nodes, explicitEdges, undefined],
+  [unicodeNodes, [], undefined],
+  [cardAliasNodes, [], extraScan],
+] as const) {
+  const full = extractMentionEdges(fixtureNodes, fixtureExplicit, fixtureScan);
+  for (const subject of fixtureNodes) {
+    if (subject.nodeType === "lorebook") continue;
+    const own = mentionEdgesOf(subject, fixtureNodes, mentionHaystack(subject, fixtureScan), true, {
+      scanTextByRef: fixtureScan,
+      explicitEdges: fixtureExplicit,
+    });
+    assert.deepEqual(
+      edgeKeys(own),
+      edgeKeys(full.filter((edge) => edge.sourceRef === subject.ref || edge.targetRef === subject.ref)),
+      `mentionEdgesOf(${subject.ref}) matches the full scan`,
+    );
+  }
+}
 
 // ── Graph filtering, multi-tag survival, card book links, collapsed books ─────
 const payload: LmGraphPayload = {

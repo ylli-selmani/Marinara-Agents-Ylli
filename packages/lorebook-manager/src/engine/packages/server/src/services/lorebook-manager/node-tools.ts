@@ -16,7 +16,7 @@ import { CompendiumStoreError, getCompendium } from "./compendiums-store.js";
 import { createFillRoot, gatherFill, normalizeFillOptions, runFill, type FillContext } from "./fill-entry.js";
 import { runInBackgroundQueue } from "./loresmith.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
-import { compendiumGraph, runScribeWeaver } from "./scribe-weaver.js";
+import { compendiumGraph, compendiumGraphParts, runScribeWeaver } from "./scribe-weaver.js";
 import { getSettings } from "./settings-store.js";
 
 // ── Node tools (D2): Weaver-only or Scribe + Weaver on one selected entry, optionally its immediate neighbours. ──
@@ -198,6 +198,7 @@ async function fillContext(
   rootRef: string,
   create?: LmFillCreate | null,
   draft = "",
+  withMentions = false,
 ): Promise<FillContext> {
   const documents = getLorebookManagerRuntime().persistence.documents;
   const compendium = await getCompendium(documents, compendiumId);
@@ -205,7 +206,12 @@ async function fillContext(
   if (compendium.lorebookIds.length === 0) {
     throw new CompendiumStoreError("This Compendium has no lorebooks", 400);
   }
-  const [payload, globalSettings] = await Promise.all([compendiumGraph(compendium, true), getSettings(documents)]);
+  // A fill scans its own entry's mentions (`mentionEdgesOf`, O(n)); only the neighbour search needs every pair's (O(n²),
+  // 1.2 s at 1,000 entries, measured).
+  const [{ payload, scanTextByRef }, globalSettings] = await Promise.all([
+    compendiumGraphParts(compendium, withMentions),
+    getSettings(documents),
+  ]);
   const compendiumBooks = new Set(compendium.lorebookIds);
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
   const settings = resolveCompendiumSettings(globalSettings, compendium.overrides);
@@ -215,10 +221,10 @@ async function fillContext(
       throw new CompendiumStoreError("That lorebook isn't in this Compendium", 400);
     }
     if (!enabledBooks.has(book.id)) throw new CompendiumStoreError(`The lorebook "${book.name}" is disabled`, 400);
-    return { compendium, payload, root: createFillRoot(create, book, draft), settings, create };
+    return { compendium, payload, scanTextByRef, root: createFillRoot(create, book, draft), settings, create };
   }
   const root = resolveRoot(payload, compendiumBooks, enabledBooks, rootRef);
-  return { compendium, payload, root, settings };
+  return { compendium, payload, scanTextByRef, root, settings };
 }
 
 /** What a job would do, from the compendium graph as it is now; no model call. */
@@ -240,7 +246,7 @@ export async function planNodeTool(input: NodeToolInput): Promise<LmNodeToolPlan
     };
   }
   if (rootRef === CREATE_ROOT_REF) throw new CompendiumStoreError("Only Fill entry can create an entry", 400);
-  const { compendium, payload, root } = await fillContext(compendiumId, rootRef);
+  const { compendium, payload, root } = await fillContext(compendiumId, rootRef, null, "", includeNeighbors);
   const compendiumBooks = new Set(compendium.lorebookIds);
   const enabledBooks = new Set(payload.lorebooks.filter((book) => book.enabled).map((book) => book.id));
   const allNeighbours = includeNeighbors ? neighbourEntries(payload, root, compendiumBooks, enabledBooks) : [];

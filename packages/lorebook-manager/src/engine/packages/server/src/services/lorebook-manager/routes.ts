@@ -226,6 +226,17 @@ export async function buildLorebookManagerGraphPayload(
   requestedOrOptions?: ReadonlySet<string> | BuildGraphOptions | null,
   runtime = getLorebookManagerRuntime(),
 ): Promise<LmGraphPayload> {
+  return (await buildLorebookManagerGraph(requestedOrOptions, runtime)).payload;
+}
+
+/**
+ * The graph plus the cards' and personas' full text the mention scan reads (`mentionHaystack`). The text stays on the
+ * server: a fill scans one entry's mentions itself (`mentionEdgesOf`) instead of paying for the whole graph's.
+ */
+export async function buildLorebookManagerGraph(
+  requestedOrOptions?: ReadonlySet<string> | BuildGraphOptions | null,
+  runtime = getLorebookManagerRuntime(),
+): Promise<{ payload: LmGraphPayload; scanTextByRef: ReadonlyMap<string, string> }> {
   const options: BuildGraphOptions =
     requestedOrOptions instanceof Set
       ? { lorebookIds: requestedOrOptions }
@@ -397,11 +408,14 @@ export async function buildLorebookManagerGraphPayload(
   const mentionEdges = options.skipMentions ? [] : extractMentionEdges(nodes, explicitEdges, extraScanTextByRef);
 
   return {
-    lorebooks,
-    nodes,
-    explicitEdges,
-    mentionEdges,
-    danglingRelationshipCount,
+    payload: {
+      lorebooks,
+      nodes,
+      explicitEdges,
+      mentionEdges,
+      danglingRelationshipCount,
+    },
+    scanTextByRef: extraScanTextByRef,
   };
 }
 

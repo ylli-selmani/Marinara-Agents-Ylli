@@ -47,7 +47,7 @@ import {
 /** An entry's own summary: a stub's placeholder ("Linked lore entry for the X card") counts as none. */
 export const summaryText = (description: string) =>
   isStubPlaceholderDescription(description) ? "" : description.trim();
-import { buildLorebookManagerGraphPayload } from "./routes.js";
+import { buildLorebookManagerGraph, buildLorebookManagerGraphPayload } from "./routes.js";
 import { similarEntries, type EntryVectorSource } from "./semantic-index.js";
 import { getSettings } from "./settings-store.js";
 import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
@@ -369,7 +369,16 @@ export async function compendiumGraph(
   withMentions: boolean,
   vectorSources?: EntryVectorSource[],
 ): Promise<LmGraphPayload> {
-  return buildLorebookManagerGraphPayload({
+  return (await compendiumGraphParts(compendium, withMentions, vectorSources)).payload;
+}
+
+/** The Compendium's graph plus the cards' scan text, for a caller that scans one entry's mentions itself. */
+export async function compendiumGraphParts(
+  compendium: LmCompendium,
+  withMentions: boolean,
+  vectorSources?: EntryVectorSource[],
+): Promise<{ payload: LmGraphPayload; scanTextByRef: ReadonlyMap<string, string> }> {
+  return buildLorebookManagerGraph({
     lorebookIds: new Set(compendium.lorebookIds),
     characterIds: new Set(compendium.characterIds),
     personaIds: new Set(compendium.personaIds),

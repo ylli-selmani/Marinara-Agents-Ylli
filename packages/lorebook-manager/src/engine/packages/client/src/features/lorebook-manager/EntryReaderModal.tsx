@@ -1,9 +1,9 @@
 import { EntryPlacementFields, entryPlacement, type EntryPlacement } from "./PlacementFields";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { LmSelect } from "./LmSelect";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ExternalLink, Pencil, Save, X } from "lucide-react";
+import { ChevronRight, ExternalLink, Pencil, Save, X } from "lucide-react";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmEntryNode,
@@ -195,6 +195,37 @@ function useScribeForm(form: {
   return { result, deciding, handleResult, kept, decide, reset };
 }
 
+/**
+ * The "Write with the Scribe" fold, in New entry and Edit alike. Its section mounts on the first open and stays
+ * mounted, so a running job or a result survives closing the fold; closed before that, it asks the server for nothing.
+ * The chevron is drawn here: a flex `<summary>` loses the browser's own marker.
+ */
+function ScribeFold({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  return (
+    <details
+      className="rounded border border-[var(--border)]"
+      onToggle={(event) => {
+        const next = event.currentTarget.open;
+        setOpen(next);
+        if (next) setMounted(true);
+      }}
+    >
+      <summary className="flex min-h-11 cursor-pointer items-center gap-1.5 px-3 font-medium">
+        <ChevronRight
+          size={14}
+          aria-hidden="true"
+          className="shrink-0 text-[var(--muted-foreground)]"
+          style={{ transform: open ? "rotate(90deg)" : undefined, transition: "transform 150ms ease" }}
+        />
+        Write with the Scribe
+      </summary>
+      {mounted ? <div className="p-2">{children}</div> : null}
+    </details>
+  );
+}
+
 /** Accept / Redo / Discard for a Scribe result, right under the Content it wrote. */
 function ScribeResultBar({
   acceptLabel,
@@ -272,8 +303,6 @@ export function EntryReaderModal({
   const [transferTargetLorebookId, setTransferTargetLorebookId] = useState("");
   const [transferring, setTransferring] = useState(false);
   const [scribeBusy, setScribeBusy] = useState(false);
-  // Mounted from the first open on, so a result keeps its section when the fold is closed.
-  const [scribeMounted, setScribeMounted] = useState(false);
   const destinationBooks = [...(lorebooks ?? [])].sort(
     (a, b) =>
       Number(compendiumLorebookIds?.includes(b.id) ?? false) - Number(compendiumLorebookIds?.includes(a.id) ?? false) ||
@@ -345,7 +374,6 @@ export function EntryReaderModal({
     }
     if (lastNodeRef.current !== node.ref) {
       lastNodeRef.current = node.ref;
-      setScribeMounted(false);
       scribe.reset();
       setMode(node.nodeType === "lore" ? initialMode : "read");
       resetDraftFromNode(node);
@@ -489,7 +517,7 @@ export function EntryReaderModal({
   };
 
   // Save stays in Edit (Ylli, D3b-4b): what was saved becomes the new baseline. A Scribe result in the form is kept.
-  // From the Scribe: Fill entry saves first, while its own start already counts as busy.
+  // From the Scribe: Rewrite it saves first, while its own start already counts as busy.
   const handleSave = async (fromScribe = false): Promise<boolean> => {
     if (!isLore || (busy && !fromScribe)) return false;
     const base = baselineRef.current;
@@ -730,30 +758,16 @@ export function EntryReaderModal({
         ) : null}
 
         {compendiumId && compendiumLorebookIds?.includes(node.lorebookId) ? (
-          <details
-            key={node.ref}
-            className="rounded border border-[var(--border)]"
-            onToggle={(event) => {
-              if (event.currentTarget.open) setScribeMounted(true);
-            }}
-          >
-            <summary className="flex min-h-11 cursor-pointer items-center px-3 font-medium">
-              Scribe &amp; Weaver
-            </summary>
-            {scribeMounted ? (
-              <div className="p-2">
-                <ScribeFillSection
-                  key={node.ref}
-                  compendiumId={compendiumId}
-                  target={{ mode: "edit", rootRef: node.ref }}
-                  graphNodes={graphNodes}
-                  onBusyChange={setScribeBusy}
-                  onResult={scribe.handleResult}
-                  beforeRun={() => (hasUnsavedChanges ? handleSave(true) : Promise.resolve(true))}
-                />
-              </div>
-            ) : null}
-          </details>
+          <ScribeFold key={node.ref}>
+            <ScribeFillSection
+              compendiumId={compendiumId}
+              target={{ mode: "edit", rootRef: node.ref }}
+              graphNodes={graphNodes}
+              onBusyChange={setScribeBusy}
+              onResult={scribe.handleResult}
+              beforeRun={() => (hasUnsavedChanges ? handleSave(true) : Promise.resolve(true))}
+            />
+          </ScribeFold>
         ) : null}
 
         <div className="space-y-3 pt-1">
@@ -1291,23 +1305,27 @@ export function CreateEntryModal({
       ) : null}
 
       {compendiumId ? (
-        <ScribeFillSection
-          compendiumId={compendiumId}
-          target={{
-            mode: "create",
-            create: {
-              lorebookId,
-              name: name.trim(),
-              tag: tag.trim(),
-              keys: parseCommaSeparatedList(keysText),
-              description: description.trim(),
-            },
-            draft: content,
-          }}
-          graphNodes={graphNodes}
-          onBusyChange={setFillBusy}
-          onResult={scribe.handleResult}
-        />
+        // Folded like Edit's: closed, it asks the server for nothing (a plan per typing pause cost ~1 s at 1,000
+        // entries before H2-1).
+        <ScribeFold key={compendiumId}>
+          <ScribeFillSection
+            compendiumId={compendiumId}
+            target={{
+              mode: "create",
+              create: {
+                lorebookId,
+                name: name.trim(),
+                tag: tag.trim(),
+                keys: parseCommaSeparatedList(keysText),
+                description: description.trim(),
+              },
+              draft: content,
+            }}
+            graphNodes={graphNodes}
+            onBusyChange={setFillBusy}
+            onResult={scribe.handleResult}
+          />
+        </ScribeFold>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 pt-1">

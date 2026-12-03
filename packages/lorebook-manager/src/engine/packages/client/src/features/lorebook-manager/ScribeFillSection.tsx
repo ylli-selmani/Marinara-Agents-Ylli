@@ -417,7 +417,7 @@ export function ScribeFillSection({
 
   return (
     <div className="space-y-2 rounded border border-[var(--border)] p-3">
-      <fieldset className="space-y-2" disabled={busy || showingResult}>
+      <fieldset className="min-w-0 space-y-2" disabled={busy || showingResult}>
         <legend className="px-1 font-medium">
           {target.mode === "create" ? "Write with the Scribe" : "Fill this entry"}
         </legend>

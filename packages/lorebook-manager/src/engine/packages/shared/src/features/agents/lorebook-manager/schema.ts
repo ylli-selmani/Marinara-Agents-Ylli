@@ -148,6 +148,8 @@ export interface LmRetrievalReason {
   score: number;
   fromRef?: string;
   relation?: string;
+  /** The link's pull setting, on a 1-hop, card-inherited or 2-hop reason whose link carries one. */
+  pull?: LmLinkPull;
   matchedTerms?: string[];
 }
 
@@ -248,6 +250,11 @@ export interface LmRetrievalResult {
   cardInheritedSeedRefs: string[];
   /** Active card/persona context, including represented linked entries, retained for Stage 2. */
   needsActiveRefs?: string[];
+  /**
+   * The `needs` gates of the card-linked entries (seeds) that have one, so Stage 2 can close a seed whose gate a
+   * rejected pick had opened. Absent when no seed has a gate.
+   */
+  cardSeedGates?: Array<{ ref: string; targets: string[]; mode: LmNeedsMode }>;
   bookTokenBudgets?: Record<string, number>;
   maxOneHop?: number;
   relatedSummaries?: LmRelatedSummaryInfo;

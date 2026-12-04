@@ -317,6 +317,69 @@ async function unitCases() {
       ["1-hop located_in → Harbor"],
     );
     assert.equal(out.result.totalTokens, 20, "Harbor 10 + Akatsuki 10");
+
+    // R1 S3: a card's linked entry (seed) whose gate only a loose pick opened closes with it, and so does what its card
+    // link pulled; a second, independent seed keeps the child.
+    const cardLink = (fromRef: string) => ({
+      kind: "card_inherited" as const,
+      detail: `Card link ${fromRef}`,
+      score: 1,
+      fromRef,
+      relation: "family_of",
+    });
+    const cardChild = (seeds: string[]): LmRetrievalActivatedItem => ({
+      ...item("fam", "Mina's Family", []),
+      tier: "graph_1hop",
+      reasons: seeds.map(cardLink),
+      viaRefs: seeds,
+    });
+    const gatedSeed = (child: LmRetrievalActivatedItem, seeds: string[]): LmRetrievalResult => ({
+      ...stage1([item("a", "Loose A", ["bm25"]), child]),
+      cardInheritedSeedRefs: seeds,
+      needsActiveRefs: ["char:mina", "char:kiri", ...seeds],
+      cardSeedGates: [{ ref: "lore:mina", targets: ["lore:a"], mode: "all" }],
+    });
+    resetGateVerdicts();
+    const closed = await runStage2Gate(decision, gatedSeed(cardChild(["lore:mina"]), ["lore:mina"]), context());
+    assert.deepEqual(
+      closed.result.activated.map((row) => row.entry.name),
+      [],
+      "the family leaves with the seed the rejected pick had opened",
+    );
+    assert.deepEqual(
+      closed.info?.orphaned?.map((row) => row.name),
+      ["Mina's Family"],
+    );
+    resetGateVerdicts();
+    const twoSeeds = await runStage2Gate(
+      decision,
+      gatedSeed(cardChild(["lore:mina", "lore:kiri"]), ["lore:mina", "lore:kiri"]),
+      context(),
+    );
+    const family = twoSeeds.result.activated.find((row) => row.entry.name === "Mina's Family");
+    assert.ok(family, "an independent seed keeps the child");
+    assert.deepEqual(family.viaRefs, ["lore:kiri"]);
+    assert.deepEqual(
+      family.reasons.map((reason) => reason.fromRef),
+      ["lore:kiri"],
+    );
+    // A seed whose own entry the gate turned down still seeds: its card is in the scene.
+    resetGateVerdicts();
+    const seedItem = item("mina", "Mina's Entry", ["bm25"]);
+    const ungated = await runStage2Gate(
+      decision,
+      {
+        ...stage1([seedItem, cardChild(["lore:mina"])]),
+        cardInheritedSeedRefs: ["lore:mina"],
+        needsActiveRefs: ["char:mina", "lore:mina"],
+      },
+      context(),
+    );
+    assert.deepEqual(
+      ungated.result.activated.map((row) => row.entry.name),
+      ["Mina's Family"],
+    );
+    assert.deepEqual(ungated.result.activated[0]!.viaRefs, ["lore:mina"]);
   } finally {
     release();
   }

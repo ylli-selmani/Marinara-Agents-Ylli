@@ -465,6 +465,23 @@ export function compareMutexCandidates(a: LmRetrievalActivatedItem, b: LmRetriev
   );
 }
 
+/** A reason that came along a pinned `part_of` link: a split-off section of the same subject, always together. */
+function isPinnedSectionReason(reason: LmRetrievalReason): boolean {
+  return (
+    (reason.kind === "graph_1hop" || reason.kind === "card_inherited") &&
+    reason.relation === "part_of" &&
+    reason.pull === "pin"
+  );
+}
+
+/**
+ * Whether a linked entry takes one of the "Extra linked entries" slots (R1, Ylli's rule): every link does, except a
+ * pinned `part_of`, so a split entry always stays whole. Stage 1 packing, its refill and Stage 2's fallback all ask this.
+ */
+export function countsAgainstHopCap(item: Pick<LmRetrievalActivatedItem, "tier" | "reasons">): boolean {
+  return item.tier === "graph_1hop" && !item.reasons.some(isPinnedSectionReason);
+}
+
 export function simulateLorebookRetrieval(
   payload: LmGraphPayload,
   input: LmRetrievalInput,
@@ -1123,6 +1140,7 @@ export function simulateLorebookRetrieval(
         // A lateral has no direction; a pinned link says so, since that is why it pulled.
         const arrow = link.direction === "both" ? "—" : link.direction === "in" ? "→" : "←";
         const label = link.pull === "pin" ? `${link.relation} (Pin)` : link.relation;
+        const pull = link.pull ? { pull: link.pull } : {};
         const reason: LmRetrievalReason = seed.viaCardName
           ? {
               kind: "card_inherited",
@@ -1130,6 +1148,7 @@ export function simulateLorebookRetrieval(
               score: hopScore,
               fromRef: seedRef,
               relation: link.relation,
+              ...pull,
             }
           : {
               kind: "graph_1hop",
@@ -1137,6 +1156,7 @@ export function simulateLorebookRetrieval(
               score: hopScore,
               fromRef: seedRef,
               relation: link.relation,
+              ...pull,
             };
 
         const existing = oneHopByRef.get(link.neighborRef);
@@ -1177,6 +1197,7 @@ export function simulateLorebookRetrieval(
           score: hitchScore,
           fromRef: hopRef,
           relation: "part_of",
+          pull: "pin",
         };
         const existing = hitchByRef.get(link.neighborRef);
         if (existing) {
@@ -1238,9 +1259,26 @@ export function simulateLorebookRetrieval(
   const rankedDirect = [...directCandidates.values()]
     .filter((item) => item.tier === "direct")
     .sort((a, b) => b.score - a.score || (a.entry.order ?? 100) - (b.entry.order ?? 100));
-  const rankedOneHop = [...oneHopByRef.values()].sort(
-    (a, b) => b.score - a.score || (a.entry.order ?? 100) - (b.entry.order ?? 100),
+  // Pinned links first, without a score boost (R1); then score and order.
+  const pinned = (item: OneHopCandidate) => item.reasons.some((reason) => reason.pull === "pin");
+  const sortedOneHop = [...oneHopByRef.values()].sort(
+    (a, b) =>
+      Number(pinned(b)) - Number(pinned(a)) || b.score - a.score || (a.entry.order ?? 100) - (b.entry.order ?? 100),
   );
+  // A 2-hop section packs right after the last of its 1-hop parents: sorted ahead of them as a pin, packing would
+  // reject it before any parent was in.
+  const plainOneHop = sortedOneHop.filter((item) => !item.requiresActiveVia);
+  const plainIndex = new Map(plainOneHop.map((item, index) => [item.entry.ref, index]));
+  const hitchAfter = new Map<number, OneHopCandidate[]>();
+  const rankedOneHop: OneHopCandidate[] = [];
+  for (const item of sortedOneHop) {
+    if (!item.requiresActiveVia) continue;
+    const last = Math.max(-1, ...[...item.viaRefs].map((ref) => plainIndex.get(ref) ?? -1));
+    // No 1-hop parent left (it became a direct hit, or needs removed it): it keeps its pinned place at the front.
+    if (last < 0) rankedOneHop.push(item);
+    else hitchAfter.set(last, [...(hitchAfter.get(last) ?? []), item]);
+  }
+  plainOneHop.forEach((item, index) => rankedOneHop.push(item, ...(hitchAfter.get(index) ?? [])));
 
   const orderedPool: Array<LmRetrievalActivatedItem & { requiresActiveVia?: boolean }> = [
     ...rankedConstants.map((item) => ({
@@ -1335,10 +1373,10 @@ export function simulateLorebookRetrieval(
         } else passSuppressed.push(item);
       };
       if (requiresActiveVia && !candidate.viaRefs.some((ref) => activatedRefs.has(ref))) {
-        rejectPacking("over_budget", "Parent 1-hop entry was skipped by budget");
+        rejectPacking("over_budget", "Its 1-hop parent entry was left out");
         continue;
       }
-      if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) {
+      if (countsAgainstHopCap(candidate) && oneHopCount >= maxOneHop) {
         rejectPacking("hop_limit", `One-hop limit reached (${maxOneHop} neighbours)`);
         continue;
       }
@@ -1359,7 +1397,7 @@ export function simulateLorebookRetrieval(
       usedByBook.set(candidate.entry.lorebookId, currentBookUsed + candidate.tokens);
       passActivated.push(activatedItem);
       activatedRefs.add(candidate.entry.ref);
-      if (candidate.tier === "graph_1hop") oneHopCount += 1;
+      if (countsAgainstHopCap(candidate)) oneHopCount += 1;
     }
     if (prunedThisRound) continue;
 
@@ -1444,7 +1482,7 @@ export function simulateLorebookRetrieval(
         .map((item) => item.entry.group?.trim().toLowerCase())
         .filter((group): group is string => Boolean(group)),
     );
-    let oneHopCount = activated.filter((item) => item.tier === "graph_1hop").length;
+    let oneHopCount = activated.filter(countsAgainstHopCap).length;
     const refillGroups = new Map<string, typeof orderedPool>();
     for (const candidate of summarySettings.budgetMode === "reserved" ? orderedPool : []) {
       const group = candidate.entry.group?.trim().toLowerCase();
@@ -1465,7 +1503,7 @@ export function simulateLorebookRetrieval(
         if (selectedRefs.has(candidate.entry.ref)) return null;
         if (candidate.requiresActiveVia && !candidate.viaRefs.some((ref) => selectedRefs.has(ref))) return null;
         if (!isNeedsSatisfied(candidate.entry, activeRefs)) return null;
-        if (candidate.tier === "graph_1hop" && oneHopCount >= maxOneHop) return null;
+        if (countsAgainstHopCap(candidate) && oneHopCount >= maxOneHop) return null;
         const preview = previewRelatedSummaryChild(plannedSummaries, candidate.entry.ref);
         const refundByBook = preview?.byBook ?? [];
         const refunded = preview?.tokens ?? 0;
@@ -1506,7 +1544,7 @@ export function simulateLorebookRetrieval(
         });
         selectedRefs.add(ref);
         if (group) selectedGroups.add(group);
-        if (candidate.tier === "graph_1hop") oneHopCount += 1;
+        if (countsAgainstHopCap(candidate)) oneHopCount += 1;
         bookUsed.set(bookId, (bookUsed.get(bookId) ?? 0) + candidate.tokens);
         totalTokens = totalTokens - refunded + candidate.tokens;
         activeRefs = expandActiveRefs([...baseActiveRefs, ...selectedRefs]);
@@ -1515,6 +1553,10 @@ export function simulateLorebookRetrieval(
     }
     totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
   }
+  const cardSeedGates = [...cardInheritedSeeds.keys()].flatMap((ref) => {
+    const gate = entryNeedsGates(entriesByRef.get(ref)?.relationships ?? {});
+    return gate.targets.length > 0 ? [{ ref, ...gate }] : [];
+  });
   const refilledRefs = new Set(activated.map((item) => item.entry.ref));
   // Reserved mode: the first pass measured against the budget minus the reserve; after the refill gave the unused
   // reserve back, compare with the final total and the whole budget.
@@ -1543,6 +1585,7 @@ export function simulateLorebookRetrieval(
     durationMs: Math.max(0, nowMs() - startedAt),
     cardInheritedSeedRefs: [...cardInheritedSeeds.keys()],
     needsActiveRefs: [...baseActiveRefs],
+    ...(cardSeedGates.length > 0 ? { cardSeedGates } : {}),
     bookTokenBudgets: Object.fromEntries(bookBudgetsById),
     maxOneHop,
     ...(summaryInfo ? { relatedSummaries: summaryInfo } : {}),

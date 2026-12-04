@@ -1,14 +1,19 @@
 import { parseModelJson } from "./writer-helpers.js";
-import { compareMutexCandidates } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
+import {
+  compareMutexCandidates,
+  countsAgainstHopCap,
+} from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import {
   entryNeedsGates,
   representedEntityRefs,
+  type LmNeedsMode,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { createHash } from "node:crypto";
 import type {
   LmCompendiumRetrievalSettings,
   LmGateRunInfo,
   LmRetrievalActivatedItem,
+  LmRetrievalReason,
   LmRetrievalResult,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
@@ -65,20 +70,48 @@ export function gateCandidates(result: LmRetrievalResult): LmRetrievalActivatedI
   );
 }
 
-/** 1-hop and 2-hop entries that came only through seeds the gate turned down lose their reason to be there too. */
-function orphanedByRejection(result: LmRetrievalResult, rejected: ReadonlySet<string>): string[] {
+/** Reasons that only say a link brought the entry in. */
+const LINK_REASONS = new Set(["graph_1hop", "card_inherited"]);
+
+interface RejectionFallout {
+  /** Entries in the prompt that go with the rejected ones. */
+  orphans: string[];
+  /** Card-linked entries (seeds) whose `needs` gate a rejected pick had opened: they stop seeding. */
+  closedSeeds: string[];
+}
+
+/** A card link lives as long as its seed; a 1-hop or 2-hop link as long as the entry it came from. */
+function linkSourceGone(
+  reason: LmRetrievalReason,
+  viaRefs: readonly string[],
+  dropped: ReadonlySet<string>,
+  closedSeeds: ReadonlySet<string>,
+): boolean {
+  const refs = reason.fromRef !== undefined ? [reason.fromRef] : viaRefs;
+  const gone = reason.kind === "card_inherited" ? closedSeeds : dropped;
+  return refs.length > 0 && refs.every((ref) => gone.has(ref));
+}
+
+function gateHolds(ref: string, targets: readonly string[], mode: LmNeedsMode, active: ReadonlySet<string>): boolean {
+  const on = (target: string) => target !== ref && active.has(target);
+  return targets.length === 0 || (mode === "any" ? targets.some(on) : targets.every(on));
+}
+
+/**
+ * What else leaves when the gate turns entries down, to a fixed point: an entry whose `needs` gate no longer holds; a
+ * card's linked entry (seed) whose gate a rejected pick had opened, which stops seeding; and an entry only links brought
+ * in, once each of them came from something gone (a dropped entry, or a closed seed for a card link). A seed whose own
+ * entry the gate rejected keeps seeding: its card is still in the scene.
+ */
+function rejectionFallout(result: LmRetrievalResult, rejected: ReadonlySet<string>): RejectionFallout {
   const dropped = new Set(rejected);
   const orphans: string[] = [];
-  const contextRefs = new Set([...(result.needsActiveRefs ?? []), ...result.cardInheritedSeedRefs]);
-  for (const item of result.activated) {
-    if (!item.reasons.some((reason) => reason.kind === "card_sheet" || reason.kind === "card_inherited")) continue;
-    if (item.reasons.some((reason) => reason.kind === "card_sheet")) {
-      contextRefs.add(item.entry.ref);
-      for (const entity of representedEntityRefs(item.entry.relationships)) contextRefs.add(entity.ref);
-    }
-    for (const reason of item.reasons)
-      if (reason.kind === "card_inherited" && reason.fromRef) contextRefs.add(reason.fromRef);
-  }
+  const closedSeeds = new Set<string>();
+  const seedGates = new Map((result.cardSeedGates ?? []).map((gate) => [gate.ref, gate]));
+  // The active cards and personas, and their linked entries without a gate of their own, hold whatever happens.
+  const contextRefs = [...new Set([...(result.needsActiveRefs ?? []), ...result.cardInheritedSeedRefs])].filter(
+    (ref) => !seedGates.has(ref),
+  );
   const entries = [
     ...result.activated.map((item) => item.entry),
     ...result.suppressed.filter((item) => item.reason !== "disabled").map((item) => item.entry),
@@ -95,35 +128,41 @@ function orphanedByRejection(result: LmRetrievalResult, rejected: ReadonlySet<st
   let changed = true;
   while (changed) {
     const activeAfterDrop = new Set(contextRefs);
+    for (const ref of seedGates.keys()) if (!closedSeeds.has(ref)) activeAfterDrop.add(ref);
     for (const item of result.activated) {
       if (dropped.has(item.entry.ref)) continue;
       activeAfterDrop.add(item.entry.ref);
       for (const entity of representedEntityRefs(item.entry.relationships)) activeAfterDrop.add(entity.ref);
     }
-    // Close over represented pairs, including stubs suppressed while their card/persona is active.
+    // Close over represented pairs, including stubs suppressed while their card/persona is active, but never back to a
+    // closed seed (Stage 1 leaves deferred seeds out the same way).
     for (const ref of activeAfterDrop) {
-      for (const equivalent of equivalents.get(ref) ?? []) activeAfterDrop.add(equivalent);
+      for (const equivalent of equivalents.get(ref) ?? []) {
+        if (!closedSeeds.has(equivalent)) activeAfterDrop.add(equivalent);
+      }
     }
     changed = false;
+    for (const [ref, gate] of seedGates) {
+      if (closedSeeds.has(ref) || gateHolds(ref, gate.targets, gate.mode, activeAfterDrop)) continue;
+      closedSeeds.add(ref);
+      changed = true;
+    }
     for (const item of result.activated) {
       if (dropped.has(item.entry.ref)) continue;
       const { targets, mode } = entryNeedsGates(item.entry.relationships);
-      const active = (ref: string) => ref !== item.entry.ref && activeAfterDrop.has(ref);
-      const blocked = targets.length > 0 && !(mode === "any" ? targets.some(active) : targets.every(active));
-      if (
-        blocked ||
-        (item.reasons.length > 0 &&
-          item.reasons.every((reason) => reason.kind === "graph_1hop") &&
-          item.viaRefs.length > 0 &&
-          item.viaRefs.every((ref) => dropped.has(ref)))
-      ) {
+      const linksGone =
+        item.reasons.length > 0 &&
+        item.reasons.every(
+          (reason) => LINK_REASONS.has(reason.kind) && linkSourceGone(reason, item.viaRefs, dropped, closedSeeds),
+        );
+      if (linksGone || !gateHolds(item.entry.ref, targets, mode, activeAfterDrop)) {
         dropped.add(item.entry.ref);
         orphans.push(item.entry.ref);
         changed = true;
       }
     }
   }
-  return orphans;
+  return { orphans, closedSeeds: [...closedSeeds] };
 }
 
 /** The entry's own summary, else its text; a card stub's placeholder summary counts as none. */
@@ -323,19 +362,25 @@ function withoutRejected(
   finalize: (result: LmRetrievalResult) => LmRetrievalResult,
 ): LmRetrievalResult {
   if (rejected.size === 0) return result;
-  const gone = new Set([...rejected, ...orphanedByRejection(result, rejected)]);
+  const fallout = rejectionFallout(result, rejected);
+  const closedSeeds = new Set(fallout.closedSeeds);
+  const gone = new Set([...rejected, ...fallout.orphans, ...fallout.closedSeeds]);
+  // A card link goes with a closed seed only; any other link with the entry it came from.
+  const lost = (reason: LmRetrievalReason) =>
+    reason.fromRef !== undefined && (reason.kind === "card_inherited" ? closedSeeds : gone).has(reason.fromRef);
   let activated = result.activated
     .filter((item) => !gone.has(item.entry.ref))
-    .map((item) =>
-      item.viaRefs.some((ref) => gone.has(ref)) ||
-      item.reasons.some((reason) => reason.fromRef !== undefined && gone.has(reason.fromRef))
-        ? {
-            ...item,
-            viaRefs: item.viaRefs.filter((ref) => !gone.has(ref)),
-            reasons: item.reasons.filter((reason) => reason.fromRef === undefined || !gone.has(reason.fromRef)),
-          }
-        : item,
-    );
+    .map((item) => {
+      const reasons = item.reasons.filter((reason) => !lost(reason));
+      const viaRefs = item.viaRefs.filter((ref) =>
+        item.reasons.some((reason) => reason.fromRef === ref)
+          ? reasons.some((reason) => reason.fromRef === ref)
+          : !gone.has(ref),
+      );
+      return reasons.length === item.reasons.length && viaRefs.length === item.viaRefs.length
+        ? item
+        : { ...item, reasons, viaRefs };
+    });
   const droppedGroups = new Set(
     result.activated
       .filter((item) => gone.has(item.entry.ref))
@@ -389,12 +434,12 @@ function withoutRejected(
       bookUsed.set(item.entry.lorebookId, (bookUsed.get(item.entry.lorebookId) ?? 0) + item.tokens);
     if (Object.entries(result.bookTokenBudgets ?? {}).some(([id, cap]) => (bookUsed.get(id) ?? 0) > cap)) continue;
     if (
-      fallback.tier === "graph_1hop" &&
+      countsAgainstHopCap(fallback) &&
       result.maxOneHop !== undefined &&
-      activated.filter((item) => item.tier === "graph_1hop").length >= result.maxOneHop
+      activated.filter(countsAgainstHopCap).length >= result.maxOneHop
     )
       continue;
-    if (orphanedByRejection(withFallback, gone).includes(fallback.entry.ref)) continue;
+    if (rejectionFallout(withFallback, gone).orphans.includes(fallback.entry.ref)) continue;
     retained = withFallback;
     activated = retained.activated;
   }
@@ -444,7 +489,7 @@ export async function runStage2Gate(
     extra: Partial<LmGateRunInfo> = {},
   ): GateOutcome => {
     const rejected = new Set(rejectedRefs);
-    const orphans = new Set(orphanedByRejection(result, rejected));
+    const orphans = new Set(rejectionFallout(result, rejected).orphans);
     return {
       result: withoutRejected(result, rejected, finalize),
       info: {

@@ -59,7 +59,10 @@ import {
   neighbourhood,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/graph-model.js";
 import { collectLinkedCastForLorebooks } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/compendium-helpers.js";
-import { simulateLorebookRetrieval } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/retrieval.js";
+import {
+  countsAgainstHopCap,
+  simulateLorebookRetrieval,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/retrieval.js";
 import { parseSelectiveLogic } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
 import { gateCandidates } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
 import {
@@ -2337,6 +2340,76 @@ assert.ok(
       ?.reasons.some((r) => r.detail === "2-hop part_of (Pin) → Class 1-A"),
   );
   assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "an unpinned part_of does not hitchhike");
+
+  // R1 S3: a pinned part_of skips the "Extra linked entries" cap; every other link counts, pins sorted first.
+  const capRun = (nodes: LmEntryNode[], queryText: string, maxOneHop = 1) =>
+    simulateLorebookRetrieval(
+      { ...simPayload, nodes },
+      { queryText, activeCharacterIds: [], tokenBudget: 4000, maxOneHop, maxTextHits: 0 },
+    );
+  const refsOf = (res: ReturnType<typeof simulateLorebookRetrieval>) => res.activated.map((a) => a.entry.ref).sort();
+  const hopLimited = (res: ReturnType<typeof simulateLorebookRetrieval>) =>
+    res.suppressed.filter((s) => s.reason === "hop_limit").map((s) => s.entry.ref);
+  const guard = makeEntry("guard", "Harbor Guard", { relationships: { town: "located_in", guild: "member_of" } });
+  const harborTown = makeEntry("town", "North Harbor");
+  const guild = makeEntry("guild", "Watch Guild");
+  const gear = makeEntry("gear", "Harbor Guard - Gear", { keys: [], relationships: { guard: "part_of, pin" } });
+  const ranks = makeEntry("ranks", "Harbor Guard - Ranks", { keys: [], relationships: { guard: "part_of, pin" } });
+  const sections = capRun([guard, harborTown, guild, gear, ranks], "The Harbor Guard marches.");
+  assert.deepEqual(
+    refsOf(sections),
+    [gear.ref, guard.ref, ranks.ref, harborTown.ref].sort(),
+    "both pinned sections pack past a cap of 1; the stronger ordinary link takes the one slot",
+  );
+  assert.deepEqual(hopLimited(sections), [guild.ref], "the other ordinary link hits the cap");
+  assert.deepEqual(
+    refsOf(capRun([guard, harborTown, guild, gear, ranks], "The Harbor Guard marches.", 0)),
+    [guard.ref],
+    "Extra linked entries 0 still turns every link pull off, pinned sections too",
+  );
+
+  const pinnedFriend = makeEntry("friend", "Old Friend", { keys: [] });
+  const friendly = { ...guard, relationships: { town: "located_in", friend: "ally_of, pin" } };
+  const pinsFirst = capRun([friendly, harborTown, pinnedFriend], "The Harbor Guard marches.");
+  assert.ok(refsOf(pinsFirst).includes(pinnedFriend.ref), "a pin sorts ahead of a heavier ordinary link");
+  assert.deepEqual(hopLimited(pinsFirst), [harborTown.ref], "a pinned lateral still takes a slot");
+
+  // A child reachable by an ordinary hop and a pinned path takes no slot, once.
+  const alpha = makeEntry("alpha", "Alpha Post", { relationships: { child: "located_in", depot: "member_of" } });
+  const beta = makeEntry("beta", "Beta Hall");
+  const child = makeEntry("child", "Shared Child", { keys: [], relationships: { beta: "part_of, pin" } });
+  const depot = makeEntry("depot", "Supply Depot", { keys: [] });
+  const twoPaths = capRun([alpha, beta, child, depot], "Alpha Post and Beta Hall.");
+  assert.deepEqual(refsOf(twoPaths), [alpha.ref, beta.ref, child.ref, depot.ref].sort());
+  const childItem = twoPaths.activated.find((a) => a.entry.ref === child.ref)!;
+  assert.equal(twoPaths.activated.filter((a) => a.entry.ref === child.ref).length, 1);
+  assert.deepEqual(childItem.viaRefs.sort(), [alpha.ref, beta.ref].sort(), "both paths are on the one item");
+  assert.ok(childItem.reasons.some((r) => r.relation === "part_of" && r.pull === "pin"));
+  assert.equal(countsAgainstHopCap(childItem), false);
+  assert.equal(countsAgainstHopCap(twoPaths.activated.find((a) => a.entry.ref === depot.ref)!), true);
+
+  // A pin cycle pulls nothing without a seed, and one step from a seed.
+  const ringA = makeEntry("ring-a", "Ring Alpha", { relationships: { "ring-b": "part_of, pin" } });
+  const ringB = makeEntry("ring-b", "Ring Beta", { keys: [], relationships: { "ring-c": "part_of, pin" } });
+  const ringC = makeEntry("ring-c", "Ring Gamma", { keys: [], relationships: { "ring-a": "part_of, pin" } });
+  assert.deepEqual(refsOf(capRun([ringA, ringB, ringC], "Nothing happens here.", 6)), [], "a seedless pin cycle");
+  assert.deepEqual(refsOf(capRun([ringA, ringB, ringC], "Ring Alpha hums.", 6)), [ringA.ref, ringB.ref, ringC.ref]);
+
+  // A 2-hop section sorts ahead of its unpinned parent as a pin, but packs right after it.
+  const scout = makeEntry("scout", "Harbor Scout", { relationships: { town: "located_in" } });
+  const townGear = makeEntry("town-gear", "North Harbor - Docks", {
+    keys: [],
+    relationships: { town: "part_of, pin" },
+  });
+  const hitchFirst = capRun([scout, harborTown, townGear], "The Harbor Scout waits.");
+  assert.deepEqual(refsOf(hitchFirst), [scout.ref, harborTown.ref, townGear.ref].sort());
+  const hitchOrder = hitchFirst.activated.map((a) => a.entry.ref);
+  assert.ok(hitchOrder.indexOf(harborTown.ref) < hitchOrder.indexOf(townGear.ref), "the section follows its parent");
+  assert.equal(
+    hitchFirst.activated.find((a) => a.entry.ref === townGear.ref)?.reasons[0]?.pull,
+    "pin",
+    "the 2-hop reason says it came along a pin",
+  );
 
   // D6: loose seeds need 3.5; needs gates never pull their own prerequisites.
   const fel = makeEntry("fel", "Fel");

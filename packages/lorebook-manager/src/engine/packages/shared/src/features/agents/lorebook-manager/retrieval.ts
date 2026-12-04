@@ -314,6 +314,20 @@ function findMatchingKey(entry: LmEntryNode, text: string): string | null {
   return matchedPrimary;
 }
 
+/** A NOT-logic selective entry whose exclusion words are in the text ("notAny": any of them, "notAll": all of them). */
+function selectiveExclusionHit(entry: LmEntryNode, text: string): boolean {
+  if (!entry.selective || entry.secondaryKeys.length === 0) return false;
+  const logic = entry.selectiveLogic ?? "andAny";
+  if (logic !== "notAny" && logic !== "notAll") return false;
+  const opts = {
+    caseSensitive: entry.caseSensitive,
+    matchWholeWords: entry.matchWholeWords,
+    useRegex: entry.useRegex,
+  };
+  const matched = entry.secondaryKeys.filter((key) => tokenMatchesText(key, text, opts)).length;
+  return logic === "notAny" ? matched > 0 : matched >= entry.secondaryKeys.length;
+}
+
 /**
  * When an entry is primed by an active linked parent/card, the primary key is treated as satisfied so its secondary
  * keys can act as direct trigger conditions (for example, "Maren - Harbor Skills" needing only "signal" while Maren is
@@ -898,9 +912,13 @@ export function simulateLorebookRetrieval(
     }
   }
 
+  // A constant is in every turn, so its 100 says nothing about this one: it primes and seeds neighbours only when a key,
+  // the location or the text found it as well (Ylli, 2026-12-02 and 2026-12-04).
+  const turnScore = (direct: DirectCandidate) => direct.score - (direct.tier === "constant" ? 100 : 0);
+
   const primingSeeds = new Map<string, string>();
   for (const [ref, direct] of directCandidates) {
-    if (direct.score >= 2.2) primingSeeds.set(ref, direct.entry.name);
+    if (turnScore(direct) >= 2.2) primingSeeds.set(ref, direct.entry.name);
   }
   for (const [ref, cardName] of cardInheritedSeeds) {
     if (!primingSeeds.has(ref)) {
@@ -1089,13 +1107,12 @@ export function simulateLorebookRetrieval(
   const LOOSE_SEED_THRESHOLD = 3.5;
   const seedEntries = new Map<string, { viaCardName?: string; seedScore: number; matchedLocation: boolean }>();
   for (const [ref, direct] of directCandidates) {
-    const isConfirmedSeed = direct.reasons.some(
-      (reason) => reason.kind === "keyword" || reason.kind === "location" || reason.kind === "constant",
-    );
-    if (direct.score >= (isConfirmedSeed ? 2.2 : LOOSE_SEED_THRESHOLD)) {
+    const isConfirmedSeed = direct.reasons.some((reason) => reason.kind === "keyword" || reason.kind === "location");
+    const score = turnScore(direct);
+    if (score >= (isConfirmedSeed ? 2.2 : LOOSE_SEED_THRESHOLD)) {
       seedEntries.set(ref, {
         viaCardName: cardInheritedSeeds.get(ref),
-        seedScore: Math.min(1.5, Math.max(0.75, direct.score / 10)),
+        seedScore: Math.min(1.5, Math.max(0.75, score / 10)),
         matchedLocation: direct.matchedLocation,
       });
     }
@@ -1411,10 +1428,8 @@ export function simulateLorebookRetrieval(
       eligibleRefs: eligibleSet,
       entriesByRef,
       activeRefs: expandActiveRefs([...baseActiveRefs, ...activated.map((item) => item.entry.ref)]),
-      keywordCandidateRefs: new Set(
-        [...directCandidates]
-          .filter(([, candidate]) => candidate.reasons.some((reason) => reason.kind === "keyword"))
-          .map(([ref]) => ref),
+      selectiveExcludedRefs: new Set(
+        eligibleEntries.filter((entry) => selectiveExclusionHit(entry, queryText)).map((entry) => entry.ref),
       ),
       relevanceOf: (ref) =>
         directCandidates.get(ref)?.score ??

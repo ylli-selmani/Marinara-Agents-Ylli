@@ -237,11 +237,17 @@ function fullChildDropsItsSummary() {
   ];
   const summary = summarySettings({ budgetPercent: 50 });
   // With no 1-hop, the summary exists on its own and the child is not a full entry.
-  const planned = run(entries, { queryText: "scout", tokenBudget: 60, maxOneHop: 0, relatedSummaries: summary });
+  // "anchor" names the constant this turn: a constant alone anchors no summaries.
+  const planned = run(entries, {
+    queryText: "scout anchor",
+    tokenBudget: 60,
+    maxOneHop: 0,
+    relatedSummaries: summary,
+  });
   assert.ok((planned.relatedSummaries?.usedTokens ?? 0) > 0, "the child was summarized");
   assert.ok(!planned.activated.some((item) => item.entry.ref === "lore:child"));
 
-  const result = run(entries, { queryText: "scout", tokenBudget: 60, relatedSummaries: summary });
+  const result = run(entries, { queryText: "scout anchor", tokenBudget: 60, relatedSummaries: summary });
   const fullChild = result.activated.find((item) => item.entry.ref === "lore:child");
   assert.ok(fullChild, "refill selected the child as a full entry");
   assert.ok(!result.suppressed.some((item) => item.entry.ref === "lore:child"));
@@ -497,9 +503,37 @@ function protectionsSkipUnsafeChildren() {
   assert.ok(info);
   assert.equal(info.parents.length, 1);
   assert.deepEqual(
-    info.parents[0]!.lines.map((line) => line.childRef),
-    ["lore:visible"],
-    "disabled, scoped, selective, grouped and card-excluded children stay out",
+    info.parents[0]!.lines.map((line) => line.childRef).sort(),
+    ["lore:selective", "lore:visible"],
+    "disabled, scoped, grouped and card-excluded children stay out; a selective one gets its line",
+  );
+}
+
+/** A constant is in every turn: alone it pulls, primes and anchors nothing (Ylli, 2026-12-02 and 2026-12-04). */
+function constantsAloneDoNotSeed() {
+  const entries = [
+    entry("realm", { constant: true, relationships: { cosmos: "part_of" } }),
+    entry("cosmos", { description: "Everything there is." }),
+    entry("lands", { description: "The human lands.", relationships: { realm: "located_in" } }),
+    entry("dock", { selective: true, secondaryKeys: ["harbor"], relationships: { realm: "located_in" } }),
+  ];
+  const options = { tokenBudget: 400, relatedSummaries: summarySettings({ budgetPercent: 50 }) };
+  const has = (result: ReturnType<typeof run>, id: string) =>
+    result.activated.some((item) => item.entry.ref === `lore:${id}`);
+
+  const quiet = run(entries, { ...options, queryText: "a quiet harbor" });
+  assert.ok(has(quiet, "realm"), "the constant is still in");
+  assert.ok(!has(quiet, "cosmos"), "a constant alone pulls no 1-hop neighbour");
+  assert.ok(!has(quiet, "dock"), "a constant alone primes no secondary keys");
+  assert.deepEqual(quiet.relatedSummaries?.parents, [], "a constant alone carries no related summaries");
+
+  const named = run(entries, { ...options, queryText: "back in the realm, by the harbor" });
+  assert.ok(has(named, "cosmos"), "named this turn, it pulls like any entry");
+  assert.ok(has(named, "dock"), "named this turn, it primes like any entry");
+  assert.deepEqual(
+    named.relatedSummaries?.parents[0]?.lines.map((line) => line.childRef),
+    ["lore:lands"],
+    "named this turn, it carries related summaries",
   );
 }
 
@@ -579,33 +613,44 @@ function reviewEdgeCases() {
     withoutDuration(run(entries)),
     "an empty relation list preserves ordinary packing exactly",
   );
-  const unicode = run(entries, { relatedSummaries: summarySettings({ maxChars: 40, budgetPercent: 50 }) });
+  const unicode = run(entries, {
+    queryText: "anchor",
+    relatedSummaries: summarySettings({ maxChars: 40, budgetPercent: 50 }),
+  });
   assert.equal(
     unicode.relatedSummaries?.parents[0]?.lines[0]?.description,
     "a".repeat(39),
     "a character limit never emits half an emoji",
   );
 
-  for (const child of [entry("child", { constant: true }), entry("child", { family: "location" })]) {
-    Object.assign(child, {
+  // Secondary keys gate the full entry, not the one-line pointer (Ylli, 2026-12-04); a NOT-logic exclusion still does.
+  const gated = (id: string, logic: LmEntryNode["selectiveLogic"], word: string) =>
+    entry(id, {
       selective: true,
-      secondaryKeys: ["secret"],
-      description: "Hidden description",
-      content: "x".repeat(4000),
+      selectiveLogic: logic,
+      secondaryKeys: [word],
+      description: `${id} line`,
       relationships: { anchor: "located_in" },
     });
-    const result = run([entries[0]!, child], {
-      activeLocationText: "child",
-      tokenBudget: 200,
+  const selectiveLines = (queryText: string) =>
+    run([entries[0]!, gated("andchild", "andAny", "secret"), gated("notchild", "notAny", "spoiler")], {
+      queryText,
+      tokenBudget: 400,
       maxOneHop: 0,
       relatedSummaries: summarySettings({ budgetPercent: 50 }),
-    });
-    assert.equal(
-      result.relatedSummaries?.usedTokens,
-      0,
-      "constant/location alone cannot satisfy a selective child's secondary condition",
-    );
-  }
+    })
+      .relatedSummaries?.parents[0]?.lines.map((line) => line.childRef)
+      .sort();
+  assert.deepEqual(
+    selectiveLines("anchor"),
+    ["lore:andchild", "lore:notchild"],
+    "a selective child gets its line without its secondary keys",
+  );
+  assert.deepEqual(
+    selectiveLines("anchor spoiler"),
+    ["lore:andchild"],
+    "a NOT-logic child whose exclusion word is in the chat stays out",
+  );
 
   const aliases = [
     entry("anchor", { constant: true }),
@@ -615,6 +660,7 @@ function reviewEdgeCases() {
     entry("child", { description: "Safe child", relationships: { anchor: "located_in", s: "needs" } }),
   ];
   const chained = run(aliases, {
+    queryText: "anchor",
     activeCharacterIds: ["x"],
     maxOneHop: 0,
     tokenBudget: 400,
@@ -661,6 +707,7 @@ function main() {
   finalizerRemovesLostParentAndFullChild();
   finalizerRemovesWhenNeedsPrerequisiteDrops();
   protectionsSkipUnsafeChildren();
+  constantsAloneDoNotSeed();
   deterministicMultiParentDedup();
   summaryRefsDoNotOpenNeedsGates();
   weakGraphParentsStayOut();

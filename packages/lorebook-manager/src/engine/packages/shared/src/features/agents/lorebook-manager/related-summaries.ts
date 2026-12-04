@@ -19,7 +19,8 @@ import type {
   LmRetrievalResult,
 } from "./schema.js";
 
-const STRONG_PARENT_REASONS = new Set(["keyword", "location", "constant"]);
+/** A constant is in every turn, so it anchors summaries only when a key or the location found it too (Ylli, 2026-12-02). */
+const STRONG_PARENT_REASONS = new Set(["keyword", "location"]);
 /** Containment and membership are read from the child toward the parent: child located_in/part_of/member_of parent. */
 const REVERSE_RELATIONS = new Set(["located_in", "part_of", "member_of"]);
 /** Inventory and traits are read from the parent toward the child: parent owns/uses/has child. */
@@ -57,7 +58,8 @@ export interface RelatedSummaryPlanInput {
   entriesByRef: ReadonlyMap<string, LmEntryNode>;
   /** Expanded card/persona context plus every retained full entry. Summary refs are deliberately absent. */
   activeRefs: ReadonlySet<string>;
-  keywordCandidateRefs: ReadonlySet<string>;
+  /** NOT-logic selective entries whose exclusion words are in the chat: they stay out of the summaries too. */
+  selectiveExcludedRefs: ReadonlySet<string>;
   relevanceOf: (ref: string) => number;
   settings: LmRelatedSummarySettings;
   placement?: LmPlacementSettings;
@@ -137,7 +139,6 @@ function appendedSuffix(baseText: string, block: string): string {
 function parentPriority(item: LmRetrievalActivatedItem): number {
   if (item.reasons.some((reason) => reason.kind === "location")) return 3;
   if (item.reasons.some((reason) => reason.kind === "keyword")) return 2;
-  if (item.reasons.some((reason) => reason.kind === "constant")) return 1;
   return 0;
 }
 
@@ -215,7 +216,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
   const usedChildren = new Set<string>();
   let usedSummaryTokens = 0;
 
-  // Constants, locations and keyword hits are the only strong parents. Card fragments and graph/loose-only picks
+  // Locations and keyword hits are the only strong parents. Constants alone, card fragments and graph/loose-only picks
   // never anchor a description, so Stage 2 can't turn a summary into a paid-call rewrite.
   const parents = input.activated
     .filter((item) => item.reasons.some((reason) => STRONG_PARENT_REASONS.has(reason.kind)))
@@ -237,8 +238,9 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
       if (!child || child.ref === parent.entry.ref) continue;
       // Full entries are already in the prompt; grouped children would spoil a mutex alternative.
       if (input.activeRefs.has(child.ref) || child.group?.trim()) continue;
-      // A selective entry only belongs in the prompt when its secondary condition actually hit.
-      if (child.selective && child.secondaryKeys.length > 0 && !input.keywordCandidateRefs.has(child.ref)) continue;
+      // Secondary keys gate the full entry, not this one-line pointer (Ylli, 2026-12-04: Aprida's selective
+      // sublocations got no line). An entry whose NOT-logic exclusion words are in the chat still stays out.
+      if (input.selectiveExcludedRefs.has(child.ref)) continue;
       if (!needsSatisfied(child, input.activeRefs)) continue;
       const description = descriptionText(child.description, maxChars);
       const name = child.name.trim();

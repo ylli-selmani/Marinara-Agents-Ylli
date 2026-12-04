@@ -17,6 +17,7 @@ import * as graphHelpers from "../packages/lorebook-manager/src/engine/packages/
 import * as placementHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
 import { defaultSettings } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { readFileSync } from "node:fs";
+import * as tagOptionsModule from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/tag-options.js";
 import { transformSync } from "esbuild";
 import type { useEntryMutations } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/useEntryMutations.js";
 import {
@@ -178,7 +179,12 @@ const pickerCode = transformSync(
   { loader: "tsx", format: "cjs", jsxFactory: "createElement" },
 ).code;
 new Function("require", "module", "exports", "createElement", pickerCode)(
-  (name: string) => (name === "./host-components" ? { getHostComponents: () => pickerComponents } : { LM_RELATIONS }),
+  (name: string) =>
+    name === "./host-components"
+      ? { getHostComponents: () => pickerComponents }
+      : name === "./tag-options"
+        ? tagOptionsModule
+        : { LM_RELATIONS },
   pickerModule,
   pickerModule.exports,
   (type: unknown, props: Record<string, unknown>, ...children: PickerElement[]) => ({
@@ -210,6 +216,7 @@ const pickerTargets = [
     searchAlias: "Aria",
   },
   { ref: "lore:a", name: "Alpha", nodeType: "lore" as const },
+  { ref: "lore:market", name: "Market", nodeType: "lore" as const, group: "Location" },
 ];
 const targetOptions = buildLinkTargetSelectOptions(pickerTargets);
 assert.deepEqual(
@@ -219,9 +226,11 @@ assert.deepEqual(
     ["Character Cards", "Zoe"],
     ["Personas", "Aria sheet"],
     ["Personas", "Zed"],
-    ["Entries", "Alpha"],
-    ["Entries", "Zebra"],
+    ["Location", "Market"],
+    ["Untagged", "Alpha"],
+    ["Untagged", "Zebra"],
   ],
+  "cards, personas, then the categories (first tag), Untagged last",
 );
 assert.deepEqual(targetOptions[0], {
   value: "lore:card",
@@ -232,7 +241,7 @@ assert.deepEqual(targetOptions[0], {
 });
 assert.equal(targetOptions[1]?.description, "Character Card");
 assert.equal(targetOptions[3]?.description, "Persona");
-assert.equal(targetOptions[5]?.description, "World");
+assert.equal(targetOptions[6]?.description, "World");
 assert.equal(pickerTargets[0]?.ref, "lore:z", "sorting does not mutate caller options");
 assert.deepEqual(buildLinkTargetSelectOptions([]), []);
 
@@ -247,7 +256,7 @@ const nativePicker = LinkTargetPicker(pickerProps) as unknown as PickerElement;
 assert.equal(nativePicker.type, "select");
 assert.deepEqual(
   nativePicker.children.slice(1).map((child) => child.props.label),
-  ["Character Cards", "Personas", "Entries"],
+  ["Character Cards", "Personas", "Location", "Untagged"],
 );
 assert.deepEqual(
   nativePicker.children[1]?.children.map((child) => child.props.value),

@@ -31,11 +31,16 @@ import type {
   LmFillReferenceRelation,
   LmFillSourceState,
   LmGraphPayload,
+  LmRetrievalActivatedItem,
+  LmRetrievalResult,
   LmScribeRunRecord,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
+import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
+import { relatedSummarySettingsFromRecall } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
 import {
   applyFieldEdits,
+  cardStateFields,
   missingSheetLines,
   normalizeFieldEdits,
   parseSheetLines,
@@ -81,6 +86,8 @@ const DRAFT_CHARS = 8_000;
 const MAX_PICKED_REFERENCES = 12;
 /** The entry's neighbours read without being picked: id links first, then mentions. */
 const MAX_AUTO_REFERENCES = 20;
+/** Stage 1's matches for the name, draft and instructions: about one turn's text hits. */
+const MAX_MATCHED_REFERENCES = 15;
 const REFERENCE_SUMMARY_CHARS = 300;
 /** A reference's summary as the list shows it. */
 const REFERENCE_LIST_SUMMARY_CHARS = 160;
@@ -407,24 +414,97 @@ const RELATION_ORDER: Record<LmFillReferenceRelation, number> = {
   linked_from: 1,
   mentions: 2,
   mentioned_by: 3,
-  picked: 4,
+  matched: 4,
+  picked: 5,
+  always_on: 6,
 };
+
+/** A reference as the plan lists it. */
+function describeReference(
+  node: LmEntryNode | LmEntityNode,
+  relation: LmFillReferenceRelation,
+  labels: string[],
+): LmFillReference {
+  return {
+    ref: node.ref,
+    name: node.name,
+    kind: node.nodeType === "lore" ? "lore" : node.nodeType === "persona" ? "persona" : "character",
+    detail: node.nodeType === "lore" ? node.lorebookName : node.nodeType === "persona" ? "persona" : "card",
+    auto: relation !== "picked",
+    relation,
+    relationLabels: labels,
+    family: node.family,
+    category: node.nodeType === "lore" ? (node.tag.split(",")[0] ?? "").trim().toLowerCase() : "",
+    summary: nodeSummary(node, REFERENCE_LIST_SUMMARY_CHARS),
+  };
+}
+
+/** Why Stage 1 picked an entry, as its row says it. */
+function matchReason(item: LmRetrievalActivatedItem, nameOf: (ref: string) => string): string {
+  const reason = item.reasons[0];
+  if (reason?.kind === "keyword") return "keyword";
+  if (reason?.kind === "bm25") return "shared words";
+  if (reason?.kind === "graph_1hop") return reason.fromRef ? `1-hop from ${nameOf(reason.fromRef)}` : "1-hop";
+  return reason?.kind.replace(/_/gu, " ") ?? "match";
+}
+
+/**
+ * What the narrator would get for the entry's name, text or draft and the instructions: Stage 1 with the Compendium's
+ * Recall settings (keywords, shared words, 1-hop, related summaries), no meaning match and no model call.
+ */
+function stage1Matches(ctx: FillContext, instructions: string): LmRetrievalResult {
+  const recall = ctx.compendium.retrievalSettings;
+  // A sheet line is read for its value: labels ("Role:", "Age:") are in every sheet and would match them all.
+  const text = ctx.root.content
+    .split("\n")
+    .map((line) => parseSheetLines(line)[0]?.value ?? line)
+    .join("\n");
+  return simulateLorebookRetrieval(
+    ctx.payload,
+    {
+      queryText: [ctx.root.name, text, instructions].join("\n"),
+      activeCharacterIds: [],
+      cardStateFields: cardStateFields(ctx.settings.sheets),
+      tokenBudget: recall.tokenBudget,
+      maxOneHop: recall.maxOneHop,
+      maxTextHits: recall.maxTextHits,
+      respectBookBudgets: recall.respectBookBudgets,
+      bookTokenBudgets: recall.bookTokenBudgets,
+      extraStopwords: recall.extraStopwords,
+      bm25Strictness: recall.bm25Strictness,
+      relatedSummaries: relatedSummarySettingsFromRecall(recall),
+      summaryPlacement: ctx.settings.placement,
+    },
+    new Set(ctx.compendium.lorebookIds),
+  );
+}
 
 /**
  * The references a fill reads: the entry's neighbours in the graph, as the Graph draws them (id links and mentions,
  * both ways; Node tools' neighbours are the same edges), then the picked ones. A new entry isn't in the graph yet, so
  * its mentions are found with the graph's own terms from its name, draft and summary. Mentions in the instructions
- * count too. The entry's own card or persona is never one (the Card source owns it and its off switch); disabled
- * entries are only read when picked; removed ones aren't read at all.
+ * count too. Then Stage 1's matches (`stage1Matches`), as their own group. The entry's own card or persona is never one
+ * (the Card source owns it and its off switch); disabled entries are only read when picked; removed ones aren't read at
+ * all. Always-on entries are `<world>` background: listed apart (`alwaysOn`), never a mention-only or matched or picked
+ * reference.
  * Id links go to the model as `<linked>` lines ("Mina sibling of Tommy: …"), the rest as `<references>`.
  */
 function fillReferences(
   ctx: FillContext,
   options: LmFillOptions,
   instructions: string,
-): { list: LmFillReference[]; linkedText: string; linkedCount: number; text: string } {
+): {
+  list: LmFillReference[];
+  linkedText: string;
+  linkedCount: number;
+  text: string;
+  alwaysOn: LmFillReference[];
+  worldText: string;
+} {
   const { payload, root } = ctx;
   const books = new Set(ctx.compendium.lorebookIds);
+  const world = worldEntries(ctx);
+  const worldRefs = new Set(world.nodes.map((node) => node.ref));
   const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
   const rootRefs = new Set([root.ref, ...represented]);
   const byRef = new Map(payload.nodes.map((node) => [node.ref, node] as const));
@@ -468,6 +548,8 @@ function fillReferences(
     const node = byRef.get(otherRef);
     if (!readable(node) || (node.nodeType === "lore" && !node.enabled)) continue;
     const explicit = edge.kind === "explicit";
+    // An always-on entry is read as world background already; only an id link adds something (the relation).
+    if (!explicit && worldRefs.has(otherRef)) continue;
     const relation: LmFillReferenceRelation = explicit
       ? outgoing || edge.bidirectional
         ? "links_to"
@@ -491,33 +573,41 @@ function fillReferences(
     .sort((a, b) => RELATION_ORDER[a.relation] - RELATION_ORDER[b.relation])
     .slice(0, MAX_AUTO_REFERENCES);
   const kept = new Set(auto.map((item) => item.node.ref));
+
+  // Stage 1's picks, then the child entries it would summarize under a parent; constants are the world group.
+  const matched: Array<{ node: LmEntryNode; why: string }> = [];
+  const nameOf = (ref: string) => byRef.get(ref)?.name ?? ref;
+  const consider = (ref: string, why: string) => {
+    if (matched.length >= MAX_MATCHED_REFERENCES || rootRefs.has(ref) || skip.has(ref) || kept.has(ref)) return;
+    const node = byRef.get(ref);
+    if (!readable(node) || node.nodeType !== "lore" || !node.enabled || node.constant || worldRefs.has(ref)) return;
+    kept.add(ref);
+    matched.push({ node, why });
+  };
+  const stage1 = stage1Matches(ctx, instructions);
+  for (const item of stage1.activated)
+    if (item.tier !== "constant") consider(item.entry.ref, matchReason(item, nameOf));
+  for (const parent of stage1.relatedSummaries?.parents ?? []) {
+    for (const line of parent.lines) consider(line.childRef, `summary under ${nameOf(parent.parentRef)}`);
+  }
+
   const picked: Array<LmEntryNode | LmEntityNode> = [];
   for (const ref of options.references ?? []) {
     const node = byRef.get(ref);
-    if (readable(node) && !kept.has(ref) && !picked.includes(node)) picked.push(node);
+    if (readable(node) && !kept.has(ref) && !worldRefs.has(ref) && !picked.includes(node)) picked.push(node);
   }
 
-  const describe = (
-    node: LmEntryNode | LmEntityNode,
-    relation: LmFillReferenceRelation,
-    links: string[],
-  ): LmFillReference => ({
-    ref: node.ref,
-    name: node.name,
-    kind: node.nodeType === "lore" ? "lore" : node.nodeType === "persona" ? "persona" : "character",
-    detail: node.nodeType === "lore" ? node.lorebookName : node.nodeType === "persona" ? "persona" : "card",
-    auto: relation !== "picked",
-    relation,
-    relationLabels: links,
-    family: node.family,
-    summary: nodeSummary(node, REFERENCE_LIST_SUMMARY_CHARS),
-  });
   const list = [
-    ...auto.map((item) => describe(item.node, item.relation, item.links)),
-    ...picked.map((node) => describe(node, "picked", [])),
+    ...auto.map((item) => describeReference(item.node, item.relation, item.links)),
+    ...matched.map((item) => describeReference(item.node, "matched", [item.why])),
+    ...picked.map((node) => describeReference(node, "picked", [])),
   ];
   const linked = linkLines.filter((item) => kept.has(item.ref)).map((item) => item.line);
-  const text = [...auto.filter((item) => item.links.length === 0).map((item) => item.node), ...picked]
+  const text = [
+    ...auto.filter((item) => item.links.length === 0).map((item) => item.node),
+    ...matched.map((item) => item.node),
+    ...picked,
+  ]
     .map((node) => {
       const tag = node.nodeType === "lore" ? node.tag.trim() : node.nodeType === "persona" ? "persona" : "card";
       const summary = nodeSummary(node, REFERENCE_SUMMARY_CHARS);
@@ -529,12 +619,15 @@ function fillReferences(
     linkedText: linked.join("\n"),
     linkedCount: auto.filter((item) => item.links.length > 0).length,
     text,
+    alwaysOn: world.nodes.map((node) => describeReference(node, "always_on", [])),
+    worldText: world.text,
   };
 }
 
 /** The Compendium's enabled always-on entries, as background for a fill: a line each, capped. */
-function worldText(ctx: FillContext): string {
+function worldEntries(ctx: FillContext): { nodes: LmEntryNode[]; text: string } {
   const books = new Set(ctx.compendium.lorebookIds);
+  const nodes: LmEntryNode[] = [];
   const lines: string[] = [];
   let used = 0;
   for (const node of ctx.payload.nodes) {
@@ -543,10 +636,11 @@ function worldText(ctx: FillContext): string {
     if (node.ref === ctx.root.ref) continue;
     const line = `- ${oneLine(node.name)}: ${nodeSummary(node, WORLD_LINE_CHARS)}`;
     if (used + line.length > WORLD_CHARS) break;
+    nodes.push(node);
     lines.push(line);
     used += line.length;
   }
-  return lines.join("\n");
+  return { nodes, text: lines.join("\n") };
 }
 
 /** A line that is only a label ("Age:"), as "Fill character sheet" lays them out. */
@@ -641,7 +735,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
 
   const references = fillReferences(ctx, options, instructions);
   const linked = { text: references.linkedText, count: references.linkedCount };
-  const world = worldText(ctx);
+  const world = references.worldText;
 
   const sources: LmFillSourceState[] = [
     {
@@ -691,9 +785,12 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
     },
   ];
   const selected = sources.filter((source) => source.selected);
-  // A draft counts once it says something: "Fill character sheet"'s blank lines ("Age:") alone don't.
+  // A draft counts once it says something: "Fill character sheet"'s blank lines ("Age:") alone don't. Stage 1's matches
+  // for a bare name are a guess, not input.
   const hasInput =
-    instructions !== "" || references.list.length > 0 || (Boolean(ctx.create) && draftSaysSomething(root.content));
+    instructions !== "" ||
+    references.list.some((reference) => reference.relation !== "matched") ||
+    (Boolean(ctx.create) && draftSaysSomething(root.content));
   const blocked =
     !options.model && !hasInput && selected.every((source) => source.empty)
       ? ctx.create
@@ -725,6 +822,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       chats,
       blocked,
       references: references.list,
+      alwaysOn: references.alwaysOn,
       similar,
     },
     subject: {

@@ -1117,8 +1117,33 @@ async function main() {
     const hermitEdit = (await plan("lore:hermit", options({ instructions: "The hermit once served Brannoc." }))).fill!;
     assert.equal(hermitEdit.blocked, null);
     assert.deepEqual(
-      hermitEdit.references.map((reference) => [reference.name, reference.relation]),
-      [["Brannoc", "mentions"]],
+      hermitEdit.references.map((reference) => [reference.name, reference.relation, reference.relationLabels.join()]),
+      [
+        ["Brannoc", "mentions", ""],
+        ["Old Mill", "matched", "1-hop from Brannoc"],
+      ],
+      "what the narrator would get for the instructions is its own group: Brannoc pulls his mill",
+    );
+    assert.equal(hermitEdit.references.find((reference) => reference.name === "Old Mill")!.category, "location");
+    // Always-on entries are listed apart, as <world> reads them; picking one adds nothing, removing a match drops it.
+    assert.deepEqual(
+      hermitEdit.alwaysOn.map((reference) => [reference.name, reference.relation]),
+      [["Vale Law", "always_on"]],
+    );
+    const hermitTrimmed = (
+      await plan(
+        "lore:hermit",
+        options({
+          instructions: "The hermit once served Brannoc.",
+          references: ["lore:law"],
+          skipReferences: ["lore:mill"],
+        }),
+      )
+    ).fill!;
+    assert.deepEqual(
+      hermitTrimmed.references.map((reference) => reference.name),
+      ["Brannoc"],
+      "a picked constant is read as world only; a removed match stays out",
     );
 
     // D3b-4b: references are the graph's own neighbours. Id links both ways, with their relation, summary and category.

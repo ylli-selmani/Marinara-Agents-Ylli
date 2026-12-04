@@ -2,10 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { LmSelect } from "./LmSelect";
-import { DEFAULT_FAMILY_PLURAL_LABELS } from "./category-icons";
 import { getHostComponents, type HostPickerListItem } from "./host-components";
+import { compareGroups, tagGroupLabel } from "./tag-options";
 import {
-  ENTITY_FAMILIES,
   type LmFillCreate,
   type LmFillOptions,
   type LmFillReference,
@@ -42,8 +41,8 @@ const MODEL_OFF = {
 };
 const REFERENCES_HINT = {
   create:
-    "Entries your name, draft or instructions mention, and entries that already mention it, are added for you; remove any that don't belong.",
-  edit: "The entry's links and mentions (both ways) and what your instructions mention are added for you; remove any that don't belong.",
+    "Entries your name, draft or instructions mention, entries that already mention it, and what would come up in play for them are added for you; remove any that don't belong. Always-on entries are read anyway.",
+  edit: "The entry's links and mentions (both ways), what your instructions mention, and what would come up in play are added for you; remove any that don't belong. Always-on entries are read anyway.",
 };
 const FIELD = "mari-chrome-field w-full rounded p-2 text-xs leading-relaxed";
 const CONTROL = "mari-chrome-control min-h-11";
@@ -51,6 +50,8 @@ const CONTROL_STYLE = { minHeight: 44, paddingInline: 12 };
 /** PickerListField's own row, so the grouped list reads as the same field. */
 const REFERENCE_ROW =
   "flex items-start gap-2.5 rounded-lg bg-[var(--primary)]/10 px-3 py-2 ring-1 ring-[var(--primary)]/30";
+/** An always-on entry: the reader's "Constant (always on)" chip colours (EntryReaderModal), read anyway, not removable. */
+const ALWAYS_ON_ROW = "flex items-start gap-2.5 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2";
 const REMOVE_BUTTON =
   "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--destructive)]/15 hover:text-[var(--destructive)] disabled:opacity-50 max-md:-my-2 max-md:h-11 max-md:w-11";
 
@@ -117,11 +118,17 @@ function relationText(reference: LmFillReference): string {
           ? "mentioned"
           : reference.relation === "mentioned_by"
             ? "mentions this"
-            : "added by you";
+            : reference.relation === "matched"
+              ? `would come up${labels ? `: ${labels}` : ""}`
+              : reference.relation === "always_on"
+                ? "always on"
+                : "added by you";
   return reference.kind === "lore" ? how : `${how} · ${reference.kind === "persona" ? "persona" : "card"}`;
 }
 
-const CARDS_GROUP = "cards";
+const CARDS_GROUP = "Cards & personas";
+const byReferenceGroup = compareGroups([], [CARDS_GROUP]);
+const byPickerGroup = compareGroups(["Character cards", "Personas"]);
 
 export function ScribeFillSection({
   compendiumId,
@@ -353,19 +360,23 @@ export function ScribeFillSection({
   // References: the plan's (the entry's neighbours, auto-found; a removal is remembered) and the picked ones, grouped
   // by category, each with its summary and how it is related.
   const references = plan?.references ?? [];
+  const alwaysOn = useMemo(() => plan?.alwaysOn ?? [], [plan]);
   const autoRefs = references.filter((reference) => reference.auto).map((reference) => reference.ref);
-  const pickerItems = useMemo<HostPickerListItem[]>(
-    () =>
-      graphNodes.flatMap((node): HostPickerListItem[] => {
+  // Grouped by category (the first tag), like the Link target picker; an always-on entry is read anyway.
+  const pickerItems = useMemo<HostPickerListItem[]>(() => {
+    const readAnyway = new Set(alwaysOn.map((reference) => reference.ref));
+    return graphNodes
+      .flatMap((node): HostPickerListItem[] => {
         if (node.ref === rootRef) return [];
         if (node.nodeType === "lore") {
           return [
             {
               id: node.ref,
               label: node.name,
-              subtitle: node.tag || null,
-              group: node.lorebookName,
-              searchText: node.keys.join(" "),
+              subtitle: node.lorebookName,
+              group: tagGroupLabel(node.tag),
+              searchText: [node.tag, ...node.keys].join(" "),
+              ...(readAnyway.has(node.ref) ? { disabledReason: "Always on: the Scribe reads it anyway" } : {}),
             },
           ];
         }
@@ -375,9 +386,9 @@ export function ScribeFillSection({
           ];
         }
         return [];
-      }),
-    [graphNodes, rootRef],
-  );
+      })
+      .sort((a, b) => byPickerGroup(a.group!, b.group!) || a.label.localeCompare(b.label));
+  }, [graphNodes, rootRef, alwaysOn]);
   const selectedRefs = [...autoRefs, ...picked.filter((ref) => !autoRefs.includes(ref))];
   const toggleReference = (ref: string) => {
     if (selectedRefs.includes(ref)) {
@@ -405,22 +416,54 @@ export function ScribeFillSection({
         relation: "picked",
         relationLabels: [],
         family: node.family,
+        category: node.nodeType === "lore" ? (node.tag.split(",")[0] ?? "").trim().toLowerCase() : "",
         summary: "",
       },
     ];
   });
-  const groups = [...ENTITY_FAMILIES, CARDS_GROUP]
-    .map((group) => ({
-      group,
-      label:
-        group === CARDS_GROUP
-          ? "Cards & personas"
-          : DEFAULT_FAMILY_PLURAL_LABELS[group as keyof typeof DEFAULT_FAMILY_PLURAL_LABELS],
-      items: shownReferences.filter((reference) =>
-        group === CARDS_GROUP ? reference.kind !== "lore" : reference.kind === "lore" && reference.family === group,
-      ),
-    }))
-    .filter((group) => group.items.length > 0);
+  // What would come up in play is its own group, removable at once; the rest by category, cards and personas last.
+  const matched = shownReferences.filter((reference) => reference.relation === "matched");
+  const byCategory = new Map<string, LmFillReference[]>();
+  for (const reference of shownReferences) {
+    if (reference.relation === "matched") continue;
+    const group = reference.kind === "lore" ? tagGroupLabel(reference.category) : CARDS_GROUP;
+    byCategory.set(group, [...(byCategory.get(group) ?? []), reference]);
+  }
+  const groups = [...byCategory.entries()]
+    .sort(([a], [b]) => byReferenceGroup(a, b))
+    .map(([group, items]) => ({ group, items }));
+  const removeMatched = () =>
+    setSkipped([...skipped, ...matched.map((reference) => reference.ref).filter((ref) => !skipped.includes(ref))]);
+  const referenceRow = (reference: LmFillReference) => (
+    <div key={reference.ref} className={reference.relation === "always_on" ? ALWAYS_ON_ROW : REFERENCE_ROW}>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 truncate text-xs">{reference.name}</span>
+          <span
+            className={`shrink-0 text-[0.625rem] ${reference.relation === "always_on" ? "text-amber-300" : "text-[var(--muted-foreground)]"}`}
+          >
+            {relationText(reference)}
+          </span>
+        </div>
+        {reference.summary ? (
+          <p className="line-clamp-2 text-[0.6875rem] text-[var(--muted-foreground)]">{reference.summary}</p>
+        ) : null}
+      </div>
+      {reference.relation === "always_on" ? null : (
+        <button
+          type="button"
+          disabled={busy || showingResult}
+          onClick={() => toggleReference(reference.ref)}
+          className={REMOVE_BUTTON}
+          title="Remove"
+          aria-label={`Remove ${reference.name}`}
+        >
+          <Trash2 size="0.6875rem" />
+        </button>
+      )}
+    </div>
+  );
+  const groupHeading = "pt-1 text-[0.6875rem] font-medium text-[var(--muted-foreground)]";
 
   const canRun = ready && !busy && Boolean(plan) && !awaitingChat && !plan?.blocked && !planQuery.isFetching;
 
@@ -469,38 +512,34 @@ export function ScribeFillSection({
               />
             </div>
           ) : null}
+          {alwaysOn.length > 0 ? (
+            <div className="space-y-1">
+              <p className="pt-1 text-[0.6875rem] font-medium text-amber-300">Always on · {alwaysOn.length}</p>
+              {alwaysOn.map(referenceRow)}
+            </div>
+          ) : null}
+          {matched.length > 0 ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className={groupHeading}>Would come up in play · {matched.length}</p>
+                <button
+                  type="button"
+                  disabled={busy || showingResult}
+                  onClick={removeMatched}
+                  className="mari-chrome-control mari-chrome-control--small"
+                >
+                  Remove all
+                </button>
+              </div>
+              {matched.map(referenceRow)}
+            </div>
+          ) : null}
           {groups.map((group) => (
             <div key={group.group} className="space-y-1">
-              <p className="pt-1 text-[0.6875rem] font-medium text-[var(--muted-foreground)]">
-                {group.label} · {group.items.length}
+              <p className={groupHeading}>
+                {group.group} · {group.items.length}
               </p>
-              {group.items.map((reference) => (
-                <div key={reference.ref} className={REFERENCE_ROW}>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="min-w-0 truncate text-xs">{reference.name}</span>
-                      <span className="shrink-0 text-[0.625rem] text-[var(--muted-foreground)]">
-                        {relationText(reference)}
-                      </span>
-                    </div>
-                    {reference.summary ? (
-                      <p className="line-clamp-2 text-[0.6875rem] text-[var(--muted-foreground)]">
-                        {reference.summary}
-                      </p>
-                    ) : null}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy || showingResult}
-                    onClick={() => toggleReference(reference.ref)}
-                    className={REMOVE_BUTTON}
-                    title="Remove"
-                    aria-label={`Remove ${reference.name}`}
-                  >
-                    <Trash2 size="0.6875rem" />
-                  </button>
-                </div>
-              ))}
+              {group.items.map(referenceRow)}
             </div>
           ))}
           <p className="text-[var(--muted-foreground)]">{REFERENCES_HINT[target.mode]}</p>

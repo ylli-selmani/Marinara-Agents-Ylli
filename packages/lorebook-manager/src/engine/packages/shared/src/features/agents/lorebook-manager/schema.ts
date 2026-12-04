@@ -584,11 +584,14 @@ export interface LmFillOptions {
 
 /**
  * How a reference is related to the entry, from the graph's own edges: an id link either way, a mention either way (its
- * text names the entry, or the entry's text or the instructions name it), or picked by the user.
+ * text names the entry, or the entry's text or the instructions name it), a Stage 1 match for the name, draft and
+ * instructions (`matched`: what the narrator would get), picked by the user, or an always-on entry the fill reads as
+ * world background (`always_on`: listed, never picked or removed).
  */
-export type LmFillReferenceRelation = "links_to" | "linked_from" | "mentions" | "mentioned_by" | "picked";
+export type LmFillReferenceRelation =
+  "links_to" | "linked_from" | "mentions" | "mentioned_by" | "matched" | "picked" | "always_on";
 
-/** A reference a fill reads: the entry's neighbours in the graph, or picked by the user. */
+/** A reference a fill reads: the entry's neighbours in the graph, its Stage 1 matches, or picked by the user. */
 export interface LmFillReference {
   ref: string;
   name: string;
@@ -597,10 +600,12 @@ export interface LmFillReference {
   detail: string;
   auto: boolean;
   relation: LmFillReferenceRelation;
-  /** An id link's relations ("located in"); empty otherwise. */
+  /** An id link's relations ("located in"), or why Stage 1 matched it ("keyword", "1-hop from Aprida"); else empty. */
   relationLabels: string[];
   /** Its category, for grouping (cards and personas are "character"). */
   family: EntityFamily;
+  /** Its first tag as typed ("location"), for grouping; "" when untagged or a card or persona. */
+  category: string;
   /** Its summary, else the start of its text (a card's or persona's description). */
   summary: string;
 }
@@ -646,6 +651,8 @@ export interface LmFillPlan {
   blocked: string | null;
   /** D3b-4: the references the run reads, auto-found ones first. */
   references: LmFillReference[];
+  /** D3b-5: the always-on entries the run reads as world background; listed, never picked or removed. */
+  alwaysOn: LmFillReference[];
   /** D3b-4, Create & fill: entries, cards or waiting creates with a similar name ("Did you mean …?"); never a block. */
   similar: string[];
 }

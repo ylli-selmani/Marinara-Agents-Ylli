@@ -49,7 +49,7 @@ import type {
 import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type { LmEntryPatch } from "./api";
 import { LinkTargetPicker, RelationPicker, type LinkTargetOption } from "./pickers";
-import { CUSTOM_TAG_VALUE, findTagOption, sameTag, tagOptions } from "./tag-options";
+import { CUSTOM_TAG_VALUE, findTagOption, sameTag, tagGroupLabel, tagOptions } from "./tag-options";
 
 export const RELATION_PRESETS = LM_RELATION_VALUES;
 
@@ -365,7 +365,7 @@ export function GraphInspector({
         name: target.name,
         nodeType: "lore",
         lorebookName: target.lorebookName,
-        group: cardIds.length ? "Character Cards" : personaIds.length ? "Personas" : "Entries",
+        group: cardIds.length ? "Character Cards" : personaIds.length ? "Personas" : tagGroupLabel(target.tag),
         description: cardIds.length
           ? `Character Card · ${target.lorebookName}`
           : personaIds.length

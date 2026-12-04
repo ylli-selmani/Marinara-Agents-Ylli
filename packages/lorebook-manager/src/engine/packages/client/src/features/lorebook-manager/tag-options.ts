@@ -27,6 +27,23 @@ export interface TagOption {
 /** Placement matches tags case-insensitively, so "MagicSystem" and "magicsystem" are one tag. */
 export const sameTag = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+/** A picker group for an entry: its first tag, capitalised ("location" → "Location"); "Untagged" when it has none. */
+export function tagGroupLabel(tag: string): string {
+  const first = (tag.split(",")[0] ?? "").trim();
+  return first ? `${first[0]!.toUpperCase()}${first.slice(1)}` : UNTAGGED_GROUP;
+}
+export const UNTAGGED_GROUP = "Untagged";
+
+/** Picker groups in order: the leading ones as given, the categories alphabetically, Untagged, then the trailing ones. */
+export function compareGroups(leading: readonly string[], trailing: readonly string[] = []) {
+  const rank = (group: string) => {
+    if (leading.includes(group)) return leading.indexOf(group);
+    if (trailing.includes(group)) return leading.length + 2 + trailing.indexOf(group);
+    return group === UNTAGGED_GROUP ? leading.length + 1 : leading.length;
+  };
+  return (a: string, b: string) => rank(a) - rank(b) || a.localeCompare(b);
+}
+
 /** The option for an entry's tag, in any case. */
 export function findTagOption(options: readonly TagOption[], tag: string): TagOption | undefined {
   return options.find((option) => sameTag(option.value, tag));

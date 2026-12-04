@@ -39,6 +39,8 @@ The panel shows progress and **Stop tool** while work runs. Open it from any eli
 
 In **New entry** or **Edit**, open **Write with the Scribe**, say what you want under **Instructions**, and pick the references it should read. The Scribe fills the sheet in the form, and may rewrite any line your instructions ask it to change; nothing is saved until you do. A draft in a new entry is read as notes to shape, not as final wording. **Let the model add details** lets it add what it knows about a known name and make up details that fit your sources and the world, like an appearance nobody described.
 
+**References** lists what the Scribe reads, grouped by category (the first tag). The entry's links and mentions come first. **Would come up in play** holds what the narrator would get for the name, draft and instructions (keywords, shared words, 1-hop links and related summaries, as in Simulate without meaning match); **Remove all** drops that group. Always-on entries are listed in yellow under **Always on**: the Scribe reads them as world background, so they can't be picked or removed. The picker and **Add ID link**'s target list group entries by category too.
+
 Every sheet opens with a **Description**: one to three sentences that name the subject and say what it is. Characters, locations and factions also have a **Backstory**. An entry that already opens with plain prose keeps it as its Description. The **Summary** field is the one sentence the Weaver and related summaries use; the Scribe draws it from the Description. **Fill character sheet** (or location, faction…) adds the template's missing lines in place, the Description on top.
 
 ## Settings for each world

@@ -1,5 +1,6 @@
 import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import { getHostComponents, type HostSelectOption } from "./host-components";
+import { compareGroups, UNTAGGED_GROUP } from "./tag-options";
 
 /**
  * Relation picker: the host's shared Select (hint as subtext) when the Engine provides it,
@@ -52,19 +53,18 @@ export function RelationPicker({
   );
 }
 
-export type LinkTargetGroup = "Character Cards" | "Personas" | "Entries";
-
 export interface LinkTargetOption {
   ref: string;
   name: string;
   nodeType: "lore" | "character" | "persona";
   lorebookName?: string;
-  group?: LinkTargetGroup;
+  /** Character Cards, Personas, or the entry's category (its first tag, `tagGroupLabel`). */
+  group?: string;
   description?: string;
   searchAlias?: string;
 }
 
-const LINK_TARGET_GROUPS: readonly LinkTargetGroup[] = ["Character Cards", "Personas", "Entries"];
+const byLinkTargetGroup = compareGroups(["Character Cards", "Personas"]);
 
 export function buildLinkTargetSelectOptions(targets: readonly LinkTargetOption[]): HostSelectOption[] {
   return targets
@@ -83,16 +83,18 @@ export function buildLinkTargetSelectOptions(targets: readonly LinkTargetOption[
         .join(" "),
       group:
         target.group ??
-        (target.nodeType === "character" ? "Character Cards" : target.nodeType === "persona" ? "Personas" : "Entries"),
+        (target.nodeType === "character"
+          ? "Character Cards"
+          : target.nodeType === "persona"
+            ? "Personas"
+            : UNTAGGED_GROUP),
     }))
-    .sort(
-      (a, b) =>
-        LINK_TARGET_GROUPS.indexOf(a.group) - LINK_TARGET_GROUPS.indexOf(b.group) || a.label.localeCompare(b.label),
-    );
+    .sort((a, b) => byLinkTargetGroup(a.group, b.group) || a.label.localeCompare(b.label));
 }
 
 /**
- * Searchable link-target picker grouped into Entries / Character Cards / Personas, with the lorebook as subtext.
+ * Searchable link-target picker grouped into Character Cards, Personas and the entries' categories (first tag), with
+ * the lorebook as subtext.
  * Falls back to a native select when the host has no shared Select.
  */
 export function LinkTargetPicker({
@@ -133,7 +135,7 @@ export function LinkTargetPicker({
       className={fallbackClassName}
     >
       <option value="">{placeholder}</option>
-      {LINK_TARGET_GROUPS.map((group) => {
+      {[...new Set(options.map((option) => option.group ?? ""))].map((group) => {
         const members = options.filter((option) => option.group === group);
         return members.length ? (
           <optgroup key={group} label={group}>

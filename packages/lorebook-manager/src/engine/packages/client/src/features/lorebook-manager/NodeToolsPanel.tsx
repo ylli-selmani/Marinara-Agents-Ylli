@@ -120,6 +120,14 @@ export function NodeToolsPanel({
     queryClient.setQueryData(["lorebook-manager", "node-tool-job", active.id], active);
     setJobId(active.id);
   }, [activeQuery.data, jobId, queryClient]);
+  // A job the server no longer knows (it expired, or the server restarted) has nothing to show or stop, so the panel
+  // forgets it without a message. Any other failure keeps the id: Retry and Stop still need it.
+  const jobMissing = jobQuery.error instanceof NodeToolJobMissingError;
+  useEffect(() => {
+    if (!jobMissing) return;
+    rememberJob(compendiumId, null);
+    setJobId(null);
+  }, [jobMissing, compendiumId]);
   const busy = running(job);
   const fill = mode === "fill";
   // Defaults come from the last plan: the card for a stub, the most recently read bound chat when there is one.
@@ -465,25 +473,18 @@ export function NodeToolsPanel({
               {job.detail && job.detail !== "Stopped" ? `. ${job.detail}` : ""}
             </p>
           ) : null}
-          {jobQuery.isError ? (
+          {jobQuery.isError && !jobMissing ? (
             <div role="alert">
               <p>{jobQuery.error.message}</p>
               <button
                 type="button"
                 className="mari-chrome-control min-h-11"
                 style={{ minHeight: 44, paddingInline: 12 }}
-                onClick={() => {
-                  if (jobQuery.error instanceof NodeToolJobMissingError) {
-                    rememberJob(compendiumId, null);
-                    setJobId(null);
-                  } else {
-                    void jobQuery.refetch();
-                  }
-                }}
+                onClick={() => void jobQuery.refetch()}
               >
-                {jobQuery.error instanceof NodeToolJobMissingError ? "Dismiss status" : "Retry status"}
+                Retry status
               </button>
-              {!busy && !(jobQuery.error instanceof NodeToolJobMissingError) ? (
+              {!busy ? (
                 <button
                   type="button"
                   className="mari-chrome-control"

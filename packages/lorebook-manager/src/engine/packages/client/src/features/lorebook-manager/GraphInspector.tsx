@@ -1,4 +1,11 @@
-import { computeEditedLinkUpdates, findRawRelationshipKey, linkNeedsSide, type NeedsSide } from "./link-edit-helpers";
+import {
+  computeEditedLinkUpdates,
+  computeFlippedLinkUpdates,
+  findRawRelationshipKey,
+  linkNeedsSide,
+  withNeedsMode,
+  type NeedsSide,
+} from "./link-edit-helpers";
 import { buildUnifiedMentionGroups } from "./inspector-mentions";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { LinkedEntryModal } from "./LinkedEntryModal";
@@ -648,7 +655,7 @@ export function GraphInspector({
       await onSaveRelationships(srcEntry, {
         ...srcEntry.relationships,
         [toRelationshipKey(dstEntry.ref)]:
-          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(srcEntry.relationships).mode) : rel,
+          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(srcEntry.relationships).mode, null) : rel,
       });
       return;
     }
@@ -659,7 +666,7 @@ export function GraphInspector({
     await onSaveRelationships(dstEntry, {
       ...dstEntry.relationships,
       [toRelationshipKey(srcEntry.ref)]:
-        rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(dstEntry.relationships).mode) : rel,
+        rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(dstEntry.relationships).mode, null) : rel,
     });
   };
 
@@ -770,13 +777,13 @@ export function GraphInspector({
       saved = await onSaveRelationships(targetNode, {
         ...targetNode.relationships,
         [toRelationshipKey(effectiveOwner.ref)]:
-          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(targetNode.relationships).mode) : rel,
+          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(targetNode.relationships).mode, null) : rel,
       });
     } else {
       const relKey = findRawRelationshipKey(effectiveOwner, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
       saved = await onSaveRelationships(effectiveOwner, {
         ...effectiveOwner.relationships,
-        [relKey]: rel === "needs" ? formatRelationshipValue(null, ownerNeeds.mode) : rel,
+        [relKey]: rel === "needs" ? formatRelationshipValue(null, ownerNeeds.mode, null) : rel,
       });
     }
     if (!saved) return;
@@ -824,29 +831,20 @@ export function GraphInspector({
     const targetNode = allNodesByRef.get(targetRef);
     const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
     const targetEntry = targetNode?.nodeType === "lore" ? targetNode : null;
-    const sourceKey = findRawRelationshipKey(sourceEntry, targetRef);
-    if (!sourceEntry || !targetEntry || !sourceKey) {
+    if (!sourceEntry || !targetEntry || !findRawRelationshipKey(sourceEntry, targetRef)) {
       toast.error("That link changed or was removed.");
       setEditingLink(null);
       return;
     }
     // Two separate saves: write the new direction first and drop the old one only after that succeeded,
     // so a failure leaves a duplicate link at worst, never no link at all.
-    const targetKey = findRawRelationshipKey(targetEntry, sourceRef) ?? toRelationshipKey(sourceRef);
-    const targetNeeds = parseRelationshipValue(targetEntry.relationships[targetKey] ?? "").needs;
-    const nextTarget = {
-      ...targetEntry.relationships,
-      [targetKey]: formatRelationshipValue(
-        relation === "needs" ? parseRelationshipValue(targetEntry.relationships[targetKey] ?? "").relation : relation,
-        relation === "needs" ? entryNeedsGates(targetEntry.relationships).mode : targetNeeds,
-      ),
-    };
-    if (!(await onSaveRelationships(targetEntry, nextTarget))) return;
-    const nextSource = { ...sourceEntry.relationships };
-    const sourceNeeds = parseRelationshipValue(sourceEntry.relationships[sourceKey] ?? "").needs;
-    if (relation !== "needs" && sourceNeeds) nextSource[sourceKey] = formatRelationshipValue(null, sourceNeeds);
-    else delete nextSource[sourceKey];
-    if (!(await onSaveRelationships(sourceEntry, nextSource))) return;
+    const flipped = computeFlippedLinkUpdates({ sourceEntry, targetEntry, relation });
+    if ("error" in flipped) {
+      toast.error(flipped.error);
+      return;
+    }
+    if (!(await onSaveRelationships(targetEntry, flipped.target.relationships))) return;
+    if (!(await onSaveRelationships(sourceEntry, flipped.source.relationships))) return;
     clearEditingLinkIfCurrent(sourceRef, targetRef);
   };
 
@@ -1368,16 +1366,10 @@ export function GraphInspector({
                 { value: "any", label: "Any target active (OR)" },
               ]}
               onChange={(value) => {
-                const relationships = Object.fromEntries(
-                  Object.entries(effectiveOwner.relationships).map(([key, raw]) => {
-                    const parsed = parseRelationshipValue(raw);
-                    return [
-                      key,
-                      parsed.needs ? formatRelationshipValue(parsed.relation, value === "any" ? "any" : "all") : raw,
-                    ];
-                  }),
+                void onSaveRelationships(
+                  effectiveOwner,
+                  withNeedsMode(effectiveOwner.relationships, value === "any" ? "any" : "all"),
                 );
-                void onSaveRelationships(effectiveOwner, relationships);
               }}
             />
           </label>

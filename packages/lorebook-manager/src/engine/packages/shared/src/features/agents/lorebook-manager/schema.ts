@@ -1,4 +1,4 @@
-import type { LmNeedsMode } from "./entity-ref.js";
+import type { LmLinkPull, LmNeedsMode } from "./entity-ref.js";
 import type { LmSheetOverrides } from "./sheets.js";
 
 export type EntityFamily =
@@ -99,6 +99,8 @@ export type LmGraphNode = LmEntryNode | LmEntityNode | LmBookNode;
 export interface LmGraphEdge {
   hasNeeds?: boolean;
   needsMode?: LmNeedsMode;
+  /** The link's own pull setting (`pin` / `weak`); absent means the relation's default. */
+  pull?: LmLinkPull;
   needsDirection?: "out" | "in" | "both";
   kind: "explicit" | "mention" | "book_link";
   sourceRef: string;

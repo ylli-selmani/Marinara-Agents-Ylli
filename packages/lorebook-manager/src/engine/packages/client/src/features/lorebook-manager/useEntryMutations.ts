@@ -1,12 +1,11 @@
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { parseEntityRef } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
-  isImpliedMutualLink,
-  parseEntityRef,
-  parseRelationshipValue,
-} from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
-import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
+  classifyEntryWithFallback,
+  explicitEdgeFromValue,
+} from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
   LmEntryNode,
   LmGraphEdge,
@@ -92,17 +91,8 @@ function applyOptimisticRelationships(
     for (const [rawTarget, relation] of Object.entries(rels)) {
       const parsed = parseEntityRef(rawTarget);
       if (!parsed || !nodeRefs.has(parsed.ref)) continue;
-      const relationship = parseRelationshipValue(relation);
-      explicitEdges.push({
-        kind: "explicit",
-        sourceRef,
-        targetRef: parsed.ref,
-        relation: relationship.relation ?? "needs",
-        ...(relationship.needs
-          ? { hasNeeds: true, needsMode: relationship.needs, needsDirection: "out" as const }
-          : {}),
-        ...(isImpliedMutualLink(parsed.ref, relation) ? { bidirectional: true } : {}),
-      });
+      const edge = explicitEdgeFromValue(sourceRef, parsed.ref, relation);
+      if (edge) explicitEdges.push(edge);
     }
   }
 

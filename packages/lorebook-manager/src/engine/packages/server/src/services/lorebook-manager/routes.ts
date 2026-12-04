@@ -1,15 +1,14 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import {
   formatEntityRef,
-  isImpliedMutualLink,
   parseEntityRef,
-  parseRelationshipValue,
   representedCardIds,
   representedPersonaIds,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
   classifyEntryWithFallback,
+  explicitEdgeFromValue,
   extractMentionEdges,
 } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
 import type {
@@ -309,17 +308,8 @@ export async function buildLorebookManagerGraph(
         danglingRelationshipCount += 1;
         continue;
       }
-      const relationship = parseRelationshipValue(relation);
-      explicitEdges.push({
-        kind: "explicit",
-        sourceRef: entry.ref,
-        targetRef: parsed.ref,
-        relation: relationship.relation ?? "needs",
-        ...(relationship.needs
-          ? { hasNeeds: true, needsMode: relationship.needs, needsDirection: "out" as const }
-          : {}),
-        ...(isImpliedMutualLink(parsed.ref, relation) ? { bidirectional: true } : {}),
-      });
+      const edge = explicitEdgeFromValue(entry.ref, parsed.ref, relation);
+      if (edge) explicitEdges.push(edge);
     }
   }
 

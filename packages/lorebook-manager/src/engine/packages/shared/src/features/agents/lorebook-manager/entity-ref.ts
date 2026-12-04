@@ -30,23 +30,47 @@ export function parseEntityRef(raw: string): ParsedEntityRef | null {
 }
 
 export type LmNeedsMode = "all" | "any";
+/** A link's pull setting: Pin pulls both ways, Weak never pulls; none is the relation's default. */
+export type LmLinkPull = "pin" | "weak";
 
-export function parseRelationshipValue(raw: string): { relation: string | null; needs: LmNeedsMode | null } {
+export interface LmRelationshipValue {
+  relation: string | null;
+  needs: LmNeedsMode | null;
+  pull: LmLinkPull | null;
+}
+
+const NEEDS_TOKENS = new Set(["needs", "needs_any"]);
+const PULL_TOKENS = new Set(["pin", "weak"]);
+
+/** A stored value is a comma list: one relation, plus optional `pin`/`weak` and `needs`/`needs_any` tokens. */
+export function parseRelationshipValue(raw: string): LmRelationshipValue {
   const tokens = raw
     .split(",")
     .map((token) => token.trim().toLowerCase())
     .filter(Boolean);
+  const relation = tokens.find((token) => !NEEDS_TOKENS.has(token) && !PULL_TOKENS.has(token)) ?? null;
   return {
-    relation: tokens.find((token) => token !== "needs" && token !== "needs_any") ?? null,
+    relation,
     needs: tokens.includes("needs_any") ? "any" : tokens.includes("needs") ? "all" : null,
+    // A pull setting belongs to a relation; a bare one on a gate-only value means nothing.
+    pull: relation ? (tokens.includes("pin") ? "pin" : tokens.includes("weak") ? "weak" : null) : null,
   };
 }
 
-export function formatRelationshipValue(relation: string | null, needs: LmNeedsMode | null): string {
+/**
+ * `pull` has no default on purpose: a writer that rewrites a stored value passes the one it parsed, so a Pin survives
+ * an edit, a flip or a gate toggle; a new link passes null. `needs` and `represents` carry no pull.
+ */
+export function formatRelationshipValue(
+  relation: string | null,
+  needs: LmNeedsMode | null,
+  pull: LmLinkPull | null,
+): string {
   let rel = relation?.trim() || null;
   if (rel === "needs" && needs) rel = null;
+  const keptPull = rel && rel !== "needs" && rel !== "represents" ? pull : null;
   const suffix = needs ? (needs === "any" ? "needs_any" : "needs") : null;
-  return [rel, suffix].filter(Boolean).join(", ");
+  return [rel, keptPull, suffix].filter(Boolean).join(", ");
 }
 
 export function entryNeedsGates(relationships: Readonly<Record<string, string>>): {

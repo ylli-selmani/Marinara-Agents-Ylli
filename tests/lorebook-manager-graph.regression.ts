@@ -5,8 +5,10 @@ import {
 } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/api.js";
 import {
   computeEditedLinkUpdates,
+  computeFlippedLinkUpdates,
   findRawRelationshipKey,
   linkNeedsSide,
+  withNeedsMode,
   type NeedsSide,
 } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/link-edit-helpers.js";
 import { WEAVER_RELATION_DEFS } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/prompts.js";
@@ -127,7 +129,42 @@ for (const [raw, relation, needs] of [
   [" NEEDS, PART_OF, needs_any, , owns ", "part_of", "any"],
   [" , ", null, null],
 ] as const)
-  assert.deepEqual(parseRelationshipValue(raw), { relation, needs });
+  assert.deepEqual(parseRelationshipValue(raw), { relation, needs, pull: null });
+// R1 pull token: never read as the relation, and a stray one without a relation means nothing.
+for (const [raw, relation, needs, pull] of [
+  ["part_of, pin", "part_of", null, "pin"],
+  ["located_in, weak, needs", "located_in", "all", "weak"],
+  [" PIN, Weak, part_of ", "part_of", null, "pin"],
+  ["pin", null, null, null],
+  ["pin, needs_any", null, "any", null],
+] as const)
+  assert.deepEqual(parseRelationshipValue(raw), { relation, needs, pull });
+assert.equal(formatRelationshipValue("part_of", "any", "pin"), "part_of, pin, needs_any");
+assert.equal(formatRelationshipValue("located_in", null, "weak"), "located_in, weak");
+assert.equal(formatRelationshipValue(null, "all", "pin"), "needs", "a gate alone carries no pull");
+assert.equal(formatRelationshipValue("needs", "all", "pin"), "needs");
+assert.equal(formatRelationshipValue("represents", null, "pin"), "represents");
+for (const raw of ["part_of, weak, needs", "ally_of, pin", "needs_any"])
+  assert.equal(
+    formatRelationshipValue(...(Object.values(parseRelationshipValue(raw)) as [string | null, null, null])),
+    raw,
+    "parse → format round-trips",
+  );
+// One edge builder for server and client: a bare pull token is no edge, and never a fake needs gate.
+assert.equal(graphHelpers.explicitEdgeFromValue("lore:a", "lore:b", "pin"), null);
+assert.equal(graphHelpers.explicitEdgeFromValue("lore:a", "lore:b", ""), null);
+assert.deepEqual(graphHelpers.explicitEdgeFromValue("lore:a", "lore:b", "pin, needs"), {
+  kind: "explicit",
+  sourceRef: "lore:a",
+  targetRef: "lore:b",
+  relation: "needs",
+  hasNeeds: true,
+  needsMode: "all",
+  needsDirection: "out",
+});
+assert.equal(graphHelpers.explicitEdgeFromValue("lore:a", "lore:b", "part_of, pin")?.pull, "pin");
+assert.equal(graphHelpers.explicitEdgeFromValue("lore:a", "lore:b", "part_of")?.pull, undefined);
+assert.equal(graphHelpers.explicitEdgeFromValue("lore:a", "char:fel", "ally_of, weak")?.bidirectional, true);
 assert.equal(formatRelationshipValue(" needs ", "all"), "needs");
 assert.equal(formatRelationshipValue("part_of", "any"), "part_of, needs_any");
 assert.equal(formatRelationshipValue(null, "any"), "needs_any");
@@ -369,6 +406,48 @@ async function needsInspectorCases() {
     "ally_of, needs",
   );
   assert.deepEqual(a.relationships, { b: "part_of, needs_any", c: "needs_any" }, "updates never mutate the snapshot");
+  // R1: each side keeps its own pull setting through a retype and a needs change.
+  const pinned = makeEntry("lore:a", { b: "part_of, pin" });
+  const weakBack = makeEntry("lore:b", { "lore:a": "part_of, weak" });
+  const retyped = edit("source", {
+    sourceEntry: pinned,
+    targetEntry: weakBack,
+    relation: "located_in",
+    initialRelation: "part_of",
+  });
+  assert.equal(retyped[0]?.relationships.b, "located_in, pin, needs");
+  assert.equal(retyped[1]?.relationships["lore:a"], "located_in, weak");
+  // Flip moves the pull setting with the link; the gate stays with its owner.
+  const flippedPin = computeFlippedLinkUpdates({
+    sourceEntry: makeEntry("lore:a", { b: "part_of, pin, needs_any", c: "needs_any" }),
+    targetEntry: makeEntry("lore:b", { d: "needs" }),
+    relation: "part_of",
+  });
+  assert.ok(!("error" in flippedPin));
+  assert.deepEqual(flippedPin.target.relationships, { d: "needs", a: "part_of, pin" });
+  assert.deepEqual(flippedPin.source.relationships, { b: "needs_any", c: "needs_any" });
+  // A flip onto a key that holds another relation is refused instead of overwriting it.
+  const refused = computeFlippedLinkUpdates({
+    sourceEntry: makeEntry("lore:a", { b: "member_of" }),
+    targetEntry: makeEntry("lore:b", { "lore:a": "ally_of, pin" }),
+    relation: "member_of",
+  });
+  assert.ok("error" in refused && /already links/.test(refused.error));
+  // A gate-only flip keeps the target's relation and pull, and takes the target's own AND/OR mode.
+  const gateFlip = computeFlippedLinkUpdates({
+    sourceEntry: makeEntry("lore:a", { b: "needs_any" }),
+    targetEntry: makeEntry("lore:b", { "lore:a": "located_in, weak", e: "needs_any" }),
+    relation: "needs",
+  });
+  assert.ok(!("error" in gateFlip));
+  assert.equal(gateFlip.target.relationships["lore:a"], "located_in, weak, needs_any");
+  assert.deepEqual(gateFlip.source.relationships, {});
+  // The AND/OR toggle rewrites gates only, keeping relation and pull.
+  assert.deepEqual(withNeedsMode({ b: "part_of, pin, needs", c: "located_in, weak", d: "needs" }, "any"), {
+    b: "part_of, pin, needs_any",
+    c: "located_in, weak",
+    d: "needs_any",
+  });
   assert.equal(findRawRelationshipKey(b, a.ref), "lore:a");
   for (const bothWays of [false, true]) {
     const owner = { ...template, ref: "lore:a", relationships: { b: "part_of", c: "needs_any" } };
@@ -379,6 +458,7 @@ async function needsInspectorCases() {
     } as LmEntryNode;
     const updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }> = [];
     const savingRefs = new Set<string>();
+    const errors: string[] = [];
     const editingLink = {
       sourceRef: owner.ref,
       targetRef: target.ref,
@@ -410,6 +490,8 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       "parseRelationshipValue",
       "toRelationshipKey",
       "computeEditedLinkUpdates",
+      "computeFlippedLinkUpdates",
+      "setEditingLink",
       "onBatchSaveRelationships",
       "onSaveRelationships",
       "maybeAutoExcludeCardForRepresents",
@@ -432,6 +514,8 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       parseRelationshipValue,
       toRelationshipKey,
       computeEditedLinkUpdates,
+      computeFlippedLinkUpdates,
+      () => {},
       async (batch: typeof updates) => {
         updates.push(...batch);
         return true;
@@ -442,7 +526,7 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
       },
       async () => {},
       () => {},
-      { error: assert.fail },
+      { error: (message: string) => errors.push(message) },
     );
     // A second click while either side still saves does nothing (H2-2).
     savingRefs.add(target.ref);
@@ -457,11 +541,13 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
     owner.relationships.b = "part_of, needs_any";
     updates.length = 0;
     await module.exports.handleFlipEditedLink();
-    assert.equal(
-      updates[0]?.relationships.a,
-      bothWays ? "part_of, needs" : "part_of",
-      "flip keeps destination gate ownership",
-    );
+    if (bothWays) {
+      assert.equal(updates.length, 0, "flip never overwrites the reverse ally_of link");
+      assert.match(errors.join("\n"), /already links/);
+      continue;
+    }
+    assert.deepEqual(errors, []);
+    assert.equal(updates[0]?.relationships.a, "part_of", "flip keeps destination gate ownership");
     assert.equal(updates[1]?.relationships.b, "needs_any", "flip leaves source gate with its owner");
   }
 }

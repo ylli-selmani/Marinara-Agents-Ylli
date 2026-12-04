@@ -1,4 +1,4 @@
-import { formatEntityRef, representedEntityRefs } from "./entity-ref.js";
+import { formatEntityRef, isImpliedMutualLink, parseRelationshipValue, representedEntityRefs } from "./entity-ref.js";
 import { resolveEntryPlacementGroup } from "./placement.js";
 import { escapeRegExp, NO_WORD_GAPS } from "./text-helpers.js";
 import type {
@@ -355,6 +355,24 @@ export function extractMentionEdges(
     }
   }
   return mentions;
+}
+
+/**
+ * The graph edge for one stored relationship value, or null for a value with neither a relation nor a gate (an empty
+ * string, or a stray pull token on its own). Server graph and client merge both build edges here.
+ */
+export function explicitEdgeFromValue(sourceRef: string, targetRef: string, raw: string): LmGraphEdge | null {
+  const relationship = parseRelationshipValue(raw);
+  if (!relationship.relation && !relationship.needs) return null;
+  return {
+    kind: "explicit",
+    sourceRef,
+    targetRef,
+    relation: relationship.relation ?? "needs",
+    ...(relationship.needs ? { hasNeeds: true, needsMode: relationship.needs, needsDirection: "out" as const } : {}),
+    ...(relationship.pull ? { pull: relationship.pull } : {}),
+    ...(isImpliedMutualLink(targetRef, raw) ? { bidirectional: true } : {}),
+  };
 }
 
 /**

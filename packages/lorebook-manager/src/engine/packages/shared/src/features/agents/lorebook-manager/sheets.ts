@@ -230,14 +230,32 @@ function insertSheetLine(lines: string[], field: string, line: string): void {
   lines.push(line);
 }
 
-/** "Fill <kind> sheet": the template's absent lines, blank, each where it belongs. Leading prose is the Description. */
+/**
+ * "Fill <kind> sheet": the template's absent lines, blank, each where it belongs. Opening prose is the Description, so
+ * it becomes that line's value, words unchanged: labelled where there is no line, moved into a blank one (D3b-6).
+ */
 export function withBlankSheetLines(content: string, template: readonly string[]): string {
   const ending = content.includes("\r\n") ? "\r\n" : "\n";
   const lines = content.trim() ? content.trimEnd().split(/\r?\n/u) : [];
-  const present = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
-  if (leadProse(lines)) present.add(LM_SHEET_LEAD.toLowerCase());
+  const lead = LM_SHEET_LEAD.toLowerCase();
+  const prose = template.some((field) => field.toLowerCase() === lead) ? leadProse(lines) : null;
+  const descriptionLine = parseSheetLines(content).find((line) => line.field.toLowerCase() === lead);
+  let labelled = false;
+  if (prose && (!descriptionLine || !isPopulatedSheetValue(descriptionLine.value))) {
+    const text = lines
+      .slice(prose.start, prose.end + 1)
+      .join(" ")
+      .replace(/\s+/gu, " ")
+      .trim();
+    // The blank line sits below the prose (prose opens the entry), so removing it first keeps the prose's indexes.
+    const blank = descriptionLine ? lines.findIndex((line) => fieldPattern(LM_SHEET_LEAD).test(line)) : -1;
+    if (blank > prose.end) lines.splice(blank, 1);
+    lines.splice(prose.start, prose.end - prose.start + 1, `${LM_SHEET_LEAD}: ${text}`);
+    labelled = true;
+  }
+  const present = new Set(parseSheetLines(lines.join("\n")).map((line) => line.field.toLowerCase()));
   const missing = template.filter((field) => !present.has(field.toLowerCase()));
-  if (missing.length === 0) return content;
+  if (missing.length === 0 && !labelled) return content;
   for (const field of missing) insertSheetLine(lines, field, `${field}: `);
   return lines.join(ending);
 }

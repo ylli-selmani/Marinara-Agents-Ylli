@@ -501,7 +501,19 @@ async function main() {
       "Description: \nRole: ferrywoman\nAge: \nCurrently: rowing",
       "Fill sheet puts the Description on top and new lines before Currently",
     );
-    assert.equal(withBlankSheetLines(opening, lead), opening, "opening prose needs no Description line");
+    // D3b-6: Fill labels the opening prose as the Description line, words unchanged, and fills the rest.
+    assert.equal(
+      withBlankSheetLines(opening, [...lead, "Age"]),
+      "Description: Mira is a ferrywoman. She rows at night.\n\nRole: ferrywoman\nAge: \nCurrently: rowing",
+    );
+    assert.equal(
+      withBlankSheetLines("[Mallow is an owl imp.]\nDescription: \nAge: 19", lead),
+      "Description: [Mallow is an owl imp.]\nAge: 19\nRole: \nCurrently: ",
+      "prose above a blank Description line moves into it",
+    );
+    const keptProse = "Mira is a ferrywoman.\nDescription: Mira rows.\nRole: ferrywoman\nCurrently: rowing";
+    assert.equal(withBlankSheetLines(keptProse, lead), keptProse, "a filled Description leaves the prose as text");
+    assert.equal(withBlankSheetLines(opening, []), opening, "free text has no sheet");
     // A Description: line, even blank, is the line edits write, so the prose above it doesn't count; a rule isn't prose.
     const blankLead = "Mira is a ferrywoman.\nDescription: \nRole: ferrywoman\nCurrently: rowing";
     assert.deepEqual(missingSheetLines(blankLead, lead), ["Description"]);

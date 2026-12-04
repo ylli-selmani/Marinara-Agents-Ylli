@@ -417,6 +417,12 @@ export function collapseBidirectionalEdges(edges: readonly LmGraphEdge[]): LmGra
                     ? (existing.needsDirection ?? "out")
                     : undefined,
             needsMode: existing.needsMode ?? edge.needsMode,
+            // The drawn line shows a pull setting from either half; Pin outranks Weak.
+            ...(existing.pull === "pin" || edge.pull === "pin"
+              ? { pull: "pin" as const }
+              : existing.pull === "weak" || edge.pull === "weak"
+                ? { pull: "weak" as const }
+                : {}),
           }
         : {}),
     };

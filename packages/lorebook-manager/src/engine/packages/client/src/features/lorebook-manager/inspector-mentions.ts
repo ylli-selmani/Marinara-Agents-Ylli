@@ -19,7 +19,7 @@ export function buildUnifiedMentionGroups({
   stubByEntityRef: ReadonlyMap<string, LmEntryNode>;
   allNodesByRef: ReadonlyMap<string, LmGraphNode>;
   explicitGroups: {
-    mutual: readonly { otherRef: string }[];
+    lateral: readonly { otherRef: string }[];
     outgoing: readonly { targetRef: string }[];
     incoming: readonly { sourceRef: string }[];
   };
@@ -39,7 +39,7 @@ export function buildUnifiedMentionGroups({
   }
   const linkedCanonRefs = new Set([
     canonicalRef(activeNode.ref),
-    ...explicitGroups.mutual.map((item) => canonicalRef(item.otherRef)),
+    ...explicitGroups.lateral.map((item) => canonicalRef(item.otherRef)),
     ...explicitGroups.outgoing.map((item) => canonicalRef(item.targetRef)),
     ...explicitGroups.incoming.map((item) => canonicalRef(item.sourceRef)),
   ]);

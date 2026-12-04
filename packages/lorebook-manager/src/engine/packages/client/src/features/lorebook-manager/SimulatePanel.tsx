@@ -530,6 +530,10 @@ export function SimulatePanel({
           <div className="space-y-1.5">
             {displayItems.map((plannedItem) => {
               const item = plannedItem.item;
+              // An active card's linked entry with no current-state lines sends only its related entries (R1).
+              const summaryOnly = result.relatedSummaries?.parents.some(
+                (parent) => parent.parentRef === item.entry.ref && parent.summaryOnly,
+              );
               return (
                 <div
                   key={item.entry.ref}
@@ -548,6 +552,14 @@ export function SimulatePanel({
                         <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
                           {item.entry.lorebookName} · {TIER_LABEL[item.tier]}
                         </span>
+                        {summaryOnly ? (
+                          <span
+                            className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]"
+                            title="This card's linked entry has no current-state lines, so only its related entries are sent, never its own text."
+                          >
+                            Related entries only
+                          </span>
+                        ) : null}
                         <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
                           {plannedItem.slotLabel}{" "}
                           {plannedItem.contribution.groupTag ? `<${plannedItem.contribution.groupTag}>` : ""}
@@ -584,7 +596,8 @@ export function SimulatePanel({
                   </details>
                   {/* Card/persona state replaces the entry text: show it without opening the preview. Related summaries
                       only append to the entry, and the preview above already holds them. */}
-                  {item.injectedContent !== undefined &&
+                  {!summaryOnly &&
+                  item.injectedContent !== undefined &&
                   (!item.entry.content || !item.injectedContent.startsWith(item.entry.content)) ? (
                     <p className="whitespace-pre-wrap">Sends: {item.injectedContent}</p>
                   ) : null}

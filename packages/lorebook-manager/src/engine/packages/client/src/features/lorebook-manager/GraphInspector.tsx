@@ -1,11 +1,19 @@
 import {
   computeEditedLinkUpdates,
   computeFlippedLinkUpdates,
+  computeRemovedLinkUpdates,
+  duplicateLateralError,
   findRawRelationshipKey,
+  isLateralRelation,
+  lateralPull,
   linkNeedsSide,
+  pullChoices,
+  pullFor,
   withNeedsMode,
+  type LinkCopy,
   type NeedsSide,
 } from "./link-edit-helpers";
+import { LmHelp } from "./LmHelp";
 import { buildUnifiedMentionGroups } from "./inspector-mentions";
 import { parseCommaSeparatedList } from "./entry-utils";
 import { LinkedEntryModal } from "./LinkedEntryModal";
@@ -36,13 +44,12 @@ import {
   entryNeedsGates,
   formatRelationshipValue,
   parseRelationshipValue,
-  isImpliedMutualLink,
   parseEntityRef,
   representedCardIds,
   representedEntityRefs,
   representedPersonaIds,
-  SYMMETRIC_RELATIONS,
   toRelationshipKey,
+  type LmLinkPull,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import type {
   LmEntryNode,
@@ -53,7 +60,10 @@ import type {
   LmGraphPayload,
   LmPlacementGroupConfig,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { LM_RELATION_VALUES } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
+import {
+  LM_RELATION_VALUES,
+  relationBucket,
+} from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type { LmEntryPatch } from "./api";
 import { LinkTargetPicker, RelationPicker, type LinkTargetOption } from "./pickers";
 import { CUSTOM_TAG_VALUE, findTagOption, sameTag, tagGroupLabel, tagOptions } from "./tag-options";
@@ -62,7 +72,41 @@ export const RELATION_PRESETS = LM_RELATION_VALUES;
 
 const SECTION_AUTO_COLLAPSE = 6;
 
-type PromoteDirection = "outgoing" | "incoming" | "both";
+/** Which entry stores a new directed link. A lateral has no direction and is stored once, on this entry. */
+type PromoteDirection = "outgoing" | "incoming";
+
+const PULL_LABEL = { weak: "Weak", default: "Default", pin: "Pin" } as const;
+
+/** What the pull choices do, by bucket (R1, `relations.ts` linkPolicy). */
+function pullHelp(relation: string): string {
+  return relationBucket(relation) === "hierarchical"
+    ? "Default: when the entry that stores this link comes up, the entry it points at comes in too (Lighthouse → North Harbor brings the harbor). Weak: neither pulls the other in; each only gets easier to find and is listed as a summary line under the other. Pin: pulls both ways."
+    : relationBucket(relation) === "uses"
+      ? "Default: when the user comes up, the ability only gets easier to find. Pin: the user brings the ability in."
+      : "Default: neither pulls the other in; each gets easier to find and is listed as a summary line under the other. Pin: each brings the other in.";
+}
+
+function renderPullBadge(pull: LmLinkPull | null) {
+  if (!pull) return null;
+  return (
+    <span
+      className="ml-1 rounded border border-[var(--border)] px-1 text-[0.6rem] text-[var(--muted-foreground)]"
+      title={pull === "pin" ? "Pinned: pulls both ways" : "Weak: never pulls, listed both ways"}
+    >
+      {PULL_LABEL[pull]}
+    </span>
+  );
+}
+
+/** Two entries whose gates need each other: neither can come up. */
+const DEADLOCK_BADGE = (
+  <span
+    className="ml-1 rounded border border-amber-500/50 px-1 text-[0.6rem] text-orange-500"
+    title="Each entry needs the other, so neither can come up. Edit to pick one direction."
+  >
+    both need ⚠
+  </span>
+);
 
 function nodeSnippet(node: LmGraphNode | undefined): string {
   if (!node) return "";
@@ -107,16 +151,18 @@ function CollapsibleSection({
 
 type EditingLinkState = {
   ownerRef: string;
-  section: "mutual" | "outgoing" | "incoming";
+  section: "lateral" | "outgoing" | "incoming";
+  /** The entry that stores the opened link (for a lateral stored on both, this entry's copy). */
   sourceRef: string;
   targetRef: string;
   relation: string;
-  /** Relation when editing started; a mutual pair may hold a different relation on its reverse side. */
+  /** Relation when editing started: a lateral's other copy is found by it. */
   initialRelation: string;
   needsSide: NeedsSide;
   initialNeedsSide: NeedsSide;
-  bothWays: boolean;
-  wasBothWays: boolean;
+  pull: LmLinkPull | null;
+  /** The key holding a lateral's other copy on the target, when there is one. */
+  reverseKey: string | null;
 };
 
 export interface GraphInspectorProps {
@@ -216,7 +262,7 @@ export function GraphInspector({
   const dragCard = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
   const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(null);
   const [linkRelation, setLinkRelation] = useState<string>("related_to");
-  const [linkDirection, setLinkDirection] = useState<PromoteDirection>("both");
+  const [linkDirection, setLinkDirection] = useState<PromoteDirection>("outgoing");
   const [addTargetRef, setAddTargetRef] = useState<string>("");
   const [bindStubEntryRef, setBindStubEntryRef] = useState<string>("");
   const [editingLink, setEditingLink] = useState<EditingLinkState | null>(null);
@@ -229,7 +275,7 @@ export function GraphInspector({
     if ((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && !cardStub) {
       setLinkDirection("incoming");
     } else {
-      setLinkDirection(SYMMETRIC_RELATIONS.has(linkRelation) ? "both" : "outgoing");
+      setLinkDirection("outgoing");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNode.ref, activeNode.nodeType, cardStub?.ref]);
@@ -281,35 +327,50 @@ export function GraphInspector({
       }
     }
 
-    const mutual: Array<{
+    // A lateral has no direction: one row per neighbour and relation, whichever entry stores it, and a copy stored on
+    // each entry shows once. Every other relation keeps its arrow, so a pair can show a row each way (leads one way,
+    // member_of back).
+    const lateral: Array<{
       otherRef: string;
       otherName: string;
-      outKey: string;
-      outRel: string;
-      inRel: string;
-      otherEntry: LmEntryNode | null;
+      relation: string;
+      /** This entry's copy. */
+      outKey: string | null;
+      outRaw: string | null;
+      /** The other entry's copy, and the ref its key points at (this entry, or its card). */
+      inEntry: LmEntryNode | null;
+      inKey: string | null;
+      inRaw: string | null;
+      inTargetRef: string;
     }> = [];
     const outgoing: typeof outItems = [];
     const matchedIncoming = new Set<string>();
+    const ownerRef = effectiveOwner?.ref ?? activeNode.ref;
 
     for (const item of outItems) {
-      const rev = inBySource.get(item.targetRef);
-      if (rev && rev.targetRef === effectiveOwner?.ref) {
-        matchedIncoming.add(item.targetRef);
-        const other = allNodesByRef.get(item.targetRef);
-        const reverseKey =
-          other?.nodeType === "lore" ? findRawRelationshipKey(other, effectiveOwner?.ref ?? activeNode.ref) : null;
-        mutual.push({
-          otherRef: item.targetRef,
-          otherName: item.targetName,
-          outKey: item.key,
-          outRel: item.relation,
-          inRel: other?.nodeType === "lore" && reverseKey ? other.relationships[reverseKey]! : rev.edge.relation,
-          otherEntry: other?.nodeType === "lore" ? other : null,
-        });
-      } else {
+      const relation = parseRelationshipValue(item.relation).relation;
+      if (!relation || !isLateralRelation(relation)) {
         outgoing.push(item);
+        continue;
       }
+      const rev = inBySource.get(item.targetRef);
+      const other = allNodesByRef.get(item.targetRef);
+      const otherEntry = other?.nodeType === "lore" ? other : null;
+      const inKey = rev && otherEntry ? findRawRelationshipKey(otherEntry, rev.targetRef) : null;
+      const inRaw = otherEntry && inKey ? otherEntry.relationships[inKey]! : null;
+      const copy = inRaw !== null && parseRelationshipValue(inRaw).relation === relation;
+      if (copy) matchedIncoming.add(item.targetRef);
+      lateral.push({
+        otherRef: item.targetRef,
+        otherName: item.targetName,
+        relation,
+        outKey: item.key,
+        outRaw: item.relation,
+        inEntry: copy ? otherEntry : null,
+        inKey: copy ? inKey : null,
+        inRaw: copy ? inRaw : null,
+        inTargetRef: rev?.targetRef ?? ownerRef,
+      });
     }
 
     const incoming: Array<{
@@ -324,17 +385,34 @@ export function GraphInspector({
       if (matchedIncoming.has(sourceRef)) continue;
       const sourceNode = allNodesByRef.get(sourceRef);
       const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
+      const keyOnSource = findRawRelationshipKey(sourceEntry, targetRef) ?? toRelationshipKey(targetRef);
+      const raw = sourceEntry?.relationships[findRawRelationshipKey(sourceEntry, targetRef) ?? ""] ?? edge.relation;
+      const relation = parseRelationshipValue(raw).relation;
+      if (sourceEntry && relation && isLateralRelation(relation)) {
+        lateral.push({
+          otherRef: sourceRef,
+          otherName: sourceNode?.name ?? sourceRef,
+          relation,
+          outKey: null,
+          outRaw: null,
+          inEntry: sourceEntry,
+          inKey: keyOnSource,
+          inRaw: raw,
+          inTargetRef: targetRef,
+        });
+        continue;
+      }
       incoming.push({
         sourceRef,
         sourceName: sourceNode?.name ?? sourceRef,
         targetRef,
-        relation: sourceEntry?.relationships[findRawRelationshipKey(sourceEntry, targetRef) ?? ""] ?? edge.relation,
+        relation: raw,
         sourceEntry,
-        keyOnSource: findRawRelationshipKey(sourceEntry, targetRef) ?? toRelationshipKey(targetRef),
+        keyOnSource,
       });
     }
 
-    return { mutual, outgoing, incoming };
+    return { lateral, outgoing, incoming };
   }, [activeNode, allNodesByRef, effectiveOwner, payload.explicitEdges]);
 
   const mentionGroups = useMemo(
@@ -410,7 +488,9 @@ export function GraphInspector({
     const existingRefs = new Set([
       activeNode.ref,
       effectiveOwner.ref,
-      ...explicitGroups.mutual.map((item) => item.otherRef),
+      // A target this entry already stores a link to (one value per target); a lateral the other entry stores is
+      // refused at Add, since another relation to it may still be added.
+      ...explicitGroups.lateral.filter((item) => item.outKey).map((item) => item.otherRef),
       ...explicitGroups.outgoing.map((item) => item.targetRef),
     ]);
     const allowRepresentsTargets = activeNode.nodeType === "lore" && linkRelation.trim() === "represents";
@@ -462,6 +542,15 @@ export function GraphInspector({
             {parsed.needs === "any" ? "needs (any)" : "needs"}
           </span>
         ) : null}
+        {renderPullBadge(pullFor(parsed.relation, parsed.pull))}
+        {parsed.relation && relationBucket(parsed.relation) === null ? (
+          <span
+            className="ml-1 rounded border border-[var(--destructive)]/40 px-1 text-[0.6rem] text-[var(--destructive)]"
+            title={`Recall doesn't know "${parsed.relation}", so this link does nothing. Edit it to pick a relation.`}
+          >
+            does nothing
+          </span>
+        ) : null}
       </>
     );
   };
@@ -499,19 +588,97 @@ export function GraphInspector({
     );
   };
 
+  /** The pull choices for the edited relation; a retype that can't hold the current one has already reset it. */
+  const renderPullChoice = () => {
+    if (!editingLink) return null;
+    const choices = pullChoices(editingLink.relation);
+    if (choices.length === 0) return null;
+    return (
+      <div role="group" aria-label="Pull" className="flex items-center gap-0.5">
+        {choices.map((choice) => (
+          <button
+            key={choice ?? "default"}
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small"
+            aria-pressed={editingLink.pull === choice}
+            onClick={() => setEditingLink({ ...editingLink, pull: choice })}
+          >
+            {PULL_LABEL[choice ?? "default"]}
+          </button>
+        ))}
+        <LmHelp label="pull" text={pullHelp(editingLink.relation)} />
+      </div>
+    );
+  };
+
+  /** The inline link editor, the same for every section; Flip only where the link has a direction to turn. */
+  const renderLinkEditor = (canFlip: boolean) => {
+    if (!editingLink) return null;
+    const lateralNow = isLateralRelation(editingLink.relation);
+    const sourceName = allNodesByRef.get(editingLink.sourceRef)?.name ?? "this entry";
+    const targetName = allNodesByRef.get(editingLink.targetRef)?.name ?? "the other entry";
+    return (
+      <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 text-[0.6875rem]">
+        <RelationPicker
+          ariaLabel="Edit relation type"
+          value={editingLink.relation}
+          onChange={changeEditedRelation}
+          fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
+        />
+        {renderPullChoice()}
+        {renderNeedsGate()}
+        {canFlip && !lateralNow ? (
+          <button
+            type="button"
+            title="Flip direction (make the other entry own the link)"
+            className="mari-chrome-control mari-chrome-control--small"
+            onClick={() => void handleFlipEditedLink()}
+          >
+            <ArrowLeftRight size="0.7rem" />
+            Flip
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="mari-chrome-control mari-chrome-control--small"
+          disabled={editingLink.needsSide === "both"}
+          onClick={() => void handleSaveEditedLink()}
+        >
+          <Check size="0.7rem" />
+          Save
+        </button>
+        <button
+          type="button"
+          className="mari-chrome-control mari-chrome-control--small"
+          onClick={() => setEditingLink(null)}
+        >
+          Cancel
+        </button>
+        {editingLink.section === "lateral" && !lateralNow && editingLink.relation.trim() !== "needs" ? (
+          <p className="w-full text-[var(--muted-foreground)]">
+            Saves as {sourceName} → {editingLink.relation.trim()} → {targetName}, stored on {sourceName}. Flip it
+            afterwards to turn it around.
+          </p>
+        ) : null}
+      </div>
+    );
+  };
+
+  /** `pull` and `reverseKey` come from a lateral row, whose Pin either copy may hold. */
   const openLinkEditor = (
     section: EditingLinkState["section"],
     sourceRef: string,
     targetRef: string,
     raw: string,
-    mutual: boolean,
+    lateralLink?: { pull: LmLinkPull | null; reverseKey: string | null },
   ) => {
     const sourceNode = allNodesByRef.get(sourceRef);
     const targetNode = allNodesByRef.get(targetRef);
     const sourceEntry = sourceNode?.nodeType === "lore" ? sourceNode : null;
     const targetEntry = targetNode?.nodeType === "lore" ? targetNode : null;
     const needsSide = linkNeedsSide(sourceEntry, targetRef, targetEntry);
-    const relation = parseRelationshipValue(raw).relation ?? "needs";
+    const parsed = parseRelationshipValue(raw);
+    const relation = parsed.relation ?? "needs";
     setEditingLink({
       ownerRef: effectiveOwner?.ref ?? activeNode.ref,
       section,
@@ -521,8 +688,8 @@ export function GraphInspector({
       initialRelation: relation,
       needsSide,
       initialNeedsSide: needsSide,
-      bothWays: mutual && relation !== "needs",
-      wasBothWays: mutual,
+      pull: lateralLink ? lateralLink.pull : pullFor(relation, parsed.pull),
+      reverseKey: lateralLink?.reverseKey ?? null,
     });
   };
 
@@ -531,7 +698,7 @@ export function GraphInspector({
     setEditingLink({
       ...editingLink,
       relation: value,
-      bothWays: value.trim() === "needs" ? false : editingLink.bothWays,
+      pull: pullFor(value, editingLink.pull),
       needsSide: value.trim() === "needs" && editingLink.needsSide === "none" ? "source" : editingLink.needsSide,
     });
   };
@@ -594,14 +761,7 @@ export function GraphInspector({
       )
         setAddTargetRef("");
     } else if (target && target.nodeType !== "lore") setAddTargetRef("");
-    if (nextRel.trim() === "needs") setLinkDirection((current) => (current === "both" ? "outgoing" : current));
-    if (nextRel.trim() === "represents") {
-      setLinkDirection(activeNode.nodeType === "lore" ? "outgoing" : "incoming");
-    } else {
-      setLinkDirection((current) =>
-        SYMMETRIC_RELATIONS.has(nextRel) ? "both" : current === "both" ? "outgoing" : current,
-      );
-    }
+    if (nextRel.trim() === "represents") setLinkDirection(activeNode.nodeType === "lore" ? "outgoing" : "incoming");
   };
 
   const handlePromoteMention = async (otherRef: string) => {
@@ -636,18 +796,14 @@ export function GraphInspector({
       (linkDirection === "incoming" ? oppositeNeedsGate(dstEntry, srcEntry) : oppositeNeedsGate(srcEntry, dstEntry))
     )
       return;
-    if (linkDirection === "both" && rel !== "needs") {
-      if (findRawRelationshipKey(srcEntry, dstEntry.ref) || findRawRelationshipKey(dstEntry, srcEntry.ref)) {
-        toast.error("Link already exists; edit it under ID links.");
-        return;
-      }
-      await onBatchSaveRelationships([
-        { entry: srcEntry, relationships: { ...srcEntry.relationships, [toRelationshipKey(dstEntry.ref)]: rel } },
-        { entry: dstEntry, relationships: { ...dstEntry.relationships, [toRelationshipKey(srcEntry.ref)]: rel } },
-      ]);
+    // A lateral has no direction: it is stored once, on this entry, and never a second time.
+    const lateral = isLateralRelation(rel);
+    const duplicate = lateral ? duplicateLateralError(srcEntry, dstEntry, rel) : null;
+    if (duplicate) {
+      toast.error(duplicate);
       return;
     }
-    if (linkDirection === "outgoing") {
+    if (lateral || linkDirection === "outgoing") {
       if (findRawRelationshipKey(srcEntry, dstEntry.ref)) {
         toast.error("Link already exists; edit it under ID links.");
         return;
@@ -687,7 +843,7 @@ export function GraphInspector({
       return { allowed: false, reason: "represents only binds one lore entry to one card or persona" };
     }
 
-    if (!srcEntry && (linkDirection === "outgoing" || linkDirection === "both" || activeNode.nodeType !== "lore")) {
+    if (!srcEntry && (linkDirection === "outgoing" || isLateralRelation(rel) || activeNode.nodeType !== "lore")) {
       return {
         allowed: false,
         reason: `Create a linked lore entry for this ${activeNode.nodeType === "persona" ? "persona" : "card"} first`,
@@ -702,10 +858,11 @@ export function GraphInspector({
     return { allowed: true };
   };
 
-  const handleRemoveExplicit = async (entryNode: LmEntryNode, key: string) => {
-    const nextRelationships = { ...entryNode.relationships };
-    delete nextRelationships[key];
-    await onSaveRelationships(entryNode, nextRelationships);
+  /** Remove a link with every stored copy (a lateral may have one on each entry), in one batch. */
+  const handleRemoveLink = async (copies: LinkCopy[]) => {
+    if (copies.some((copy) => savingRefs.has(copy.entry.ref))) return;
+    const updates = computeRemovedLinkUpdates(copies);
+    if (updates.length > 0) await onBatchSaveRelationships(updates);
   };
 
   const handleBindStubEntry = async () => {
@@ -755,21 +912,15 @@ export function GraphInspector({
         : oppositeNeedsGate(effectiveOwner, targetNode))
     )
       return;
+    // A lateral has no direction: it is stored once, on this entry, and never a second time.
+    const lateral = isLateralRelation(rel);
+    const duplicate = lateral ? duplicateLateralError(effectiveOwner, targetNode, rel) : null;
+    if (duplicate) {
+      toast.error(duplicate);
+      return;
+    }
     let saved: boolean;
-    if (linkDirection === "both" && rel !== "represents" && rel !== "needs") {
-      const reverseKey =
-        findRawRelationshipKey(targetNode, effectiveOwner.ref) ?? toRelationshipKey(effectiveOwner.ref);
-      saved = await onBatchSaveRelationships([
-        {
-          entry: effectiveOwner,
-          relationships: {
-            ...effectiveOwner.relationships,
-            [findRawRelationshipKey(effectiveOwner, targetNode.ref) ?? toRelationshipKey(targetNode.ref)]: rel,
-          },
-        },
-        { entry: targetNode, relationships: { ...targetNode.relationships, [reverseKey]: rel } },
-      ]);
-    } else if (linkDirection === "incoming" && rel !== "represents") {
+    if (!lateral && linkDirection === "incoming" && rel !== "represents") {
       if (findRawRelationshipKey(targetNode, effectiveOwner.ref)) {
         toast.error(`${targetNode.name} already links to ${effectiveOwner.name}. Edit it under "Linking to this".`);
         return;
@@ -824,7 +975,7 @@ export function GraphInspector({
 
   const handleFlipEditedLink = async () => {
     if (!editingLink) return;
-    const { sourceRef, targetRef, relation } = editingLink;
+    const { sourceRef, targetRef, relation, pull } = editingLink;
     // Two saves in a row: a double click would interleave them from stale relationships and could drop the link.
     if (savingRefs.has(sourceRef) || savingRefs.has(targetRef)) return;
     const sourceNode = allNodesByRef.get(sourceRef);
@@ -838,7 +989,7 @@ export function GraphInspector({
     }
     // Two separate saves: write the new direction first and drop the old one only after that succeeded,
     // so a failure leaves a duplicate link at worst, never no link at all.
-    const flipped = computeFlippedLinkUpdates({ sourceEntry, targetEntry, relation });
+    const flipped = computeFlippedLinkUpdates({ sourceEntry, targetEntry, relation, pull });
     if ("error" in flipped) {
       toast.error(flipped.error);
       return;
@@ -860,7 +1011,7 @@ export function GraphInspector({
   const totalMentionsForActive =
     mentionGroups.mutual.length + mentionGroups.outgoing.length + mentionGroups.incoming.length;
   const totalExplicitForActive =
-    explicitGroups.mutual.length + explicitGroups.outgoing.length + explicitGroups.incoming.length;
+    explicitGroups.lateral.length + explicitGroups.outgoing.length + explicitGroups.incoming.length;
 
   const relatedCardsForDedup = useMemo(() => {
     if (activeNode.nodeType !== "lore") return [];
@@ -869,7 +1020,7 @@ export function GraphInspector({
       const parsed = parseEntityRef(ref);
       if (parsed?.kind === "char") ids.add(parsed.id);
     };
-    for (const item of explicitGroups.mutual) maybeAdd(item.otherRef);
+    for (const item of explicitGroups.lateral) maybeAdd(item.otherRef);
     for (const item of explicitGroups.outgoing) maybeAdd(item.targetRef);
     for (const item of explicitGroups.incoming) maybeAdd(item.sourceRef);
     for (const item of mentionGroups.mutual) maybeAdd(item.otherRef);
@@ -932,8 +1083,8 @@ export function GraphInspector({
           disabled={!eligibility.allowed || savingRefs.has(targetOwnerRef)}
           title={
             eligibility.reason ??
-            (linkDirection === "both"
-              ? `${displaySrc} ↔ ${linkRelation} ↔ ${displayDst}`
+            (isLateralRelation(linkRelation)
+              ? `${displaySrc} — ${linkRelation} — ${displayDst}`
               : linkDirection === "incoming"
                 ? `${displayDst} — ${linkRelation} → ${displaySrc}`
                 : `${displaySrc} — ${linkRelation} → ${displayDst}`)
@@ -1379,30 +1530,30 @@ export function GraphInspector({
         ) : (
           <div className="space-y-1.5">
             <CollapsibleSection
-              title="Mutual ↔"
-              count={explicitGroups.mutual.length}
-              open={isSectionOpen("exp-mutual", explicitGroups.mutual.length)}
-              onToggle={() => toggleSection("exp-mutual", isSectionOpen("exp-mutual", explicitGroups.mutual.length))}
+              title="Both ways"
+              count={explicitGroups.lateral.length}
+              open={isSectionOpen("exp-lateral", explicitGroups.lateral.length)}
+              onToggle={() => toggleSection("exp-lateral", isSectionOpen("exp-lateral", explicitGroups.lateral.length))}
             >
               {() =>
-                explicitGroups.mutual.map((item) => {
-                  const rowId = `mut-${item.outKey}`;
-                  const outParsed = parseRelationshipValue(item.outRel);
-                  const inParsed = parseRelationshipValue(item.inRel);
-                  const relationLabel =
-                    outParsed.relation && inParsed.relation && outParsed.relation === inParsed.relation
-                      ? `${outParsed.relation} ↔`
-                      : outParsed.relation || inParsed.relation
-                        ? `${outParsed.relation ?? "—"} ↔ ${inParsed.relation ?? "—"}`
-                        : "↔";
+                explicitGroups.lateral.map((item) => {
+                  const rowId = `lat-${item.otherRef}-${item.relation}`;
+                  const outParsed = parseRelationshipValue(item.outRaw ?? "");
+                  const inParsed = parseRelationshipValue(item.inRaw ?? "");
+                  const pull = lateralPull(item.outRaw, item.inRaw);
                   const ownerRef = effectiveOwner?.ref ?? activeNode.ref;
+                  // The editor opens on this entry's copy when it has one, else on the other entry's.
+                  const sourceRef = item.outKey ? (effectiveOwner?.ref ?? null) : (item.inEntry?.ref ?? null);
+                  const targetRef = item.outKey ? item.otherRef : item.inTargetRef;
+                  const copies: LinkCopy[] = [
+                    ...(item.outKey && effectiveOwner ? [{ entry: effectiveOwner, key: item.outKey }] : []),
+                    ...(item.inEntry && item.inKey ? [{ entry: item.inEntry, key: item.inKey }] : []),
+                  ];
                   const isEditing =
                     editingLink?.ownerRef === ownerRef &&
-                    editingLink.section === "mutual" &&
-                    editingLink.sourceRef === ownerRef &&
-                    editingLink.targetRef === item.otherRef;
-                  const targetCanBeBidirect =
-                    isEditing && allNodesByRef.get(editingLink.targetRef)?.nodeType === "lore";
+                    editingLink.section === "lateral" &&
+                    editingLink.sourceRef === sourceRef &&
+                    editingLink.targetRef === targetRef;
                   return (
                     <div key={rowId} className="space-y-1 rounded border border-[var(--border)] px-2 py-1 text-xs">
                       <div className="flex items-center justify-between gap-1">
@@ -1414,13 +1565,13 @@ export function GraphInspector({
                           <span className="font-medium">{item.otherName}</span>
                           <span className="text-[0.6875rem] text-[var(--muted-foreground)]">
                             {" "}
-                            ({relationLabel})
+                            ({item.relation}){renderPullBadge(pull)}
                             {outParsed.needs || inParsed.needs ? (
                               <span
                                 className={`ml-1 rounded border border-amber-500/50 px-1 text-[0.6rem] ${outParsed.needs && inParsed.needs ? "text-orange-500" : "text-amber-500"}`}
                                 title={
                                   outParsed.needs && inParsed.needs
-                                    ? "Mutual needs deadlocks both entries — edit to pick one direction"
+                                    ? "Each entry needs the other, so neither can come up. Edit to pick one direction."
                                     : outParsed.needs
                                       ? `${activeNode.name} requires ${item.otherName} active`
                                       : `${item.otherName} requires ${activeNode.name} active`
@@ -1435,68 +1586,38 @@ export function GraphInspector({
                             ) : null}
                           </span>
                         </button>
-                        {effectiveOwner ? (
+                        {sourceRef ? (
                           <div className="flex shrink-0 items-center gap-0.5">
                             <button
                               type="button"
                               className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                               aria-label={`Edit link to ${item.otherName}`}
                               onClick={() =>
-                                openLinkEditor("mutual", effectiveOwner.ref, item.otherRef, item.outRel, true)
+                                openLinkEditor(
+                                  "lateral",
+                                  sourceRef,
+                                  targetRef,
+                                  item.outRaw ?? item.inRaw ?? item.relation,
+                                  { pull, reverseKey: item.outKey ? item.inKey : null },
+                                )
                               }
                             >
                               <Pencil size="0.72rem" />
                             </button>
                             <button
                               type="button"
-                              disabled={savingRefs.has(effectiveOwner.ref)}
+                              disabled={copies.some((copy) => savingRefs.has(copy.entry.ref))}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove link to ${item.otherName}`}
-                              onClick={() => void handleRemoveExplicit(effectiveOwner, item.outKey)}
+                              title={copies.length > 1 ? "Remove the link from both entries" : "Remove the link"}
+                              onClick={() => void handleRemoveLink(copies)}
                             >
                               <Trash2 size="0.75rem" />
                             </button>
                           </div>
                         ) : null}
                       </div>
-                      {isEditing && editingLink ? (
-                        <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 text-[0.6875rem]">
-                          <RelationPicker
-                            ariaLabel="Edit relation type"
-                            value={editingLink.relation}
-                            onChange={changeEditedRelation}
-                            fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
-                          />
-                          {renderNeedsGate()}
-                          {targetCanBeBidirect ? (
-                            <label className="flex items-center gap-1">
-                              <input
-                                type="checkbox"
-                                checked={editingLink.bothWays}
-                                disabled={editingLink.relation.trim() === "needs"}
-                                onChange={(event) => setEditingLink({ ...editingLink, bothWays: event.target.checked })}
-                              />
-                              <span>Both ways</span>
-                            </label>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            disabled={editingLink.needsSide === "both"}
-                            onClick={() => void handleSaveEditedLink()}
-                          >
-                            <Check size="0.7rem" />
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            onClick={() => setEditingLink(null)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : null}
+                      {isEditing ? renderLinkEditor(false) : null}
                     </div>
                   );
                 })
@@ -1518,8 +1639,9 @@ export function GraphInspector({
                     editingLink.section === "outgoing" &&
                     editingLink.sourceRef === ownerRef &&
                     editingLink.targetRef === item.targetRef;
-                  const targetCanBeBidirect =
-                    isEditing && allNodesByRef.get(editingLink.targetRef)?.nodeType === "lore";
+                  const targetNode = allNodesByRef.get(item.targetRef);
+                  const targetEntry = targetNode?.nodeType === "lore" ? targetNode : null;
+                  const deadlock = linkNeedsSide(effectiveOwner, item.targetRef, targetEntry) === "both";
                   return (
                     <div key={rowId} className="space-y-1 rounded border border-[var(--border)] px-2 py-1 text-xs">
                       <div className="flex items-center justify-between gap-1">
@@ -1529,8 +1651,8 @@ export function GraphInspector({
                           onClick={() => onNavigate(item.targetRef)}
                         >
                           <span className="text-[var(--muted-foreground)]">
-                            {renderRelationship(item.relation)}{" "}
-                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "→"}{" "}
+                            {renderRelationship(item.relation)}
+                            {deadlock ? DEADLOCK_BADGE : null} →{" "}
                           </span>
                           <span className="font-medium">{item.targetName}</span>
                         </button>
@@ -1541,7 +1663,7 @@ export function GraphInspector({
                               className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                               aria-label={`Edit link to ${item.targetName}`}
                               onClick={() =>
-                                openLinkEditor("outgoing", effectiveOwner.ref, item.targetRef, item.relation, false)
+                                openLinkEditor("outgoing", effectiveOwner.ref, item.targetRef, item.relation)
                               }
                             >
                               <Pencil size="0.72rem" />
@@ -1551,64 +1673,14 @@ export function GraphInspector({
                               disabled={savingRefs.has(effectiveOwner.ref)}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove link to ${item.targetName}`}
-                              onClick={() => void handleRemoveExplicit(effectiveOwner, item.key)}
+                              onClick={() => void handleRemoveLink([{ entry: effectiveOwner, key: item.key }])}
                             >
                               <Trash2 size="0.75rem" />
                             </button>
                           </div>
                         ) : null}
                       </div>
-                      {isEditing && editingLink ? (
-                        <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 text-[0.6875rem]">
-                          <RelationPicker
-                            ariaLabel="Edit relation type"
-                            value={editingLink.relation}
-                            onChange={changeEditedRelation}
-                            fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
-                          />
-                          {renderNeedsGate()}
-                          {targetCanBeBidirect ? (
-                            <>
-                              <button
-                                type="button"
-                                title="Flip direction (make other entry own the link)"
-                                className="mari-chrome-control mari-chrome-control--small"
-                                onClick={() => void handleFlipEditedLink()}
-                              >
-                                <ArrowLeftRight size="0.7rem" />
-                                Flip
-                              </button>
-                              <label className="flex items-center gap-1">
-                                <input
-                                  type="checkbox"
-                                  checked={editingLink.bothWays}
-                                  disabled={editingLink.relation.trim() === "needs"}
-                                  onChange={(event) =>
-                                    setEditingLink({ ...editingLink, bothWays: event.target.checked })
-                                  }
-                                />
-                                <span>Both ways</span>
-                              </label>
-                            </>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            disabled={editingLink.needsSide === "both"}
-                            onClick={() => void handleSaveEditedLink()}
-                          >
-                            <Check size="0.7rem" />
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            onClick={() => setEditingLink(null)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : null}
+                      {isEditing ? renderLinkEditor(Boolean(targetEntry)) : null}
                     </div>
                   );
                 })
@@ -1630,8 +1702,9 @@ export function GraphInspector({
                     editingLink.section === "incoming" &&
                     editingLink.sourceRef === item.sourceRef &&
                     editingLink.targetRef === item.targetRef;
-                  const targetCanBeBidirect =
-                    isEditing && allNodesByRef.get(editingLink.targetRef)?.nodeType === "lore";
+                  const targetNode = allNodesByRef.get(item.targetRef);
+                  const targetEntry = targetNode?.nodeType === "lore" ? targetNode : null;
+                  const deadlock = linkNeedsSide(item.sourceEntry, item.targetRef, targetEntry) === "both";
                   return (
                     <div key={rowId} className="space-y-1 rounded border border-[var(--border)] px-2 py-1 text-xs">
                       <div className="flex items-center justify-between gap-1">
@@ -1643,9 +1716,8 @@ export function GraphInspector({
                           <span className="font-medium">{item.sourceName}</span>
                           <span className="text-[var(--muted-foreground)]">
                             {" "}
-                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "—"}{" "}
-                            {renderRelationship(item.relation)}{" "}
-                            {isImpliedMutualLink(item.targetRef, item.relation) ? "↔" : "→"} this
+                            — {renderRelationship(item.relation)}
+                            {deadlock ? DEADLOCK_BADGE : null} → this
                           </span>
                         </button>
                         {item.sourceEntry ? (
@@ -1654,9 +1726,7 @@ export function GraphInspector({
                               type="button"
                               className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                               aria-label={`Edit link from ${item.sourceName}`}
-                              onClick={() =>
-                                openLinkEditor("incoming", item.sourceRef, item.targetRef, item.relation, false)
-                              }
+                              onClick={() => openLinkEditor("incoming", item.sourceRef, item.targetRef, item.relation)}
                             >
                               <Pencil size="0.72rem" />
                             </button>
@@ -1665,64 +1735,16 @@ export function GraphInspector({
                               disabled={savingRefs.has(item.sourceEntry.ref)}
                               className="p-1 text-[var(--destructive)] disabled:opacity-40"
                               aria-label={`Remove incoming link from ${item.sourceName}`}
-                              onClick={() => void handleRemoveExplicit(item.sourceEntry!, item.keyOnSource)}
+                              onClick={() =>
+                                void handleRemoveLink([{ entry: item.sourceEntry!, key: item.keyOnSource }])
+                              }
                             >
                               <Trash2 size="0.75rem" />
                             </button>
                           </div>
                         ) : null}
                       </div>
-                      {isEditing && editingLink ? (
-                        <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 text-[0.6875rem]">
-                          <RelationPicker
-                            ariaLabel="Edit relation type"
-                            value={editingLink.relation}
-                            onChange={changeEditedRelation}
-                            fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
-                          />
-                          {renderNeedsGate()}
-                          {targetCanBeBidirect ? (
-                            <>
-                              <button
-                                type="button"
-                                title="Flip direction"
-                                className="mari-chrome-control mari-chrome-control--small"
-                                onClick={() => void handleFlipEditedLink()}
-                              >
-                                <ArrowLeftRight size="0.7rem" />
-                                Flip
-                              </button>
-                              <label className="flex items-center gap-1">
-                                <input
-                                  type="checkbox"
-                                  checked={editingLink.bothWays}
-                                  disabled={editingLink.relation.trim() === "needs"}
-                                  onChange={(event) =>
-                                    setEditingLink({ ...editingLink, bothWays: event.target.checked })
-                                  }
-                                />
-                                <span>Both ways</span>
-                              </label>
-                            </>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            disabled={editingLink.needsSide === "both"}
-                            onClick={() => void handleSaveEditedLink()}
-                          >
-                            <Check size="0.7rem" />
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            className="mari-chrome-control mari-chrome-control--small"
-                            onClick={() => setEditingLink(null)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : null}
+                      {isEditing ? renderLinkEditor(Boolean(targetEntry)) : null}
                     </div>
                   );
                 })
@@ -1806,39 +1828,33 @@ export function GraphInspector({
               fallbackClassName="mari-chrome-field w-28 rounded px-1.5 py-1 text-xs"
             />
           </div>
-          <div className="grid grid-cols-3 gap-1">
-            <button
-              type="button"
-              className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
-              aria-pressed={linkDirection === "outgoing" || !canBidirectTarget}
-              onClick={() => setLinkDirection("outgoing")}
-            >
-              This → Other
-            </button>
-            <button
-              type="button"
-              disabled={!canBidirectTarget}
-              className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
-              aria-pressed={canBidirectTarget && linkDirection === "incoming"}
-              onClick={() => setLinkDirection("incoming")}
-            >
-              Other → This
-            </button>
-            <button
-              type="button"
-              disabled={!canBidirectTarget || linkRelation.trim() === "needs"}
-              className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
-              aria-pressed={canBidirectTarget && linkDirection === "both"}
-              onClick={() => setLinkDirection("both")}
-            >
-              Both ↔
-            </button>
-          </div>
+          {/* A lateral has no direction to pick: it counts both ways from wherever it is stored. */}
+          {isLateralRelation(linkRelation) ? null : (
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem]"
+                aria-pressed={linkDirection === "outgoing" || !canBidirectTarget}
+                onClick={() => setLinkDirection("outgoing")}
+              >
+                This → Other
+              </button>
+              <button
+                type="button"
+                disabled={!canBidirectTarget}
+                className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
+                aria-pressed={canBidirectTarget && linkDirection === "incoming"}
+                onClick={() => setLinkDirection("incoming")}
+              >
+                Other → This
+              </button>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2 rounded bg-[var(--background)]/40 px-2 py-1 text-[0.6875rem]">
             <span className="min-w-0 truncate text-[var(--muted-foreground)]">
-              {canBidirectTarget && linkDirection === "both" ? (
+              {isLateralRelation(linkRelation) ? (
                 <>
-                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> ↔ {linkRelation} ↔{" "}
+                  <strong className="text-[var(--foreground)]">{addOwnerLabel}</strong> — {linkRelation} —{" "}
                   <strong className="text-[var(--foreground)]">{addTargetNode?.name ?? "Other"}</strong>
                 </>
               ) : canBidirectTarget && linkDirection === "incoming" ? (
@@ -1884,29 +1900,27 @@ export function GraphInspector({
                 onChange={changeLinkRelation}
                 fallbackClassName="mari-chrome-field h-6 rounded px-1 text-[0.6875rem] text-[var(--foreground)]"
               />
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    ["outgoing", "This → Other"],
-                    ["incoming", "Other → This"],
-                    ["both", "Both ↔"],
-                  ] as const
-                ).map(([direction, label]) => (
-                  <button
-                    key={direction}
-                    type="button"
-                    className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
-                    disabled={
-                      (linkRelation.trim() === "represents" && direction !== "incoming") ||
-                      (linkRelation.trim() === "needs" && direction === "both")
-                    }
-                    aria-pressed={linkDirection === direction}
-                    onClick={() => setLinkDirection(direction)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {isLateralRelation(linkRelation) ? null : (
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      ["outgoing", "This → Other"],
+                      ["incoming", "Other → This"],
+                    ] as const
+                  ).map(([direction, label]) => (
+                    <button
+                      key={direction}
+                      type="button"
+                      className="mari-chrome-control mari-chrome-control--small justify-center text-[0.6875rem] disabled:opacity-40"
+                      disabled={linkRelation.trim() === "represents" && direction !== "incoming"}
+                      aria-pressed={linkDirection === direction}
+                      onClick={() => setLinkDirection(direction)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : null}
 
@@ -1915,7 +1929,7 @@ export function GraphInspector({
           ) : (
             <div className="space-y-1.5">
               <CollapsibleSection
-                title="Mutual mentions ↔"
+                title="Mention each other"
                 count={mentionGroups.mutual.length}
                 open={isSectionOpen("men-mutual", mentionGroups.mutual.length)}
                 onToggle={() => toggleSection("men-mutual", isSectionOpen("men-mutual", mentionGroups.mutual.length))}
@@ -1925,7 +1939,7 @@ export function GraphInspector({
                     renderMentionRow(
                       `mm-${item.otherRef}`,
                       item.otherRef,
-                      `("${item.outEdge.matchedText}" ↔ "${item.inEdge.matchedText}")`,
+                      `("${item.outEdge.matchedText}" / "${item.inEdge.matchedText}")`,
                     ),
                   )
                 }

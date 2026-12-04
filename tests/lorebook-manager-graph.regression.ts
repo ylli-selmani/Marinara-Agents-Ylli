@@ -6,8 +6,13 @@ import {
 import {
   computeEditedLinkUpdates,
   computeFlippedLinkUpdates,
+  computeRemovedLinkUpdates,
+  duplicateLateralError,
   findRawRelationshipKey,
+  isLateralRelation,
+  lateralPull,
   linkNeedsSide,
+  pullChoices,
   withNeedsMode,
   type NeedsSide,
 } from "../packages/lorebook-manager/src/engine/packages/client/src/features/lorebook-manager/link-edit-helpers.js";
@@ -342,8 +347,7 @@ async function needsInspectorCases() {
       relation: "part_of",
       initialRelation: "part_of",
       needsSide,
-      bothWays: true,
-      wasBothWays: true,
+      pull: null,
       ...overrides,
     });
   assert.throws(() => edit("both"), /Pick one needs direction/);
@@ -356,14 +360,8 @@ async function needsInspectorCases() {
     assert.equal(sourceRels.c, "needs_any");
     assert.equal(targetRels.d, "needs_any");
   }
-  // Turning off Both ways removes only the reverse base; a selected reverse gate survives.
-  assert.equal(edit("target", { bothWays: false })[1]?.relationships["lore:a"], "needs");
-  assert.equal(edit("none", { bothWays: false })[1]?.relationships["lore:a"], undefined);
-  assert.equal(
-    edit("target", { bothWays: false, wasBothWays: false })[1]?.relationships["lore:a"] ?? b.relationships["lore:a"],
-    "ally_of, needs",
-  );
-  assert.equal(edit("none", { relation: "owns" })[1]?.relationships["lore:a"], "owns");
+  // R1: a directed edit never retypes another relation the target stores back; that is its own link.
+  assert.equal(edit("none", { relation: "located_in" })[1]?.relationships["lore:a"], "ally_of");
   // Flipping standalone needs removes the source link, preserving any reverse base relation.
   const standalone = makeEntry("lore:a", { "lore:b": "needs_any", c: "needs_any" });
   const emptyTarget = makeEntry("lore:b", { d: "needs_any" });
@@ -372,32 +370,29 @@ async function needsInspectorCases() {
     targetEntry: emptyTarget,
     relation: "needs",
     initialRelation: "needs",
-    bothWays: false,
-    wasBothWays: false,
   });
   assert.deepEqual(flipped[0]?.relationships, { c: "needs_any" });
   assert.deepEqual(flipped[1]?.relationships, { d: "needs_any", a: "needs_any" });
   assert.equal(
-    edit("target", { sourceEntry: standalone, relation: "needs", initialRelation: "needs", bothWays: false })[1]
-      ?.relationships["lore:a"] ?? b.relationships["lore:a"],
+    edit("target", { sourceEntry: standalone, relation: "needs", initialRelation: "needs" })[1]?.relationships[
+      "lore:a"
+    ] ?? b.relationships["lore:a"],
     "ally_of, needs",
   );
   assert.equal(
-    edit("source", { sourceEntry: standalone, relation: "needs", initialRelation: "needs", bothWays: false })[0]
-      ?.relationships["lore:b"],
+    edit("source", { sourceEntry: standalone, relation: "needs", initialRelation: "needs" })[0]?.relationships[
+      "lore:b"
+    ],
     "needs_any",
   );
-  assert.deepEqual(
-    edit("none", {
-      sourceEntry: standalone,
-      targetEntry: emptyTarget,
-      relation: "related_to",
-      initialRelation: "needs",
-      bothWays: true,
-      wasBothWays: false,
-    })[1]?.relationships,
-    { d: "needs_any", a: "related_to" },
-  );
+  const retypedGate = edit("none", {
+    sourceEntry: standalone,
+    targetEntry: emptyTarget,
+    relation: "related_to",
+    initialRelation: "needs",
+  });
+  assert.equal(retypedGate[0]?.relationships["lore:b"], "related_to");
+  assert.equal(retypedGate.length, 1, "a lateral is stored once: no second copy on the target");
   assert.equal(
     edit("source", {
       sourceEntry: makeEntry(a.ref, { "char:fel": "ally_of" }),
@@ -405,23 +400,107 @@ async function needsInspectorCases() {
       targetEntry: null,
       relation: "ally_of",
       initialRelation: "ally_of",
-      bothWays: false,
-      wasBothWays: false,
     })[0]?.relationships["char:fel"],
     "ally_of, needs",
   );
   assert.deepEqual(a.relationships, { b: "part_of, needs_any", c: "needs_any" }, "updates never mutate the snapshot");
-  // R1: each side keeps its own pull setting through a retype and a needs change.
+  // R1: the editor's pull goes on the edited link; the target's own link keeps its pull.
   const pinned = makeEntry("lore:a", { b: "part_of, pin" });
-  const weakBack = makeEntry("lore:b", { "lore:a": "part_of, weak" });
+  const weakBack = makeEntry("lore:b", { "lore:a": "member_of, weak" });
   const retyped = edit("source", {
     sourceEntry: pinned,
     targetEntry: weakBack,
     relation: "located_in",
     initialRelation: "part_of",
+    pull: "pin",
   });
   assert.equal(retyped[0]?.relationships.b, "located_in, pin, needs");
-  assert.equal(retyped[1]?.relationships["lore:a"], "located_in, weak");
+  assert.equal(retyped[1]?.relationships["lore:a"] ?? weakBack.relationships["lore:a"], "member_of, weak");
+  // A pull the new relation can't hold falls back to Default (laterals have no Weak).
+  assert.equal(
+    edit("none", {
+      sourceEntry: makeEntry("lore:a", { b: "part_of, weak" }),
+      targetEntry: null,
+      relation: "ally_of",
+      initialRelation: "part_of",
+      pull: "weak",
+    })[0]?.relationships.b,
+    "ally_of",
+  );
+  assert.deepEqual(pullChoices("part_of"), ["weak", null, "pin"]);
+  assert.deepEqual(pullChoices("family_of"), [null, "pin"]);
+  assert.deepEqual(pullChoices("uses"), [null, "pin"]);
+  assert.deepEqual(pullChoices("needs"), []);
+  assert.deepEqual(pullChoices("owns"), [], "a relation recall doesn't know takes no pull setting");
+  // A lateral stored on both entries is one link: an edit moves both copies, each keeping its own gate, and its Pin
+  // belongs to the link (either copy pins it, so unpinning clears both).
+  const famA = makeEntry("lore:a", { b: "family_of, needs" });
+  const famB = makeEntry("lore:b", { "lore:a": "family_of, pin" });
+  assert.equal(lateralPull(famA.relationships.b, famB.relationships["lore:a"]), "pin");
+  assert.equal(lateralPull("family_of", undefined), null);
+  const unpinned = edit("source", {
+    sourceEntry: famA,
+    targetEntry: famB,
+    relation: "family_of",
+    initialRelation: "family_of",
+  });
+  assert.equal(unpinned[0]?.relationships.b, "family_of, needs");
+  assert.equal(unpinned[1]?.relationships["lore:a"], "family_of", "unpinning clears the other copy's Pin too");
+  const allied = edit("source", {
+    sourceEntry: famA,
+    targetEntry: famB,
+    relation: "ally_of",
+    initialRelation: "family_of",
+    pull: "pin",
+  });
+  assert.equal(allied[0]?.relationships.b, "ally_of, pin, needs");
+  assert.equal(allied[1]?.relationships["lore:a"], "ally_of, pin", "a lateral retype moves both copies");
+  // Retyped to a directed relation, the opened copy keeps the link; the other copy loses its relation, not its gate.
+  const directed = edit("target", {
+    sourceEntry: makeEntry("lore:a", { b: "family_of" }),
+    targetEntry: makeEntry("lore:b", { "lore:a": "family_of, needs" }),
+    relation: "member_of",
+    initialRelation: "family_of",
+  });
+  assert.equal(directed[0]?.relationships.b, "member_of");
+  assert.equal(directed[1]?.relationships["lore:a"], "needs");
+  // Another lateral the target stores back is its own link.
+  const retypedAlly = edit("none", {
+    sourceEntry: makeEntry("lore:a", { b: "ally_of" }),
+    targetEntry: makeEntry("lore:b", { "lore:a": "rival_of" }),
+    relation: "lover_of",
+    initialRelation: "ally_of",
+  });
+  assert.equal(retypedAlly[0]?.relationships.b, "lover_of");
+  assert.equal(retypedAlly.length, 1, "the rival_of link stays as it is");
+  // A copy that points at the source's card (its key names the card, not the entry) is found by reverseKey.
+  const viaCard = edit("none", {
+    sourceEntry: makeEntry("lore:a", { b: "family_of" }),
+    targetEntry: makeEntry("lore:b", { "char:fel": "family_of, pin" }),
+    relation: "family_of",
+    initialRelation: "family_of",
+    reverseKey: "char:fel",
+  });
+  assert.deepEqual(viaCard[1]?.relationships, { "char:fel": "family_of" });
+  // Remove takes every stored copy in one batch; a second copy of a lateral is refused at Add.
+  assert.deepEqual(
+    computeRemovedLinkUpdates([
+      { entry: famA, key: "b" },
+      { entry: famB, key: "lore:a" },
+      { entry: famB, key: "missing" },
+    ]).map((update) => [update.entry.ref, update.relationships]),
+    [
+      ["lore:a", {}],
+      ["lore:b", {}],
+    ],
+  );
+  assert.match(duplicateLateralError(makeEntry("lore:a", {}), famB, "family_of") ?? "", /counts both ways/);
+  assert.equal(duplicateLateralError(makeEntry("lore:a", {}), famB, "ally_of"), null);
+  assert.equal(
+    duplicateLateralError(makeEntry("lore:a", {}), makeEntry("lore:b", { "lore:a": "part_of" }), "part_of"),
+    null,
+    "a directed relation back is a different link",
+  );
   // Flip moves the pull setting with the link; the gate stays with its owner.
   const flippedPin = computeFlippedLinkUpdates({
     sourceEntry: makeEntry("lore:a", { b: "part_of, pin, needs_any", c: "needs_any" }),
@@ -431,6 +510,15 @@ async function needsInspectorCases() {
   assert.ok(!("error" in flippedPin));
   assert.deepEqual(flippedPin.target.relationships, { d: "needs", a: "part_of, pin" });
   assert.deepEqual(flippedPin.source.relationships, { b: "needs_any", c: "needs_any" });
+  // Flip writes the editor's pull choice when it has one.
+  const flippedWithPull = computeFlippedLinkUpdates({
+    sourceEntry: makeEntry("lore:a", { b: "part_of, pin" }),
+    targetEntry: makeEntry("lore:b", {}),
+    relation: "part_of",
+    pull: "weak",
+  });
+  assert.ok(!("error" in flippedWithPull));
+  assert.equal(flippedWithPull.target.relationships.a, "part_of, weak");
   // A flip onto a key that holds another relation is refused instead of overwriting it.
   const refused = computeFlippedLinkUpdates({
     sourceEntry: makeEntry("lore:a", { b: "member_of" }),
@@ -454,12 +542,12 @@ async function needsInspectorCases() {
     d: "needs_any",
   });
   assert.equal(findRawRelationshipKey(b, a.ref), "lore:a");
-  for (const bothWays of [false, true]) {
+  for (const allyBack of [false, true]) {
     const owner = { ...template, ref: "lore:a", relationships: { b: "part_of", c: "needs_any" } };
     const target = {
       ...template,
       ref: "lore:b",
-      relationships: bothWays ? { a: "ally_of, needs" } : {},
+      relationships: allyBack ? { a: "ally_of, needs" } : {},
     } as LmEntryNode;
     const updates: Array<{ entry: LmEntryNode; relationships: Record<string, string> }> = [];
     const savingRefs = new Set<string>();
@@ -471,8 +559,8 @@ async function needsInspectorCases() {
       initialRelation: "part_of",
       needsSide: "source" as const,
       initialNeedsSide: "none" as const,
-      bothWays,
-      wasBothWays: bothWays,
+      pull: null,
+      reverseKey: null,
     };
     const { code } = transformSync(
       `${saveHandler}
@@ -540,13 +628,13 @@ export { handleSaveEditedLink, handleFlipEditedLink };`,
     assert.equal(updates.length, 0, "a link save waits for its entries' running saves");
     savingRefs.clear();
     await module.exports.handleSaveEditedLink();
-    assert.equal(updates.length, bothWays ? 2 : 1, "changing gate direction also clears the reverse gate");
-    if (bothWays) assert.equal(updates[1]?.relationships.a, "ally_of");
+    assert.equal(updates.length, allyBack ? 2 : 1, "changing gate direction also clears the reverse gate");
+    if (allyBack) assert.equal(updates[1]?.relationships.a, "ally_of");
     assert.equal(updates[0]?.relationships.b, "part_of, needs_any", "owner's OR mode survives");
     owner.relationships.b = "part_of, needs_any";
     updates.length = 0;
     await module.exports.handleFlipEditedLink();
-    if (bothWays) {
+    if (allyBack) {
       assert.equal(updates.length, 0, "flip never overwrites the reverse ally_of link");
       assert.match(errors.join("\n"), /already links/);
       continue;
@@ -624,7 +712,8 @@ async function linkCreationCases() {
         formatRelationshipValue,
         parseRelationshipValue,
         toRelationshipKey,
-        SYMMETRIC_RELATIONS,
+        isLateralRelation,
+        duplicateLateralError,
         toast: { error: (message: string) => errors.push(message) },
         setAddTargetRef() {},
         setLinkRelation() {},
@@ -641,6 +730,68 @@ async function linkCreationCases() {
       if (opposite) assert.match(errors[0]!, /Edit the existing link to pick a direction/);
     }
   }
+  // R1: a lateral is stored once, on this entry, whatever the direction buttons last said, and never a second time.
+  for (const back of [false, true]) {
+    const a = { ...nodes[0], ref: "lore:a", name: "A", relationships: {} } as LmEntryNode;
+    const b = {
+      ...nodes[0],
+      ref: "lore:b",
+      name: "B",
+      relationships: back ? { a: "family_of" } : {},
+    } as LmEntryNode;
+    const errors: string[] = [];
+    const saves: Array<[string, Record<string, string>]> = [];
+    const handlers = loadHandlers<{
+      handleAddExplicit(): Promise<void>;
+      handlePromoteMention(ref: string): Promise<void>;
+    }>(code, ["handleAddExplicit", "handlePromoteMention"], {
+      allNodesByRef: new Map([
+        [a.ref, a],
+        [b.ref, b],
+      ]),
+      activeNode: a,
+      effectiveOwner: a,
+      addTargetRef: b.ref,
+      linkRelation: "family_of",
+      linkDirection: "incoming",
+      linkableTargets: [b],
+      ownerNeeds: entryNeedsGates(a.relationships),
+      stubByEntityRef: new Map(),
+      cardStub: null,
+      findRawRelationshipKey,
+      entryNeedsGates,
+      formatRelationshipValue,
+      parseRelationshipValue,
+      toRelationshipKey,
+      isLateralRelation,
+      duplicateLateralError,
+      toast: { error: (message: string) => errors.push(message) },
+      setAddTargetRef() {},
+      setLinkRelation() {},
+      setLinkDirection() {},
+      onSaveRelationships: async (entry: LmEntryNode, relationships: Record<string, string>) => {
+        saves.push([entry.ref, relationships]);
+        return true;
+      },
+    });
+    await handlers.handleAddExplicit();
+    await handlers.handlePromoteMention(b.ref);
+    if (back) {
+      assert.equal(saves.length, 0, "B's family_of back already counts both ways");
+      assert.equal(errors.length, 2);
+      assert.match(errors[0]!, /counts both ways/);
+    } else {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(
+        saves.map(([ref, relationships]) => [ref, relationships.b]),
+        [
+          ["lore:a", "family_of"],
+          ["lore:a", "family_of"],
+        ],
+        "stored on this entry even with Other → This picked",
+      );
+    }
+  }
   const base = nodes[0] as LmEntryNode;
   for (const [target, represented, nextRel, preserved] of [
     [{ ...base, ref: "lore:target" }, false, "needs", true],
@@ -651,7 +802,7 @@ async function linkCreationCases() {
     [{ nodeType: "character", ref: "char:c" }, false, "part_of", false],
   ] as const) {
     let selected = target.ref;
-    let direction = "both";
+    let direction = "incoming";
     const { changeLinkRelation } = loadHandlers<{ changeLinkRelation(rel: string): void }>(
       slice("changeLinkRelation", "handlePromoteMention"),
       ["changeLinkRelation"],
@@ -660,7 +811,6 @@ async function linkCreationCases() {
         addTargetRef: target.ref,
         activeNode: base,
         stubByEntityRef: represented ? new Map([[target.ref, base]]) : new Map(),
-        SYMMETRIC_RELATIONS,
         setLinkRelation() {},
         setAddTargetRef: (ref: string) => {
           selected = ref;
@@ -672,7 +822,8 @@ async function linkCreationCases() {
     );
     changeLinkRelation(nextRel);
     assert.equal(selected, preserved ? target.ref : "");
-    if (nextRel === "needs") assert.equal(direction, "outgoing");
+    // Only represents picks a direction (this entry is lore, so it stores the link); other relations keep the choice.
+    assert.equal(direction, nextRel === "represents" ? "outgoing" : "incoming");
   }
 }
 
@@ -895,6 +1046,31 @@ assert.equal(collapsedEdges.length, 2);
 assert.equal(collapsedEdges[0]?.bidirectional, true);
 assert.equal(collapsedEdges[0]?.reverseMatchedText, "Beta");
 assert.equal(collapsedEdges[1]?.bidirectional, false);
+// R1: a pull setting on either half shows on the drawn line, Pin over Weak.
+for (const [first, second, expected] of [
+  [undefined, "pin", "pin"],
+  ["weak", undefined, "weak"],
+  ["weak", "pin", "pin"],
+  [undefined, undefined, undefined],
+] as const) {
+  const [pair] = collapseBidirectionalEdges([
+    {
+      kind: "explicit",
+      sourceRef: "lore:a",
+      targetRef: "lore:b",
+      relation: "part_of",
+      ...(first ? { pull: first } : {}),
+    },
+    {
+      kind: "explicit",
+      sourceRef: "lore:b",
+      targetRef: "lore:a",
+      relation: "family_of",
+      ...(second ? { pull: second } : {}),
+    },
+  ]);
+  assert.equal(pair?.pull, expected);
+}
 
 // ── Mention extraction & explicit-edge deduplication ──────────────────────────
 const nodes: LmGraphNode[] = [
@@ -1011,7 +1187,7 @@ const nodes: LmGraphNode[] = [
     relation: "mentions",
     matchedText: "name",
   });
-  const emptyGroups = { mutual: [], outgoing: [], incoming: [] };
+  const emptyGroups = { lateral: [], outgoing: [], incoming: [] };
   const input = {
     activeNode: card,
     cardStub: stub,
@@ -1028,7 +1204,7 @@ const nodes: LmGraphNode[] = [
   );
   for (const explicitGroups of [
     { ...emptyGroups, outgoing: [{ targetRef: otherCard.ref }] },
-    { ...emptyGroups, mutual: [{ otherRef: otherStub.ref }] },
+    { ...emptyGroups, lateral: [{ otherRef: otherStub.ref }] },
   ]) {
     assert.equal(
       buildUnifiedMentionGroups({ ...input, explicitGroups, mentionEdges: [mention(card.ref, otherStub.ref)] }).outgoing

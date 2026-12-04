@@ -6,12 +6,11 @@ import { toast } from "sonner";
 import { AlertTriangle, Check, CheckCheck, Loader2, Network, Plus, Redo2, RotateCcw, Sparkles, X } from "lucide-react";
 import {
   isCardOrPersonaRef,
-  isImpliedMutualLink,
   parseEntityRef,
   representedCardIds,
   representedPersonaIds,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
-import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
+import { LM_RELATIONS, relationBucket } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
   LmCompendium,
   LmScribeRunRecord,
@@ -84,11 +83,13 @@ const LIST_FIELDS = new Set(["addKeys", "removeKeys", "newFacts", "keys"]);
 /** Review excludes stub bindings and user-only gates; `related_to` remains available by hand. */
 const EDIT_RELATIONS = LM_RELATIONS.filter((relation) => relation.value !== "represents" && relation.userOnly !== true);
 
+/** Directed links only: a lateral (family_of, ally_of, near, …) has no direction and is stored once. */
 const LINK_DIRECTION_OPTIONS = [
   { value: "out", label: "→ Outgoing", description: "This entry → target" },
   { value: "in", label: "← Incoming", description: "Target → this entry" },
-  { value: "both", label: "↔ Both ways", description: "Mutual link on both entries" },
 ] as const;
+
+const isLateral = (relation: string | undefined) => relationBucket(relation ?? "") === "lateral";
 
 interface ReviewLink {
   key: string;
@@ -98,9 +99,7 @@ interface ReviewLink {
 }
 
 function linkArrow(link: ReviewLink): string {
-  if (link.direction === "both" || (isImpliedMutualLink(link.key, link.relation) && link.direction !== "in")) {
-    return "↔";
-  }
+  if (isLateral(link.relation)) return "—";
   return link.direction === "in" ? "←" : "→";
 }
 
@@ -217,12 +216,12 @@ function EditableLinkChips({
                 description: relation.hint,
               }))}
             />
-            {cardTarget ? (
+            {cardTarget || isLateral(link.relation) ? (
               <span className="px-0.5 text-[var(--muted-foreground)]">{linkArrow(link)}</span>
             ) : (
               <LmSelect
                 label={`Direction for ${link.name}`}
-                value={link.direction ?? "out"}
+                value={link.direction === "in" ? "in" : "out"}
                 onChange={(nextValue) =>
                   onChange(
                     links.map((other) =>
@@ -231,7 +230,7 @@ function EditableLinkChips({
                             ...other,
                             // Sent as "out", not left out: Apply keeps the card's own direction for a link without one,
                             // so a Weaver's incoming link turned outgoing would stay incoming.
-                            direction: nextValue as "out" | "in" | "both",
+                            direction: nextValue as "out" | "in",
                           }
                         : other,
                     ),
@@ -431,7 +430,7 @@ function ProposalCard({
   const [extraLinks, setExtraLinks] = useState<ReviewLink[]>(() => cached?.extraLinks ?? []);
   const [newLinkTarget, setNewLinkTarget] = useState("");
   const [newLinkRelation, setNewLinkRelation] = useState("ally_of");
-  const [newLinkDirection, setNewLinkDirection] = useState<"out" | "in" | "both">("out");
+  const [newLinkDirection, setNewLinkDirection] = useState<"out" | "in">("out");
   const edited = pending && (dropped.size > 0 || !sameJson(draft, proposal.patch));
   const hasExtras = pending && extraLinks.length > 0;
   useEffect(() => {
@@ -461,7 +460,7 @@ function ProposalCard({
     const picked = availableTargets.find((target) => target.ref === newLinkTarget);
     if (!picked) return;
     const key = picked.nodeType === "lore" ? picked.ref.slice(5) : picked.ref;
-    const direction = picked.nodeType !== "lore" ? "out" : newLinkDirection;
+    const direction = picked.nodeType !== "lore" || isLateral(newLinkRelation) ? "out" : newLinkDirection;
     setExtraLinks((prev) => [
       ...prev,
       { key, relation: newLinkRelation, name: picked.name, ...(direction !== "out" ? { direction } : {}) },
@@ -707,17 +706,19 @@ function ProposalCard({
               description: relation.hint,
             }))}
           />
-          <LmSelect
-            label="New link direction"
-            value={newLinkDirection}
-            onChange={(nextValue) => setNewLinkDirection(nextValue as "out" | "in" | "both")}
-            className="mari-chrome-field h-7 rounded px-1.5 text-xs"
-            options={LINK_DIRECTION_OPTIONS.map((opt) => ({
-              value: opt.value,
-              label: opt.label,
-              description: opt.description,
-            }))}
-          />
+          {isLateral(newLinkRelation) ? null : (
+            <LmSelect
+              label="New link direction"
+              value={newLinkDirection}
+              onChange={(nextValue) => setNewLinkDirection(nextValue as "out" | "in")}
+              className="mari-chrome-field h-7 rounded px-1.5 text-xs"
+              options={LINK_DIRECTION_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+                description: opt.description,
+              }))}
+            />
+          )}
           <button
             type="button"
             disabled={!newLinkTarget}

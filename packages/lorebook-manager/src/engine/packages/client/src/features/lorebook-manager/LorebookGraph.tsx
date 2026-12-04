@@ -1,4 +1,5 @@
 import { entryNeedsGates } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
+import { relationBucket } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import { pushGraphHistory, pruneGraphHistory, type GraphNavState } from "./graph-navigation";
 import { LmSelect } from "./LmSelect";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -111,7 +112,8 @@ const RELATION_COLORS: Record<string, string> = {
   member_of: "#6366f1",
   is_a: "#ec4899",
   leads: "#eab308",
-  owns: "#f59e0b",
+  belongs_to: "#b45309",
+  near: "#84cc16",
   uses: "#38bdf8",
   represents: "#06b6d4",
 };
@@ -124,6 +126,22 @@ function relationMarkerId(relation: string): string | null {
 function relationStroke(relation: string): string {
   const base = relation.split(" / ")[0]?.trim() ?? "";
   return RELATION_COLORS[base] ?? "var(--lm-graph-ink)";
+}
+
+const isLateralRel = (relation: string) => relationBucket(relation) === "lateral";
+
+/** A drawn edge's relations: the stored link, and the reverse one when a pair collapsed into one line. */
+function edgeHalves(relation: string): [string, string | null] {
+  const [first = "", second] = relation.split(" / ").map((value) => value.trim());
+  return [first, second ?? null];
+}
+
+/** A lateral reads "A — family_of — B"; a directed link keeps its arrow. Identical lateral copies are one link. */
+function explicitTooltip(from: string, to: string, first: string, second: string | null): string {
+  const half = (a: string, b: string, rel: string) =>
+    isLateralRel(rel) ? `${a} — ${rel} — ${b}` : `${a} → ${b} (${rel})`;
+  if (second === null || (second === first && isLateralRel(first))) return half(from, to, first);
+  return `${half(from, to, first)}; ${half(to, from, second)}`;
 }
 
 export function filterGraphRelations(edges: readonly LmGraphEdge[], selectedRelation: string) {
@@ -1670,24 +1688,42 @@ export function LorebookGraph({
             : ARROW_MENTION_ID;
         const standaloneNeeds = isExplicit && edge.relation === "needs";
         const gateDirection = edge.needsDirection ?? "out";
+        const [firstRel, secondRel] = edgeHalves(edge.relation);
+        // R1: a lateral has no direction, so no arrowhead at its end. A collapsed pair (or a lateral to a card) gets a
+        // head at each end whose link is directed.
+        const headAtEnd = !isExplicit || !isLateralRel(firstRel);
+        const headAtStart = isMutual && (!isExplicit || !isLateralRel(secondRel ?? firstRel));
+        // A relation recall doesn't know (an old owns) does nothing: drawn red and dotted until it is retyped.
+        const inert =
+          isExplicit &&
+          !standaloneNeeds &&
+          [firstRel, secondRel ?? firstRel].every((rel) => rel !== "needs" && relationBucket(rel) === null);
+        const pinned = isExplicit && edge.pull === "pin";
+        const weak =
+          isExplicit &&
+          edge.pull === "weak" &&
+          [firstRel, secondRel].some((rel) => rel !== null && relationBucket(rel) === "hierarchical");
         const stroke = standaloneNeeds
           ? "#f59e0b"
-          : lit
-            ? isExplicit
-              ? relationStroke(edge.relation)
-              : "var(--lm-graph-ink)"
-            : isDoubleBond
-              ? "color-mix(in srgb, #06b6d4 58%, var(--lm-graph-edge))"
-              : isExplicit
-                ? "var(--lm-graph-edge)"
-                : isMutual
-                  ? "var(--lm-graph-mention-mutual)"
-                  : "var(--lm-graph-mention)";
+          : inert
+            ? "var(--destructive)"
+            : lit
+              ? isExplicit
+                ? relationStroke(edge.relation)
+                : "var(--lm-graph-ink)"
+              : isDoubleBond
+                ? "color-mix(in srgb, #06b6d4 58%, var(--lm-graph-edge))"
+                : isExplicit
+                  ? "var(--lm-graph-edge)"
+                  : isMutual
+                    ? "var(--lm-graph-mention-mutual)"
+                    : "var(--lm-graph-mention)";
+        // An explicit pair's arrowheads already show both directions; thickness is the Pin mark.
         const strokeWidth = isExplicit
-          ? isMutual
+          ? pinned
             ? lit
-              ? 3
-              : 2.2
+              ? 3.4
+              : 2.6
             : lit
               ? 2.2
               : 1.5
@@ -1698,14 +1734,27 @@ export function LorebookGraph({
             : lit
               ? 1.5
               : 1.1;
-        const strokeDasharray = standaloneNeeds ? "3 2" : isExplicit ? undefined : isMutual ? "8 3" : "5 4";
+        const strokeDasharray = standaloneNeeds
+          ? "3 2"
+          : isExplicit
+            ? inert
+              ? "2 3"
+              : undefined
+            : isMutual
+              ? "8 3"
+              : "5 4";
+        const lineOpacity = dimmed ? 0.12 : weak ? 0.5 : 1;
         const gateLabel = edge.hasNeeds
           ? `; ${edge.needsMode === "any" ? "needs_any" : "needs"} (${gateDirection})`
           : "";
         const tooltip =
-          (isMutual
-            ? `${fromNode.name} ↔ ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}" / "${edge.reverseMatchedText ?? edge.matchedText}"` : ""})`
-            : `${fromNode.name} → ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}"` : ""})`) +
+          (isExplicit
+            ? explicitTooltip(fromNode.name, toNode.name, firstRel, isMutual ? (secondRel ?? firstRel) : null) +
+              (pinned ? " · Pin" : weak ? " · Weak" : "") +
+              (inert ? ` · "${firstRel}" does nothing in recall` : "")
+            : isMutual
+              ? `${fromNode.name} and ${toNode.name} mention each other ("${edge.matchedText}" / "${edge.reverseMatchedText ?? edge.matchedText}")`
+              : `${fromNode.name} → ${toNode.name} (${edge.relation}${edge.matchedText ? `: "${edge.matchedText}"` : ""})`) +
           gateLabel;
 
         const x1 = from.x + (dx / length) * gapFrom;
@@ -1728,9 +1777,9 @@ export function LorebookGraph({
                 stroke={stroke}
                 strokeWidth={strokeWidth}
                 vectorEffect="non-scaling-stroke"
-                opacity={dimmed ? 0.12 : 1}
-                markerStart={hasRoom && isMutual ? `url(#${arrowId})` : undefined}
-                markerEnd={hasRoom ? `url(#${arrowId})` : undefined}
+                opacity={lineOpacity}
+                markerStart={hasRoom && headAtStart ? `url(#${arrowId})` : undefined}
+                markerEnd={hasRoom && headAtEnd ? `url(#${arrowId})` : undefined}
               />
               <line
                 x1={x1 - nx * off}
@@ -1794,16 +1843,16 @@ export function LorebookGraph({
             strokeWidth={strokeWidth}
             strokeDasharray={strokeDasharray}
             vectorEffect="non-scaling-stroke"
-            opacity={dimmed ? 0.12 : 1}
+            opacity={lineOpacity}
             markerStart={
-              hasRoom && (standaloneNeeds ? gateDirection !== "out" : isMutual)
+              hasRoom && (standaloneNeeds ? gateDirection !== "out" : headAtStart)
                 ? standaloneNeeds
                   ? "url(#lm-graph-arrow-needs)"
                   : `url(#${arrowId})`
                 : undefined
             }
             markerEnd={
-              hasRoom && (!standaloneNeeds || gateDirection !== "in")
+              hasRoom && (standaloneNeeds ? gateDirection !== "in" : headAtEnd)
                 ? standaloneNeeds
                   ? "url(#lm-graph-arrow-needs)"
                   : `url(#${arrowId})`
@@ -2980,12 +3029,29 @@ export function LorebookGraph({
                   <div className="font-medium">Legend &amp; tips</div>
                   <ul className="space-y-1 text-[0.6875rem] text-[var(--muted-foreground)]">
                     <li>
-                      <strong className="text-[var(--foreground)]">Solid line:</strong> Explicit ID link (colored by
-                      relation when active)
+                      <strong className="text-[var(--foreground)]">Solid line:</strong> Explicit ID link, colored by
+                      relation when active. No arrowhead: family, lovers, allies, rivals, near and related_to count both
+                      ways.
+                    </li>
+                    <li className="flex flex-wrap gap-x-2 gap-y-0.5" aria-label="Relation colors">
+                      {Object.entries(RELATION_COLORS).map(([rel, color]) => (
+                        <span key={rel} className="inline-flex items-center gap-1">
+                          <span aria-hidden className="inline-block h-0.5 w-3 rounded" style={{ background: color }} />
+                          {rel}
+                        </span>
+                      ))}
                     </li>
                     <li>
-                      <strong className="text-[var(--foreground)]">Dashed line:</strong> Detected text mention (double
-                      arrows = mutual)
+                      <strong className="text-[var(--foreground)]">Thick line:</strong> Pinned link, pulls both ways.{" "}
+                      <strong className="text-[var(--foreground)]">Faint line:</strong> Weak link, never pulls.
+                    </li>
+                    <li>
+                      <strong className="text-[var(--destructive)]">Red dotted line:</strong> A relation recall doesn't
+                      know (an old owns). It does nothing until you edit it.
+                    </li>
+                    <li>
+                      <strong className="text-[var(--foreground)]">Dashed line:</strong> Detected text mention (arrows
+                      at both ends: they mention each other)
                     </li>
                     <li>
                       <strong className="text-[var(--foreground)]">Hatched fill:</strong> Book-category hint (untagged

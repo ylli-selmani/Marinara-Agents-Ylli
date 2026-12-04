@@ -30,6 +30,7 @@ import type {
   LmFillReference,
   LmFillReferenceRelation,
   LmFillSourceState,
+  LmGraphNode,
   LmGraphPayload,
   LmRetrievalActivatedItem,
   LmRetrievalResult,
@@ -272,6 +273,28 @@ export function mentionFinder(terms: readonly string[]): (text: string) => numbe
 }
 
 /**
+ * The entry's terms for finding it in a chat: its name and keys, and the name's part before a spaced dash ("Marla -
+ * Dwarf" is Marla), unless another entry is named or keyed that ("Great Forest - North" would find every Great Forest
+ * message). Never the part after: "Dwarf" would find every dwarf.
+ */
+export function chatMentionTerms(
+  root: { ref: string; name: string; keys: readonly string[] },
+  nodes: readonly LmGraphNode[],
+): string[] {
+  const terms = [root.name, ...root.keys];
+  const head = root.name.split(/\s+[-\u2013\u2014]\s+/u)[0]!.trim();
+  if (!head || head === root.name.trim()) return terms;
+  const lowered = head.toLocaleLowerCase();
+  const taken = nodes.some(
+    (node) =>
+      node.nodeType === "lore" &&
+      node.ref !== root.ref &&
+      [node.name, ...node.keys].some((term) => term.trim().toLocaleLowerCase() === lowered),
+  );
+  return taken ? terms : [...terms, head];
+}
+
+/**
  * The messages that mention the entry, each followed by the one before it, newest first until the budget is spent, shown
  * in chat order. The whole message is searched; one longer than its share shows the text around the mention.
  */
@@ -438,6 +461,7 @@ function describeReference(
     family: node.family,
     category: node.nodeType === "lore" ? (node.tag.split(",")[0] ?? "").trim().toLowerCase() : "",
     summary: nodeSummary(node, REFERENCE_LIST_SUMMARY_CHARS),
+    ...(relation !== "always_on" && node.nodeType === "lore" && node.constant ? { alwaysOn: true } : {}),
   };
 }
 
@@ -505,8 +529,9 @@ function fillReferences(
 } {
   const { payload, root } = ctx;
   const books = new Set(ctx.compendium.lorebookIds);
-  const world = worldEntries(ctx);
-  const worldRefs = new Set(world.nodes.map((node) => node.ref));
+  // Always-on entries, also past the world lines' cap: background, never a mention, match or pick.
+  const isWorld = (node: LmEntryNode | LmEntityNode) =>
+    node.nodeType === "lore" && node.constant && node.enabled && books.has(node.lorebookId);
   const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
   const rootRefs = new Set([root.ref, ...represented]);
   const byRef = new Map(payload.nodes.map((node) => [node.ref, node] as const));
@@ -550,8 +575,8 @@ function fillReferences(
     const node = byRef.get(otherRef);
     if (!readable(node) || (node.nodeType === "lore" && !node.enabled)) continue;
     const explicit = edge.kind === "explicit";
-    // An always-on entry is read as world background already; only an id link adds something (the relation).
-    if (!explicit && worldRefs.has(otherRef)) continue;
+    // An always-on entry is read as world background; an id link makes it a linked reference instead (read once).
+    if (!explicit && isWorld(node)) continue;
     const relation: LmFillReferenceRelation = explicit
       ? outgoing || edge.bidirectional
         ? "links_to"
@@ -575,6 +600,10 @@ function fillReferences(
     .sort((a, b) => RELATION_ORDER[a.relation] - RELATION_ORDER[b.relation])
     .slice(0, MAX_AUTO_REFERENCES);
   const kept = new Set(auto.map((item) => item.node.ref));
+  const world = worldEntries(
+    ctx,
+    new Set(auto.filter((item) => item.links.length > 0 && isWorld(item.node)).map((item) => item.node.ref)),
+  );
 
   // Stage 1's picks, then the child entries it would summarize under a parent; constants are the world group.
   const matched: Array<{ node: LmEntryNode; why: string }> = [];
@@ -582,7 +611,7 @@ function fillReferences(
   const consider = (ref: string, why: string) => {
     if (matched.length >= MAX_MATCHED_REFERENCES || rootRefs.has(ref) || skip.has(ref) || kept.has(ref)) return;
     const node = byRef.get(ref);
-    if (!readable(node) || node.nodeType !== "lore" || !node.enabled || node.constant || worldRefs.has(ref)) return;
+    if (!readable(node) || node.nodeType !== "lore" || !node.enabled || node.constant) return;
     kept.add(ref);
     matched.push({ node, why });
   };
@@ -596,7 +625,7 @@ function fillReferences(
   const picked: Array<LmEntryNode | LmEntityNode> = [];
   for (const ref of options.references ?? []) {
     const node = byRef.get(ref);
-    if (readable(node) && !kept.has(ref) && !worldRefs.has(ref) && !picked.includes(node)) picked.push(node);
+    if (readable(node) && !kept.has(ref) && !isWorld(node) && !picked.includes(node)) picked.push(node);
   }
 
   const list = [
@@ -626,8 +655,9 @@ function fillReferences(
   };
 }
 
-/** The Compendium's enabled always-on entries, as background for a fill: a line each, capped. */
-function worldEntries(ctx: FillContext): { nodes: LmEntryNode[]; text: string } {
+/** The Compendium's enabled always-on entries, as background for a fill: a line each, capped. Linked ones are left
+ * out: they are read as `<linked>` references, with their relation. */
+function worldEntries(ctx: FillContext, linked: ReadonlySet<string>): { nodes: LmEntryNode[]; text: string } {
   const books = new Set(ctx.compendium.lorebookIds);
   const nodes: LmEntryNode[] = [];
   const lines: string[] = [];
@@ -635,7 +665,7 @@ function worldEntries(ctx: FillContext): { nodes: LmEntryNode[]; text: string } 
   for (const node of ctx.payload.nodes) {
     if (lines.length >= MAX_WORLD_LINES) break;
     if (node.nodeType !== "lore" || !books.has(node.lorebookId) || !node.constant || !node.enabled) continue;
-    if (node.ref === ctx.root.ref) continue;
+    if (node.ref === ctx.root.ref || linked.has(node.ref)) continue;
     const line = `- ${oneLine(node.name)}: ${nodeSummary(node, WORLD_LINE_CHARS)}`;
     if (used + line.length > WORLD_CHARS) break;
     nodes.push(node);
@@ -730,7 +760,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       visibleMessages(await runtime.persistence.listMessages(chosen.id)),
       settings.loresmith.readBehind,
     );
-    const excerpt = chatExcerpt(messages, mentionFinder([root.name, ...root.keys]));
+    const excerpt = chatExcerpt(messages, mentionFinder(chatMentionTerms(root, ctx.payload.nodes)));
     chat = excerpt.text;
     mentionCount = excerpt.mentionCount;
   }

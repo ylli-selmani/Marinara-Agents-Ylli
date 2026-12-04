@@ -65,7 +65,6 @@ const CONTENT_CHARS = 1_500;
 const MAX_LINK_TARGETS = 12;
 // Enough ids for the largest batch (50) with every entry's full list (12 mentions + 4 by meaning).
 const MAX_TARGETS = 800;
-const MAX_LINKS_ADDED = 3;
 const DESCRIPTION_CHARS = 240;
 /** The Weaver links call reads a shorter text: the summary carries most of it. */
 const LINKS_CONTENT_CHARS = 800;
@@ -962,7 +961,7 @@ export async function runScribeWeaver(
         .filter((edit) => missingFields.has(edit.field.toLowerCase()) && !isPopulatedSheetValue(edit.from))
         .filter((edit) => {
           if (groundedSheetValue(edit.to, entry.content)) return true;
-          skipped.push({ name: `${entry.name} · ${edit.field}`, why: "not in the entry's text" });
+          skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "not in the entry's text" });
           return false;
         })
         .slice(0, 6);
@@ -1284,7 +1283,7 @@ export async function runScribeWeaver(
           });
           continue;
         }
-        if (addLinks.some((existing) => existing.ref === node.ref) || addLinks.length >= MAX_LINKS_ADDED) continue;
+        if (addLinks.some((existing) => existing.ref === node.ref)) continue;
         const earlier = suggestedPairs.get(pairKeyOf(entry.ref, node.ref));
         if (earlier) {
           skipped.push({ name: label, why: `already suggested with ${earlier}` });

@@ -105,7 +105,7 @@ const WEAVER_INSTRUCTIONS = [
   "Return valid JSON only. No markdown fences, commentary, or <think> tags.",
   "For each entry in <entries>, evaluate the candidate targets listed under it; each target includes its summary or a",
   "short excerpt. Link every listed target whose relation is plainly established by the entry's text and the target's",
-  'details (at most 3 links per entry). When no target has a clear grounded relation, return "links": [].',
+  'details. When no target has a clear grounded relation, return "links": [].',
   "",
   "Each link names both ends: one is the entry's own id (e1), the other a target listed under it (t3). Mind the",
   "direction: from is what the relation says of it, whichever of the two is the entry. A ship is member_of its fleet,",

@@ -584,10 +584,10 @@ async function main() {
     assert.deepEqual(
       filled.run!.skipped,
       [
-        { name: "Kakashi · Affiliation", why: "not in the entry's text" },
-        { name: "Kakashi · Age", why: "not in the entry's text" },
-        { name: "Kakashi · Status", why: "not in the entry's text" },
-        { name: "忍者 · Affiliation", why: "not in the entry's text" },
+        { name: "Kakashi's Affiliation", why: "not in the entry's text" },
+        { name: "Kakashi's Age", why: "not in the entry's text" },
+        { name: "Kakashi's Status", why: "not in the entry's text" },
+        { name: "忍者's Affiliation", why: "not in the entry's text" },
       ],
       "invented values and placeholders are reported",
     );
@@ -701,7 +701,7 @@ ${content}`)
       value: field === "Bad" ? "invented" : "teacher",
     }));
     const capped = await runScribeWeaver(sheetCompendium.id, { entryIds: ["half"] });
-    assert.deepEqual(capped.run!.skipped, [{ name: "Veteran · Bad", why: "not in the entry's text" }]);
+    assert.deepEqual(capped.run!.skipped, [{ name: "Veteran's Bad", why: "not in the entry's text" }]);
     const cappedProposal = (await sheetPending()).find((p) => p.targetEntryId === "half")!;
     assert.equal((cappedProposal.patch.fieldEdits as unknown[]).length, 6);
     await applyProposal(runtime, cappedProposal.id);
@@ -1807,6 +1807,39 @@ ${content}`)
     assert.deepEqual(kingdomCard.patch.addLinks, [
       { key: "rk-district", relation: "located_in", name: "District", direction: "in" },
     ]);
+
+    // No cap on links per entry (D3b-6): a hub keeps every grounded link the answer names.
+    const members = ["Ada", "Bram", "Cole", "Dora", "Esk"];
+    books.push({
+      id: "guild-book",
+      data: { name: "Guild lore", category: "world" },
+      entries: [
+        place("gd-guild", "Guild", `The Guild's members are ${members.join(", ")}.`, { tag: "faction" }),
+        ...members.map((name) => ({
+          ...place(`gd-${name.toLowerCase()}`, name, `${name} belongs to the Guild.`),
+          tag: "character",
+        })),
+      ],
+    });
+    const guildWorld = await createCompendium(documents, { name: "Guild lore", lorebookIds: ["guild-book"] });
+    answer = (prompt) => {
+      if (!isLinks(prompt)) {
+        return JSON.stringify({ entries: [...prompt.matchAll(/\[(e\d+)\] /g)].map((match) => ({ id: match[1] })) });
+      }
+      const t = (name: string) => new RegExp(`- (t\\d+) ${name} `).exec(prompt)?.[1] ?? "t?";
+      const guild = shortId(prompt, "Guild");
+      return JSON.stringify({
+        entries: [{ id: guild, links: members.map((name) => ({ from: t(name), relation: "member_of", to: guild })) }],
+      });
+    };
+    assert.equal((await runScribeWeaver(guildWorld.id)).status, "done");
+    assert.doesNotMatch(linksPrompt(), /at most \d+ links/u);
+    const guildCard = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "gd-guild")!;
+    assert.deepEqual(
+      (guildCard.patch.addLinks as Array<{ name: string }>).map((link) => link.name),
+      members,
+      "five members, five links",
+    );
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

@@ -46,7 +46,7 @@ const TOOL_LABELS: Record<LmNodeToolMode, string> = {
 
 const SOURCE_LABELS: Record<LmFillSourceKey, string> = {
   card: "Card / Persona data",
-  chat: "A chat",
+  chat: "Find in a chat",
   linked: "Linked entries",
   model: "What the model knows",
 };

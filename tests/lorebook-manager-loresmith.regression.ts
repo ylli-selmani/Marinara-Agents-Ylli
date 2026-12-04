@@ -1685,8 +1685,10 @@ async function main() {
     assert.match(backfillSeenUser, /Syliveera keeps the harbor ledger\./u, "and a fact waiting on that card");
     assert.match(backfillSeenUser, /chronicle sheet: Era, Recorder/);
     assert.ok(
-      backfillRes.run!.skipped.some((item) => item.why === "kept newer Currently during backfill"),
-      "backfill rejects replacing existing Currently",
+      backfillRes.run!.skipped.some(
+        (item) => item.name.endsWith("'s Currently") && item.why === "a newer one is stored or waiting",
+      ),
+      "backfill rejects replacing existing Currently, and says it was one line",
     );
     const updatedPending = (await listProposals(documents, "pending")).find((p) => p.id === pendingBackfillProp.id)!;
     const foldedEdits = normalizeFieldEdits(updatedPending.patch.fieldEdits);
@@ -1829,7 +1831,7 @@ async function main() {
     const rangeRun = (await listLoresmithRuns()).find((run) => run.chatId === "chat-range" && run.trigger === "range")!;
     assert.equal(rangeRun.detail, "Messages 37–60");
     assert.ok(
-      rangeRun.skipped.some((item) => item.name === "Mirel · Currently"),
+      rangeRun.skipped.some((item) => item.name === "Mirel's Currently"),
       "a newer Currently waiting in Review (any source) wins over a re-read",
     );
     const rangeCards = (await listProposals(documents)).filter((proposal) =>
@@ -1938,7 +1940,7 @@ async function main() {
     const windowIds = Array.from({ length: 10 }, (_, i) => `history:${i + 5}`);
     const blocked = await runLoresmith("chat-range", { mode: "backfill", range: { windowIds, label: "6–15" } });
     assert.ok(
-      blocked.run!.skipped.some((item) => item.name === "Mirel · Currently"),
+      blocked.run!.skipped.some((item) => item.name === "Mirel's Currently"),
       "a card from message 16 is newer than a window ending at 15",
     );
     await dismissProposal(documents, newerCurrently.id);
@@ -1963,7 +1965,7 @@ async function main() {
     // ^ A second older than the card below: a fast run in between left both on the same millisecond, and the race
     // below then folded into this card instead of the newest one.
     const allowed = await runLoresmith("chat-range", { mode: "backfill", range: { windowIds, label: "6–15" } });
-    assert.ok(!allowed.run!.skipped.some((item) => item.name === "Mirel · Currently"));
+    assert.ok(!allowed.run!.skipped.some((item) => item.name === "Mirel's Currently"));
 
     // D3b-1: a waiting card applied while the model reads. The next card compares against the entry as stored now,
     // so Apply's stale check doesn't refuse it.

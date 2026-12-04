@@ -413,6 +413,7 @@ export function ScribeFillSection({
   const autoRefs = references.filter((reference) => reference.auto).map((reference) => reference.ref);
   // Grouped by category (the first tag), like the Link target picker; an always-on entry is read anyway.
   const pickerItems = useMemo<HostPickerListItem[]>(() => {
+    // Every always-on entry, also one past the world lines' cap or one listed by its link.
     const readAnyway = new Set(alwaysOn.map((reference) => reference.ref));
     return graphNodes
       .flatMap((node): HostPickerListItem[] => {
@@ -425,7 +426,9 @@ export function ScribeFillSection({
               subtitle: node.lorebookName,
               group: tagGroupLabel(node.tag),
               searchText: [node.tag, ...node.keys].join(" "),
-              ...(readAnyway.has(node.ref) ? { disabledReason: "Always on: the Scribe reads it anyway" } : {}),
+              ...(readAnyway.has(node.ref) || (node.constant && node.enabled)
+                ? { disabledReason: "Always on: the Scribe reads it anyway" }
+                : {}),
             },
           ];
         }
@@ -496,6 +499,7 @@ export function ScribeFillSection({
             className={`shrink-0 text-[0.625rem] ${reference.relation === "always_on" ? "text-amber-500" : "text-[var(--muted-foreground)]"}`}
           >
             {relationText(reference)}
+            {reference.alwaysOn ? <span className="text-amber-500"> · always on</span> : null}
           </span>
         </div>
         {reference.summary ? (
@@ -582,7 +586,7 @@ export function ScribeFillSection({
               rememberFillSources(compendiumId, { chat: event.target.checked });
             }}
           />
-          A chat
+          Find in a chat
         </label>
         {source("chat") ? (
           <p className="break-words pl-6 text-[var(--muted-foreground)]">{source("chat")!.detail}</p>

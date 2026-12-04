@@ -13,6 +13,7 @@ import {
 import {
   cardSourceText,
   chatExcerpt,
+  chatMentionTerms,
   fillPatch,
   mentionFinder,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/fill-entry.js";
@@ -46,6 +47,7 @@ import {
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
 import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
 import type {
+  LmGraphNode,
   LmFillOptions,
   LmNodeToolJob,
   LmProposal,
@@ -228,6 +230,26 @@ async function main() {
   assert.equal(wrenMention("Meet at Wren_Hall."), false, "_ joins a word, as in Stage 1 and the graph");
   assert.equal(mentionMatcher(["/wren.*/i"])("The /wren.*/i sign."), false, "a regex key is not text");
   assert.equal(mentionMatcher(["Wren", "/wren.*/i"])("Ask Wren."), true, "the other terms still count");
+  // "Marla - Dwarf" is found as Marla, never as Dwarf; a head another entry is called stays out (D3b-6).
+  const lore = (ref: string, name: string, keys: string[] = []) =>
+    ({ nodeType: "lore", ref, name, keys }) as unknown as LmGraphNode;
+  const marla = { ref: "lore:marla", name: "Marla - Dwarf", keys: ["Marla - Dwarf"] };
+  assert.deepEqual(chatMentionTerms(marla, [lore("lore:marla", marla.name)]), [
+    "Marla - Dwarf",
+    "Marla - Dwarf",
+    "Marla",
+  ]);
+  const north = { ref: "lore:north", name: "Great Forest - North", keys: [] };
+  assert.deepEqual(
+    chatMentionTerms(north, [lore("lore:forest", "Forest", ["Great Forest"])]),
+    ["Great Forest - North"],
+    "another entry's key",
+  );
+  assert.deepEqual(chatMentionTerms({ ref: "lore:wren", name: "Wren", keys: ["Wren"] }, []), ["Wren", "Wren"]);
+  assert.deepEqual(chatMentionTerms({ ref: "lore:x", name: "Sally - spirit dog - pet", keys: [] }, []), [
+    "Sally - spirit dog - pet",
+    "Sally",
+  ]);
   const excerpt = chatExcerpt(chatMessages.c1!.slice(0, 3), findWren, 10_000);
   assert.equal(excerpt.mentionCount, 2);
   assert.match(excerpt.text, /^User: Bring the Wrench/u, "a mention brings the message before it");
@@ -1158,6 +1180,29 @@ async function main() {
       ["Brannoc"],
       "a picked constant is read as world only; a removed match stays out",
     );
+    // An always-on entry with an id link is read once (D3b-6): as a linked reference with its relation, marked always
+    // on, not again under <world>.
+    entries.push({
+      id: "reeve",
+      name: "Reeve Hal",
+      keys: ["Reeve Hal"],
+      tag: "character",
+      description: "The council's reeve.",
+      content: "Hal enforces the council's rule.",
+      relationships: { law: "member_of" },
+    });
+    const reeve = (await plan("lore:reeve", options({ instructions: "Hal is strict." }))).fill!;
+    assert.deepEqual(reeve.alwaysOn, [], "not listed apart");
+    const reeveLaw = reeve.references.find((reference) => reference.name === "Vale Law")!;
+    assert.deepEqual(
+      [reeveLaw.relation, reeveLaw.relationLabels, reeveLaw.alwaysOn],
+      ["links_to", ["member of"], true],
+    );
+    fillAnswer = () => ({ fields: [{ field: "Role", value: "Reeve" }] });
+    assert.equal((await runJob("lore:reeve", options({ instructions: "Hal is strict." }))).status, "done");
+    const reevePrompt = prompts.at(-1)!;
+    assert.match(reevePrompt, /<linked>\n- Reeve Hal member of Vale Law: Lowvale is ruled/u);
+    assert.doesNotMatch(reevePrompt, /<world>/u, "its only constant is linked, so no world block");
 
     // D3b-4b: references are the graph's own neighbours. Id links both ways, with their relation, summary and category.
     const millEdit = (await plan("lore:mill", options({}))).fill!;

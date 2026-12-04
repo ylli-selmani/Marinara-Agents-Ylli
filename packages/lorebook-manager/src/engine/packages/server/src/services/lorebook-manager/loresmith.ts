@@ -932,7 +932,7 @@ export async function runLoresmith(
           edit.field.toLowerCase() === "currently" &&
           (isPopulatedSheetValue(edit.from) || newerCurrently)
         ) {
-          skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept newer Currently during backfill" });
+          skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a newer one is stored or waiting" });
           return false;
         }
         return true;

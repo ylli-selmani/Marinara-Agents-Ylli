@@ -624,6 +624,8 @@ export interface LmFillReference {
   category: string;
   /** Its summary, else the start of its text (a card's or persona's description). */
   summary: string;
+  /** An always-on entry listed by its id link: read once, here, not again as world background. */
+  alwaysOn?: boolean;
 }
 
 /** A new entry for Create & fill: name, category (tag) and book, plus typed keys and summary kept as typed. */

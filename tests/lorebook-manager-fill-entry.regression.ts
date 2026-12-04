@@ -1203,6 +1203,24 @@ async function main() {
     const reevePrompt = prompts.at(-1)!;
     assert.match(reevePrompt, /<linked>\n- Reeve Hal member of Vale Law: Lowvale is ruled/u);
     assert.doesNotMatch(reevePrompt, /<world>/u, "its only constant is linked, so no world block");
+    // R1: a relation the package doesn't know (an owns from before R1) is inert, so Fill doesn't read it either.
+    const baronEntry = {
+      id: "baron",
+      name: "Baron Ott",
+      keys: ["Baron Ott"],
+      tag: "character",
+      description: "A landholder.",
+      content: "Ott holds land.",
+      relationships: { mill: "owns", law: "member_of" },
+    };
+    entries.push(baronEntry);
+    const baron = (await plan("lore:baron", options({ instructions: "Ott is greedy." }))).fill!;
+    assert.ok(!baron.references.some((reference) => reference.ref === "lore:mill"), "an owns link is no reference");
+    assert.ok(
+      baron.references.some((reference) => reference.ref === "lore:law"),
+      "a known relation still is",
+    );
+    entries.splice(entries.indexOf(baronEntry), 1);
     // Past the world lines' cap (8), an always-on entry isn't read unless picked, so it can be (D3b-6 review); a
     // disabled constant isn't always on, so it isn't marked so.
     const rules = Array.from({ length: 8 }, (_, index) => ({

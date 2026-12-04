@@ -72,12 +72,12 @@ function defaultsAndNormalization() {
   assert.equal(rounded.relatedSummariesBudgetPercent, 13, "whole percentages");
 
   const unknownRelations = normalizeRecallSettings({
-    relatedSummariesRelations: ["located_in", "located_in", "bogus", 7, "owns"],
+    relatedSummariesRelations: ["leads", "leads", "bogus", 7, "is_a", "owns", "located_in"],
   });
   assert.deepEqual(
     unknownRelations.relatedSummariesRelations,
-    ["located_in", "owns"],
-    "relations are deduplicated and limited to known names",
+    ["leads", "is_a"],
+    "relations are deduplicated and limited to the optional ones (R1: containment always lists, owns is gone)",
   );
   assert.deepEqual(
     normalizeRecallSettings({ relatedSummariesRelations: "located_in" }).relatedSummariesRelations,
@@ -99,7 +99,7 @@ function fallbackAndOverrides() {
     relatedSummariesBudgetPercent: 25,
     relatedSummariesMaxPerParent: 4,
     relatedSummariesMaxChars: 120,
-    relatedSummariesRelations: ["owns", "uses"],
+    relatedSummariesRelations: ["is_a", "uses"],
   });
   const inherited = normalizeRecallSettings({ tokenBudget: 3000 }, customFallback);
   assert.equal(inherited.relatedSummariesEnabled, true, "missing fields follow the passed fallback");
@@ -107,7 +107,7 @@ function fallbackAndOverrides() {
   assert.equal(inherited.relatedSummariesBudgetPercent, 25);
   assert.equal(inherited.relatedSummariesMaxPerParent, 4);
   assert.equal(inherited.relatedSummariesMaxChars, 120);
-  assert.deepEqual(inherited.relatedSummariesRelations, ["owns", "uses"]);
+  assert.deepEqual(inherited.relatedSummariesRelations, ["is_a", "uses"]);
   assert.equal(inherited.tokenBudget, 3000);
 
   assert.deepEqual(
@@ -120,11 +120,11 @@ function fallbackAndOverrides() {
   const changed = normalizeRecallSettings({
     ...DEFAULT_RECALL_SETTINGS,
     relatedSummariesBudgetMode: "leftover",
-    relatedSummariesRelations: ["owns"],
+    relatedSummariesRelations: ["uses"],
   });
   assert.deepEqual(
     diffRecallSettings(DEFAULT_RECALL_SETTINGS, changed),
-    { relatedSummariesBudgetMode: "leftover", relatedSummariesRelations: ["owns"] },
+    { relatedSummariesBudgetMode: "leftover", relatedSummariesRelations: ["uses"] },
     "the diff sees each flat field",
   );
 
@@ -136,10 +136,10 @@ function fallbackAndOverrides() {
       relatedSummariesMaxPerParent: 3,
     }),
   };
-  const resolved = resolveCompendiumSettings(defaults, { recall: { relatedSummariesRelations: ["part_of"] } });
+  const resolved = resolveCompendiumSettings(defaults, { recall: { relatedSummariesRelations: ["is_a"] } });
   assert.equal(resolved.recall.relatedSummariesEnabled, true, "unset fields inherit");
   assert.equal(resolved.recall.relatedSummariesMaxPerParent, 3);
-  assert.deepEqual(resolved.recall.relatedSummariesRelations, ["part_of"], "a set field wins");
+  assert.deepEqual(resolved.recall.relatedSummariesRelations, ["is_a"], "a set field wins");
 }
 
 function legacyInheritance() {
@@ -173,7 +173,7 @@ function legacyInheritance() {
     relatedSummariesBudgetPercent: 15,
     relatedSummariesMaxPerParent: 6,
     relatedSummariesMaxChars: 200,
-    relatedSummariesRelations: ["located_in", "part_of", "member_of"],
+    relatedSummariesRelations: ["leads"],
   });
   assert.deepEqual(withFlatDefaults.overrides, {}, "new fields at their defaults inherit instead of pinning");
 }

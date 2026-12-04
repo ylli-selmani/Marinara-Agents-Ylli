@@ -108,9 +108,9 @@ export function toRelationshipKey(targetRef: string): string {
   return parsed.kind === "lore" ? parsed.id : parsed.ref;
 }
 
-/** Relations that read the same in both directions (`A ally_of B` = `B ally_of A`). */
+/** Lateral relations read the same in both directions (`A ally_of B` = `B ally_of A`). */
 export const SYMMETRIC_RELATIONS: ReadonlySet<string> = new Set(
-  LM_RELATIONS.filter((r) => r.symmetric).map((r) => r.value),
+  LM_RELATIONS.filter((r) => r.bucket === "lateral").map((r) => r.value),
 );
 
 /** Character Cards and Personas have no `relationships` map, so links to them live on the entry side only. */

@@ -4,7 +4,10 @@
  * no packing or formatting logic is copied into the test.
  */
 import assert from "node:assert/strict";
-import { finalizeRelatedSummaries } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
+import {
+  dropRelatedSummaryChild,
+  finalizeRelatedSummaries,
+} from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
 import {
   estimateEntryTokens,
   simulateLorebookRetrieval,
@@ -232,7 +235,7 @@ function fullChildDropsItsSummary() {
   const entries = [
     entry("anchor", { constant: true }),
     entry("bulwark", { name: "Bulwark", constant: true, content: "y".repeat(66) }),
-    entry("scout", { keys: ["scout"], relationships: { child: "related_to" } }),
+    entry("scout", { keys: ["scout"], relationships: { child: "related_to, pin" } }),
     child,
   ];
   const summary = summarySettings({ budgetPercent: 50 });
@@ -264,7 +267,7 @@ function fullChildDropsItsSummary() {
 
 function basicGroupingAndMaxChars() {
   const entries = [
-    entry("anchor", { constant: true, relationships: { blade: "owns" } }),
+    entry("anchor", { constant: true }),
     entry("sailor", {
       name: "Sailor",
       family: "character",
@@ -292,6 +295,7 @@ function basicGroupingAndMaxChars() {
       tag: "item",
       description: "A stolen blade.",
       content: "BLADE SECRET BODY.",
+      relationships: { anchor: "belongs_to" },
     }),
   ];
   const result = run(entries, {
@@ -300,7 +304,8 @@ function basicGroupingAndMaxChars() {
     relatedSummaries: summarySettings({
       budgetPercent: 50,
       maxChars: 40,
-      relations: ["located_in", "part_of", "member_of", "owns"],
+      // Containment, membership and ownership always list; the ticked list only adds leads, is_a, uses.
+      relations: [],
     }),
     summaryPlacement: placement,
   });
@@ -327,7 +332,7 @@ function basicGroupingAndMaxChars() {
   assert.equal(lighthouse.description.length, 40);
   assert.ok(
     info.parents[0]!.lines.some((line) => line.childRef === "lore:blade"),
-    "outward owns is summarized",
+    "an owner lists its belongs_to item",
   );
   assert.equal(
     info.usedTokens,
@@ -621,10 +626,14 @@ function reviewEdgeCases() {
       relationships: { anchor: "located_in" },
     }),
   ];
+  // R1: an empty optional list no longer switches summaries off; containment always lists.
   assert.deepEqual(
-    withoutDuration(run(entries, { relatedSummaries: summarySettings({ relations: [] }) })),
-    withoutDuration(run(entries)),
-    "an empty relation list preserves ordinary packing exactly",
+    run(entries, {
+      queryText: "anchor",
+      relatedSummaries: summarySettings({ relations: [], budgetPercent: 50 }),
+    }).relatedSummaries?.parents[0]?.lines.map((line) => line.childRef),
+    ["lore:child"],
+    "an empty optional list still lists a located_in child",
   );
   const unicode = run(entries, {
     queryText: "anchor",
@@ -706,7 +715,168 @@ function reviewEdgeCases() {
   );
 }
 
+// R1: laterals stop pulling, so an active card's linked entry is a summary parent: its family, lovers, allies and
+// items get lines. Without state lines it gets a fragment of its own that is only those lines, never its content.
+function activeCardFamily() {
+  const mother = (relationships: Record<string, string> = {}) =>
+    entry("mother", {
+      name: "Mother",
+      family: "character",
+      description: "Mina's mother.",
+      content: "MOTHER BODY.",
+      keys: ["Mother"],
+      relationships,
+    });
+  const jacket = entry("jacket", {
+    name: "Jacket",
+    family: "item",
+    tag: "item",
+    description: "A pink jacket.",
+    content: "JACKET BODY.",
+    keys: ["Jacket"],
+    relationships: { stub: "belongs_to" },
+  });
+  const sword = entry("sword", { name: "Sword", description: "An old sword.", keys: ["Sword"] });
+  const stub = (relationships: Record<string, string>, patch: Partial<LmEntryNode> = {}) =>
+    entry("stub", {
+      name: "Mina",
+      content: "STUB BODY.",
+      keys: [],
+      characterFilterMode: "exclude",
+      characterFilterIds: ["mina"],
+      relationships: { "char:mina": "represents", ...relationships },
+      ...patch,
+    });
+  // The card and the persona themselves, so the fragment is named after them.
+  const cast = (["character", "persona"] as const).map(
+    (nodeType) =>
+      ({
+        nodeType,
+        ref: `${nodeType === "character" ? "char" : "persona"}:mina`,
+        id: "mina",
+        name: "Mina",
+        description: "",
+        aliases: [],
+        family: "character",
+      }) as unknown as LmEntryNode,
+  );
+  const runCard = (entries: LmEntryNode[], overrides: Partial<LmRetrievalInput> = {}) =>
+    run([...entries, ...cast], {
+      activeCharacterIds: ["mina"],
+      tokenBudget: 400,
+      relatedSummaries: summarySettings({ budgetPercent: 50 }),
+      ...overrides,
+    });
+  const fragmentOf = (result: ReturnType<typeof run>) =>
+    result.activated.find((item) => item.entry.ref === "lore:stub");
+  const tokensAddUp = (result: ReturnType<typeof run>, label: string) =>
+    assert.equal(
+      result.totalTokens,
+      result.activated.reduce((sum, item) => sum + item.tokens, 0),
+      label,
+    );
+
+  const personaStub = entry("stub", {
+    name: "Mina",
+    content: "STUB BODY.",
+    keys: [],
+    relationships: { "persona:mina": "represents", sword: "owns" },
+  });
+  const variants: Array<{ label: string; entries: LmEntryNode[]; overrides: Partial<LmRetrievalInput> }> = [
+    {
+      label: "linked by char:",
+      entries: [stub({ sword: "owns" }), mother({ "char:mina": "family_of" }), jacket, sword],
+      overrides: {},
+    },
+    {
+      label: "linked on the entry",
+      entries: [stub({ mother: "family_of", sword: "owns" }), mother(), jacket, sword],
+      overrides: {},
+    },
+    {
+      label: "linked by persona:",
+      entries: [personaStub, mother({ "persona:mina": "family_of" }), jacket, sword],
+      overrides: { activeCharacterIds: [], activePersonaId: "mina" },
+    },
+  ];
+  for (const { label, entries, overrides } of variants) {
+    const result = runCard(entries, overrides);
+    const fragment = fragmentOf(result);
+    assert.equal(fragment?.tier, "card", label);
+    const content = fragment?.injectedContent ?? "";
+    assert.ok(content.startsWith("Mina, related entries (brief context):"), `${label}: ${content}`);
+    assert.match(content, /- Mother: Mina's mother\./u, label);
+    assert.match(content, /- Jacket: A pink jacket\./u, `${label}: items sit next to family`);
+    assert.ok(!content.includes("STUB BODY"), `${label}: never the linked entry's content`);
+    assert.ok(!content.includes("Sword"), `${label}: a stored owns lists nothing`);
+    assert.ok(!result.activated.some((item) => item.entry.ref === "lore:mother"), `${label}: a lateral does not pull`);
+    assert.ok(!result.activated.some((item) => item.entry.ref === "lore:sword"), `${label}: owns pulls nothing`);
+    assert.ok(
+      !result.suppressed.some((item) => item.entry.ref === "lore:stub"),
+      `${label}: the fragment is not also listed as suppressed`,
+    );
+    assert.equal(result.relatedSummaries?.parents.find((p) => p.parentRef === "lore:stub")?.summaryOnly, true, label);
+    tokensAddUp(result, label);
+  }
+
+  // With state lines, the card's own fragment carries the lines after its state.
+  const sheet = runCard([
+    stub({ mother: "family_of" }, { content: "Role: Hero student\nCurrently: Training" }),
+    mother(),
+    jacket,
+  ]);
+  const sheetContent = fragmentOf(sheet)?.injectedContent ?? "";
+  assert.ok(
+    sheetContent.startsWith(
+      "Mina, current state:\nRole: Hero student\nCurrently: Training\n\nRelated entries (brief context):",
+    ),
+    sheetContent,
+  );
+  assert.match(sheetContent, /- Mother: Mina's mother\./u);
+  assert.equal(sheet.relatedSummaries?.parents.find((p) => p.parentRef === "lore:stub")?.summaryOnly, undefined);
+
+  // Summaries off (the toggle goes in slice 4): today's behaviour, the stub stays suppressed and the family is gone.
+  const off = runCard(variants[1]!.entries, { relatedSummaries: summarySettings({ enabled: false }) });
+  assert.ok(!fragmentOf(off));
+  assert.equal(off.suppressed.find((item) => item.entry.ref === "lore:stub")?.reason, "excluded_by_card");
+
+  // A linked entry without a card filter that nothing matched gets the fragment too.
+  const open = runCard([
+    stub({ mother: "family_of" }, { characterFilterMode: "any", characterFilterIds: [] }),
+    mother(),
+  ]);
+  assert.ok(fragmentOf(open)?.injectedContent?.startsWith("Mina, related entries (brief context):"));
+
+  // No listed link, no fragment.
+  const quiet = runCard([stub({ sword: "owns" }), sword]);
+  assert.ok(!fragmentOf(quiet), "a linked entry with nothing to list adds nothing");
+  assert.equal(quiet.suppressed.find((item) => item.entry.ref === "lore:stub")?.reason, "excluded_by_card");
+
+  // The fragment leaves with its last line: when the refill takes the child as a full entry, and after Stage 2.
+  const solo = runCard([stub({ mother: "family_of" }), mother()]);
+  assert.ok(fragmentOf(solo));
+  dropRelatedSummaryChild(solo.relatedSummaries!, "lore:mother");
+  assert.ok(!fragmentOf(solo), "the refill drops an emptied fragment");
+  assert.ok(!solo.relatedSummaries!.parents.some((p) => p.parentRef === "lore:stub"));
+  const lateEntries = [stub({ mother: "family_of" }), mother(), jacket];
+  const late = runCard(lateEntries);
+  const finalized = finalizeRelatedSummaries(
+    { ...late, summaryRejectedRefs: ["lore:mother", "lore:jacket"] },
+    payloadOf([...lateEntries, ...cast]),
+  );
+  assert.ok(!fragmentOf(finalized), "Stage 2 drops a fragment whose lines all went");
+  tokensAddUp(finalized, "tokens after the dropped fragment");
+  const partial = finalizeRelatedSummaries(
+    { ...late, summaryRejectedRefs: ["lore:jacket"] },
+    payloadOf([...lateEntries, ...cast]),
+  );
+  const kept = fragmentOf(partial)?.injectedContent ?? "";
+  assert.ok(kept.startsWith("Mina, related entries (brief context):"), kept);
+  assert.ok(kept.includes("- Mother:") && !kept.includes("Jacket"), kept);
+}
+
 function main() {
+  activeCardFamily();
   reviewEdgeCases();
   offIsExact();
   unusedReserveIsRefunded();

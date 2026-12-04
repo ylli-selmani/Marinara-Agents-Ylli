@@ -85,7 +85,7 @@ export const SCRIBE_STATE_DOC_KIND = "scribe_state";
 const WEAVER_RELATIONS = WEAVER_RELATION_DEFS.map((relation) => relation.value);
 /** Both-ways relations read the same either way round, so the answering entry keeps the link. */
 const SYMMETRIC_WEAVER_RELATIONS = new Set(
-  WEAVER_RELATION_DEFS.filter((relation) => relation.symmetric).map((relation) => relation.value),
+  WEAVER_RELATION_DEFS.filter((relation) => relation.bucket === "lateral").map((relation) => relation.value),
 );
 /** Relations that form a ladder: a link goes to the closest rung, never one the entry already reaches through it. */
 const LADDER_RELATIONS = new Set(["is_a", "member_of", "located_in"]);

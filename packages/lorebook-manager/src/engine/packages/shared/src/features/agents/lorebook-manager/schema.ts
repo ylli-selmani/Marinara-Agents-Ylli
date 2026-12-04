@@ -232,6 +232,10 @@ export interface LmRelatedSummaryInfo {
     baseInjectedContent?: string;
     tokens: number;
     lines: LmRelatedSummaryLine[];
+    /** A card's linked entry with nothing else in the prompt: the item is only its lines, and leaves with the last. */
+    summaryOnly?: boolean;
+    /** The block's first line, when it isn't the default "Related entries (brief context):". */
+    header?: string;
   }>;
 }
 

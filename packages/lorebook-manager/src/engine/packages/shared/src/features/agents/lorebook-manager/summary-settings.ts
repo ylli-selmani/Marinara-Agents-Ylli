@@ -1,3 +1,4 @@
+import { OPTIONAL_SUMMARY_RELATIONS } from "./relations.js";
 import type { LmRecallSettings, LmRelatedSummarySettings } from "./schema.js";
 
 export const DEFAULT_RELATED_SUMMARIES: Readonly<LmRelatedSummarySettings> = Object.freeze({
@@ -6,7 +7,7 @@ export const DEFAULT_RELATED_SUMMARIES: Readonly<LmRelatedSummarySettings> = Obj
   budgetPercent: 15,
   maxPerParent: 6,
   maxChars: 200,
-  relations: ["located_in", "part_of", "member_of"],
+  relations: ["leads"],
 });
 
 function bounded(value: unknown, fallback: number, min: number, max: number): number {
@@ -14,8 +15,11 @@ function bounded(value: unknown, fallback: number, min: number, max: number): nu
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
-/** Containment and membership point from child to parent; inventory points from owner to item. */
-export const SUMMARY_RELATIONS = ["located_in", "part_of", "member_of", "owns", "uses", "has"] as const;
+/**
+ * The summary relations a person ticks. Containment, membership, ownership, laterals and Weak links always list
+ * (`summarizesLink` in relations.ts), so they are not in this list.
+ */
+export const SUMMARY_RELATIONS = OPTIONAL_SUMMARY_RELATIONS;
 
 export function normalizeRelatedSummarySettings(
   raw: unknown,

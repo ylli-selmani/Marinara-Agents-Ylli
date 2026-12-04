@@ -32,6 +32,8 @@ import { parseCommaSeparatedList } from "../packages/lorebook-manager/src/engine
 import {
   LM_RELATIONS,
   LM_RELATION_VALUES,
+  linkPolicy,
+  summarizesLink,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/relations.js";
 import {
   entryNeedsGates,
@@ -1616,19 +1618,37 @@ assert.ok(
   simRes.suppressed.some((s) => s.entry.ref === "lore:deku-lore" && s.reason === "excluded_by_card"),
   "Izuku Entry must be suppressed while Izuku card is active",
 );
-const allMightSim = simRes.activated.find((a) => a.entry.ref === "lore:allmight");
+// R1: a lateral (ally_of) only primes, so the active card no longer pulls All Might in by default.
 assert.ok(
-  allMightSim && allMightSim.reasons.some((r) => r.kind === "card_inherited"),
-  "Active Izuku card must inherit explicit 1-hop links from suppressed represents entry",
+  !simRes.activated.some((a) => a.entry.ref === "lore:allmight"),
+  "an unpinned lateral card link does not pull",
 );
+// Pinned on one copy, the lateral pulls both ways: one deduplicated card-inherited reason, no arrow.
+const pinnedAllyRes = simulateLorebookRetrieval(
+  {
+    ...simPayload,
+    nodes: simNodes.map((node) =>
+      node.ref === "lore:deku-lore"
+        ? { ...node, relationships: { "char:izuku": "represents", allmight: "ally_of, pin" } }
+        : node,
+    ),
+  },
+  {
+    queryText: "We meet Class 1-A before the Overhaul mission.",
+    activeCharacterIds: ["izuku"],
+    tokenBudget: 2000,
+    maxOneHop: 6,
+  },
+);
+const allMightSim = pinnedAllyRes.activated.find((a) => a.entry.ref === "lore:allmight");
 assert.equal(
   allMightSim?.reasons.filter((r) => r.kind === "card_inherited").length,
   1,
-  "Bidirectional ally_of link must emit one deduplicated <-> reason badge",
+  "Active Izuku card inherits a pinned lateral link once from its suppressed represents entry",
 );
 assert.ok(
-  allMightSim?.reasons.some((r) => r.detail.includes("↔")),
-  "Deduped opposing link reason must use bidirectional arrow",
+  allMightSim?.reasons.some((r) => r.detail.includes("ally_of (Pin) — Izuku Entry")),
+  "a pinned lateral says Pin and has no arrow",
 );
 
 const bm25OnlyRes = simulateLorebookRetrieval(simPayload, {
@@ -1800,7 +1820,7 @@ const oneHopPayload: LmGraphPayload = {
   nodes: simPayload.nodes
     .map((n) =>
       n.ref === "lore:deku-lore" && n.nodeType === "lore"
-        ? { ...n, relationships: { ...n.relationships, "extra-ally": "ally_of" } }
+        ? { ...n, relationships: { "char:izuku": "represents", allmight: "ally_of, pin", "extra-ally": "member_of" } }
         : n,
     )
     .concat([extraAlly]),
@@ -1808,14 +1828,14 @@ const oneHopPayload: LmGraphPayload = {
 const oneHopFull = simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: 6 });
 const oneHopActivatedCount = oneHopFull.activated.filter((a) => a.tier === "graph_1hop").length;
 assert.ok(oneHopActivatedCount >= 2, "Fixture must activate at least two 1-hop neighbours");
-// The badge sits on the neighbour: deku-lore ally_of extra-ally reads "ally_of ← <Deku>" on Extra Ally (round 4:
+// The badge sits on the neighbour: deku-lore member_of extra-ally reads "member_of ← <Deku>" on Extra Ally (round 4:
 // "is_a → Lee Clan" on Clan read as if Clan were a Lee Clan).
 {
   const dekuName = (oneHopPayload.nodes.find((n) => n.ref === "lore:deku-lore") as LmEntryNode).name;
   const extra = oneHopFull.activated.find((a) => a.entry.ref === "lore:extra-ally");
   assert.ok(extra, "Extra Ally comes in by 1-hop");
   assert.ok(
-    extra?.reasons.some((r) => r.detail.endsWith(`ally_of ← ${dekuName}`)),
+    extra?.reasons.some((r) => r.detail.endsWith(`member_of ← ${dekuName}`)),
     `arrow reads from the neighbour: ${(extra?.reasons ?? []).map((r) => r.detail).join(" | ")}`,
   );
 }
@@ -1850,7 +1870,7 @@ assert.ok(isImpliedMutualLink("persona:user", " LOVER_OF "));
 assert.ok(!isImpliedMutualLink("lore:deku-lore", "ally_of"));
 assert.deepEqual(
   [...SYMMETRIC_RELATIONS],
-  LM_RELATIONS.filter((r) => r.symmetric).map((r) => r.value),
+  LM_RELATIONS.filter((r) => r.bucket === "lateral").map((r) => r.value),
 );
 assert.deepEqual(Object.fromEntries(LM_RELATIONS.map((r) => [r.value, r.weight])), {
   related_to: 0.4,
@@ -1859,7 +1879,8 @@ assert.deepEqual(Object.fromEntries(LM_RELATIONS.map((r) => [r.value, r.weight])
   member_of: 0.75,
   leads: 0.8,
   located_in: 0.85,
-  owns: 0.7,
+  near: 0.5,
+  belongs_to: 0.7,
   uses: 0.7,
   family_of: 0.6,
   lover_of: 0.6,
@@ -1868,10 +1889,80 @@ assert.deepEqual(Object.fromEntries(LM_RELATIONS.map((r) => [r.value, r.weight])
   needs: 0,
   represents: 0.4,
 });
-assert.deepEqual(
-  LM_RELATIONS.filter((r) => r.possessive).map((r) => r.value),
-  ["owns", "uses"],
-);
+// R1 buckets (2026-12-04): owns and has are gone; belongs_to (item → owner) and near are in.
+assert.deepEqual(Object.fromEntries(LM_RELATIONS.map((r) => [r.value, r.bucket])), {
+  related_to: "lateral",
+  part_of: "hierarchical",
+  is_a: "hierarchical",
+  member_of: "hierarchical",
+  leads: "hierarchical",
+  located_in: "hierarchical",
+  near: "lateral",
+  belongs_to: "hierarchical",
+  uses: "uses",
+  family_of: "lateral",
+  lover_of: "lateral",
+  ally_of: "lateral",
+  rival_of: "lateral",
+  needs: "structural",
+  represents: "structural",
+});
+// The pull policy is the spec: [relation, direction seen from the seed, pull] → [pulls, primes].
+for (const [relation, direction, pull, pulls, primes] of [
+  ["located_in", "out", null, true, false],
+  ["located_in", "in", null, false, true],
+  ["located_in", "out", "weak", false, true],
+  ["located_in", "in", "weak", false, true],
+  ["located_in", "in", "pin", true, false],
+  ["part_of", "in", "pin", true, false],
+  ["belongs_to", "out", null, true, false],
+  ["belongs_to", "in", null, false, true],
+  ["leads", "out", null, true, false],
+  ["leads", "in", null, false, true],
+  ["family_of", "both", null, false, true],
+  ["family_of", "both", "weak", false, true],
+  ["family_of", "both", "pin", true, false],
+  ["near", "both", null, false, true],
+  ["uses", "out", null, false, true],
+  ["uses", "out", "pin", true, false],
+  ["uses", "in", null, false, false],
+  ["uses", "in", "pin", false, false],
+  ["owns", "out", "pin", false, false],
+  ["has", "out", null, false, false],
+  ["needs", "out", "pin", false, false],
+  ["represents", "out", null, false, false],
+] as const) {
+  const policy = linkPolicy(relation, direction, pull);
+  assert.deepEqual([policy.pulls, policy.primes], [pulls, primes], `${relation} ${direction} ${pull ?? "default"}`);
+}
+// Summary lines: [relation, direction seen from the parent, pull, ticked optional relations] → listed?
+for (const [relation, direction, pull, optional, listed] of [
+  ["located_in", "in", null, [], true],
+  ["located_in", "out", null, [], false],
+  ["located_in", "out", "weak", [], true],
+  ["part_of", "in", "pin", [], true],
+  ["member_of", "in", null, [], true],
+  ["belongs_to", "in", null, [], true],
+  ["belongs_to", "out", null, [], false],
+  ["leads", "in", null, [], false],
+  ["leads", "in", null, ["leads"], true],
+  ["leads", "out", null, ["leads"], false],
+  ["is_a", "in", null, ["is_a"], true],
+  ["is_a", "in", null, [], false],
+  ["uses", "out", null, ["uses"], true],
+  ["uses", "in", null, ["uses"], false],
+  ["uses", "out", null, [], false],
+  ["family_of", "both", null, [], true],
+  ["related_to", "both", null, [], true],
+  ["owns", "out", null, ["uses"], false],
+  ["represents", "out", null, [], false],
+] as const) {
+  assert.equal(
+    summarizesLink(relation, direction, pull, new Set(optional)),
+    listed,
+    `summary ${relation} ${direction} ${pull ?? "default"} [${optional.join(",")}]`,
+  );
+}
 
 // The one-hop cap must also hold under a tight token budget.
 const oneHopTight = simulateLorebookRetrieval(oneHopPayload, { ...simQuery, maxOneHop: 1, tokenBudget: 15 });
@@ -1908,10 +1999,15 @@ assert.ok(
 for (const relation of LM_RELATIONS) {
   assert.equal(
     SYMMETRIC_RELATIONS.has(relation.value),
-    relation.symmetric,
-    `Relation ${relation.value}: catalog symmetry must match SYMMETRIC_RELATIONS`,
+    relation.bucket === "lateral",
+    `Relation ${relation.value}: the lateral bucket must match SYMMETRIC_RELATIONS`,
   );
 }
+assert.ok(!LM_RELATION_VALUES.includes("owns") && !LM_RELATION_VALUES.includes("has"), "owns and has are gone");
+assert.ok(
+  ["belongs_to", "near"].every((rel) => LM_RELATION_VALUES.includes(rel)),
+  "belongs_to and near are offered",
+);
 assert.ok(LM_RELATION_VALUES.includes("is_a") && LM_RELATION_VALUES.includes("leads"), "is_a and leads are offered");
 assert.ok(
   ["uses", "family_of", "lover_of"].every((rel) => LM_RELATION_VALUES.includes(rel)),
@@ -1922,7 +2018,7 @@ assert.ok(
   "family_of and lover_of are symmetric",
 );
 
-// ── D2 Relation semantics: 1-way vs ↔, priming, owns/uses, leads, ↔ part_of 2-hop, selectiveLogic ──
+// ── D2 Relation semantics (R1): hierarchical pulls along its arrow, uses primes, Pin pulls, pinned part_of 2-hop ──
 {
   const tpl = simNodes.find((n) => n.ref === "lore:class1a") as LmEntryNode;
   const makeEntry = (id: string, name: string, overrides: Partial<LmEntryNode> = {}): LmEntryNode => ({
@@ -1939,7 +2035,8 @@ assert.ok(
     ...overrides,
   });
 
-  // 1) 1-way part_of vs ↔ part_of, plus primed secondary key unlock
+  // 1) part_of pulls along its arrow and primes against it, plus primed secondary key unlock. An old two-way pair is
+  // two links: each side's own copy still pulls the other.
   const kitty = makeEntry("kitty", "Kitty", {
     keys: ["Kitty"],
     relationships: { "kitty-rl": "part_of" },
@@ -1966,7 +2063,7 @@ assert.ok(
   });
   assert.ok(
     kittyOnly.activated.some((a) => a.entry.ref === kittyRl.ref),
-    "↔ part_of pulls sibling entry",
+    "Kitty's own part_of link pulls Kitty RL",
   );
   assert.ok(
     !kittyOnly.activated.some((a) => a.entry.ref === kittyAbilities.ref),
@@ -2108,21 +2205,31 @@ assert.ok(
     "bm25 + primed remains eligible for Stage 2 verification",
   );
 
-  // 3) owns & uses are prime-only in 1-way, strong pull when ↔
+  // 3) uses primes the ability and a pinned uses pulls it; belongs_to (item → owner) pulls the owner and the owner
+  // primes it; a stored owns is inert.
   const wizard = makeEntry("wizard", "Merlin", {
     keys: ["Merlin"],
-    relationships: { fireball: "uses", excal: "owns", staff: "uses" },
+    relationships: { fireball: "uses", excal: "owns", staff: "uses, pin" },
   });
-  const staff = makeEntry("staff", "Elder Staff", {
-    keys: ["Elder Staff"],
-    relationships: { wizard: "uses" },
-  });
+  const staff = makeEntry("staff", "Elder Staff", { keys: ["Elder Staff"] });
   const fireball = makeEntry("fireball", "Fireball", {
     keys: ["Fireball"],
     secondaryKeys: ["ignite"],
   });
-  const excal = makeEntry("excal", "Iron Sword", { keys: ["Iron Sword"] });
-  const possPayload: LmGraphPayload = { ...simPayload, nodes: [wizard, staff, fireball, excal] };
+  const excal = makeEntry("excal", "Iron Sword", {
+    keys: ["Iron Sword"],
+    secondaryKeys: ["gleams"],
+    selective: true,
+    selectiveLogic: "andAny",
+  });
+  const amulet = makeEntry("amulet", "Amulet", {
+    keys: ["Amulet"],
+    secondaryKeys: ["glows"],
+    selective: true,
+    selectiveLogic: "andAny",
+    relationships: { wizard: "belongs_to" },
+  });
+  const possPayload: LmGraphPayload = { ...simPayload, nodes: [wizard, staff, fireball, excal, amulet] };
 
   const wizardActive = simulateLorebookRetrieval(possPayload, {
     queryText: "Merlin adjusts his hat.",
@@ -2132,11 +2239,23 @@ assert.ok(
     maxTextHits: 0,
   });
   assert.ok(!wizardActive.activated.some((a) => a.entry.ref === fireball.ref), "1-way uses does not auto-pull spell");
-  assert.ok(!wizardActive.activated.some((a) => a.entry.ref === excal.ref), "1-way owns does not auto-pull item");
+  assert.ok(!wizardActive.activated.some((a) => a.entry.ref === excal.ref), "a stored owns does not pull");
+  assert.ok(!wizardActive.activated.some((a) => a.entry.ref === amulet.ref), "the owner does not pull its item");
   assert.ok(
     wizardActive.activated.some((a) => a.entry.ref === staff.ref),
-    "↔ uses signature link pulls both ways",
+    "a pinned uses pulls the ability",
   );
+  const merlinRun = (queryText: string) =>
+    simulateLorebookRetrieval(possPayload, {
+      queryText,
+      activeCharacterIds: [],
+      tokenBudget: 2000,
+      maxOneHop: 6,
+      maxTextHits: 0,
+    }).activated.map((a) => a.entry.ref);
+  assert.ok(merlinRun("Merlin's pendant glows.").includes(amulet.ref), "the owner primes its belongs_to item");
+  assert.ok(!merlinRun("Merlin's blade gleams.").includes(excal.ref), "a stored owns primes nothing");
+  assert.ok(merlinRun("The Amulet glows.").includes(wizard.ref), "a belongs_to item pulls its owner");
 
   const fireballMentioned = simulateLorebookRetrieval(possPayload, {
     queryText: "A Fireball explodes.",
@@ -2162,7 +2281,7 @@ assert.ok(
     "1-way uses primes Fireball so its secondary key triggers when relevant",
   );
 
-  // 4) leads is 1-way out unless ↔, social links pull out or ↔
+  // 4) leads (Person → Group) pulls the group; the group primes its leader
   const queen = makeEntry("queen", "Syliveera", { keys: ["Syliveera"], relationships: { court: "leads" } });
   const court = makeEntry("court", "Unseelie Court", { keys: ["Unseelie Court"] });
   const partner = makeEntry("partner", "Elric", { keys: ["Elric"], relationships: { queen: "lover_of" } });
@@ -2189,12 +2308,12 @@ assert.ok(
     "1-way leads pulls led faction",
   );
 
-  // 5) ↔ part_of 2-hop hitchhike
+  // 5) pinned part_of 2-hop hitchhike: a pulled entry brings its pinned sections, one step
   const stu = makeEntry("stu", "Deku", { keys: ["Deku"], relationships: { ua1a: "member_of" } });
-  const ua1a = makeEntry("ua1a", "Class 1-A", { keys: ["Class 1-A"], relationships: { roster: "part_of" } });
+  const ua1a = makeEntry("ua1a", "Class 1-A", { keys: ["Class 1-A"] });
   const roster = makeEntry("roster", "Class 1-A Roster", {
     keys: ["Class 1-A Roster"],
-    relationships: { ua1a: "part_of" },
+    relationships: { ua1a: "part_of, pin" },
   });
   const subNote = makeEntry("sub-note", "Homeroom Note", {
     keys: ["Homeroom Note"],
@@ -2210,9 +2329,14 @@ assert.ok(
   );
   assert.ok(
     hitchRes.activated.some((a) => a.entry.ref === roster.ref),
-    "↔ part_of sibling hitchhikes as 2-hop",
+    "a pinned part_of section hitchhikes as 2-hop",
   );
-  assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "1-way part_of does not hitchhike");
+  assert.ok(
+    hitchRes.activated
+      .find((a) => a.entry.ref === roster.ref)
+      ?.reasons.some((r) => r.detail === "2-hop part_of (Pin) → Class 1-A"),
+  );
+  assert.ok(!hitchRes.activated.some((a) => a.entry.ref === subNote.ref), "an unpinned part_of does not hitchhike");
 
   // D6: loose seeds need 3.5; needs gates never pull their own prerequisites.
   const fel = makeEntry("fel", "Fel");
@@ -2337,9 +2461,9 @@ assert.ok(
   );
   const hopParent = makeEntry("hop-parent", "Hop Parent", {
     keys: [],
-    relationships: { "location-a": "needs", "hop-child": "part_of" },
+    relationships: { "location-a": "needs" },
   });
-  const hopChild = makeEntry("hop-child", "Hop Child", { keys: [], relationships: { "hop-parent": "part_of" } });
+  const hopChild = makeEntry("hop-child", "Hop Child", { keys: [], relationships: { "hop-parent": "part_of, pin" } });
   const hopCaller = { ...caller, relationships: { "hop-parent": "part_of" } };
   const prunedHitch = runNeeds([hopCaller, hopParent, hopChild, { ...location, content: "enormous ".repeat(1000) }], {
     queryText: "Caller Location A",
@@ -2361,13 +2485,13 @@ assert.ok(
   // Codex D6 review P2 fixes: blocked parent cannot prime child; blocked card stub cannot pull missing prereq; budget skips retry after pruning gated constants.
   const primeParent = makeEntry("prime-parent", "PrimeParent", {
     keys: ["PrimeParent"],
-    relationships: { missing: "needs", "prime-child": "owns" },
+    relationships: { missing: "needs" },
   });
   const primeChild = makeEntry("prime-child", "PrimeChild", {
     keys: [],
     secondaryKeys: ["condition"],
     selective: true,
-    relationships: {},
+    relationships: { "prime-parent": "belongs_to" },
   });
   const primedBlocked = runNeeds([primeParent, primeChild], { queryText: "PrimeParent condition", maxTextHits: 0 });
   assert.ok(!primedBlocked.activated.some((item) => item.entry.ref === primeParent.ref));
@@ -2407,7 +2531,7 @@ assert.ok(
   // CR fixes [19, 27]: disabled stub must not seed inherited links; 2-hop skips if its 1-hop parent fails budget.
   const disabledStub = makeEntry("disabled-stub", "Disabled Card Stub", {
     enabled: false,
-    relationships: { "char:deku-card": "represents", roster: "ally_of" },
+    relationships: { "char:deku-card": "represents", roster: "ally_of, pin" },
   });
   const disabledSeedRes = simulateLorebookRetrieval(
     { ...simPayload, nodes: [disabledStub, roster] },

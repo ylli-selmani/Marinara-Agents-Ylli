@@ -65,12 +65,9 @@ const BUDGET_MODE_DESCRIPTIONS: Record<LmRecallSettings["relatedSummariesBudgetM
 };
 
 const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
-  located_in: "Located in",
-  part_of: "Part of",
-  member_of: "Member of",
-  owns: "Owns",
+  leads: "Leads",
+  is_a: "Is a",
   uses: "Uses",
-  has: "Has",
 };
 
 function displayValue(key: RecallKey, settings: LmRecallSettings): string {
@@ -431,7 +428,7 @@ export function RecallFields(props: RecallFieldsProps) {
             Relations to follow
             <LmHelp
               label="relations to follow"
-              text="Which links put a related entry's summary under its parent. Located in, Part of and Member of point from the related entry; Owns, Uses and Has point from the owner."
+              text="Located in, Part of, Member of, Belongs to, the both-ways relations and Weak links always put a related entry's summary under its parent. These add more: Leads lists a group's leader, Is a the instances of a kind, Uses a user's abilities."
             />
           </legend>
           <div className="flex flex-wrap gap-x-3 gap-y-1">

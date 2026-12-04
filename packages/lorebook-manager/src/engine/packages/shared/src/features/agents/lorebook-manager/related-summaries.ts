@@ -4,9 +4,9 @@
  * payload: summaries live on the activated item and in `result.relatedSummaries`, and the Stage 2 finalizer can only
  * take lines away (a late drop must never add lore after the gate).
  */
-import { entryNeedsGates, representedEntityRefs } from "./entity-ref.js";
+import { entryNeedsGates, representedEntityRefs, type LmLinkPull } from "./entity-ref.js";
 import { normalizePlacementSettings, resolveEntryPlacementGroup } from "./placement.js";
-import { LM_RELATIONS } from "./relations.js";
+import { relationWeight, summarizesLink } from "./relations.js";
 import { summaryText, truncateText } from "./text-helpers.js";
 import type {
   LmEntryNode,
@@ -21,19 +21,13 @@ import type {
 
 /** A constant is in every turn, so it anchors summaries only when a key or the location found it too (Ylli, 2026-12-02). */
 const STRONG_PARENT_REASONS = new Set(["keyword", "location"]);
-/** Containment and membership are read from the child toward the parent: child located_in/part_of/member_of parent. */
-const REVERSE_RELATIONS = new Set(["located_in", "part_of", "member_of"]);
-/** Inventory and traits are read from the parent toward the child: parent owns/uses/has child. */
-const OUTWARD_RELATIONS = new Set(["owns", "uses", "has"]);
-const RELATION_WEIGHTS = new Map<string, number>([
-  ...LM_RELATIONS.map((relation) => [relation.value, relation.weight] as const),
-  ["has", 0.7] as const,
-]);
+const DEFAULT_HEADER = "Related entries (brief context):";
 
 export interface RelatedSummaryAdjacencyLink {
   neighborRef: string;
   relation: string;
   direction: "out" | "in" | "both";
+  pull: LmLinkPull | null;
 }
 
 interface ParentPlanState {
@@ -44,11 +38,16 @@ interface ParentPlanState {
   baseText: string;
   lines: LmRelatedSummaryLine[];
   appendedTokens: number;
+  /** The item exists only for its lines (a card's linked entry with nothing else in the prompt). */
+  summaryOnly?: boolean;
+  header?: string;
 }
 
 interface SummaryPlanState {
   placement: LmPlacementSettings;
   parents: Map<string, ParentPlanState>;
+  /** The caller's selection: summary-only items are added to it and leave it with their last line. */
+  activated: LmRetrievalActivatedItem[];
 }
 
 export interface RelatedSummaryPlanInput {
@@ -62,6 +61,13 @@ export interface RelatedSummaryPlanInput {
   selectiveExcludedRefs: ReadonlySet<string>;
   relevanceOf: (ref: string) => number;
   settings: LmRelatedSummarySettings;
+  /** Entries linked to an active Character Card or Persona (`represents`), with the card names: summary parents. */
+  cardParents?: ReadonlyMap<string, string>;
+  /**
+   * Card parents with no item of their own: each lists its links in a fragment that is only those lines, never the
+   * entry's content. Fragments that get lines are appended to `activated`.
+   */
+  summaryOnlyRefs?: ReadonlySet<string>;
   placement?: LmPlacementSettings;
   bookTokenBudgets: ReadonlyMap<string, number>;
   bookUsed: Map<string, number>;
@@ -77,16 +83,6 @@ const PLAN_STATES = new WeakMap<LmRelatedSummaryInfo, SummaryPlanState>();
 
 function textTokenCost(text: string): number {
   return text ? Math.max(1, Math.ceil((text.length + 4) / 4)) : 0;
-}
-
-function relationWeight(relation: string): number {
-  return RELATION_WEIGHTS.get(relation) ?? 0.4;
-}
-
-function relationFitsDirection(relation: string, direction: "out" | "in" | "both"): boolean {
-  if (REVERSE_RELATIONS.has(relation)) return direction !== "out";
-  if (OUTWARD_RELATIONS.has(relation)) return direction !== "in";
-  return false;
 }
 
 function needsSatisfied(entry: LmEntryNode, active: ReadonlySet<string>): boolean {
@@ -107,7 +103,11 @@ function categoryRank(placement: LmPlacementSettings, categoryId: string): numbe
   return index < 0 ? placement.groups.length : index;
 }
 
-function renderBlock(lines: readonly LmRelatedSummaryLine[], placement: LmPlacementSettings): string {
+function renderBlock(
+  lines: readonly LmRelatedSummaryLine[],
+  placement: LmPlacementSettings,
+  header = DEFAULT_HEADER,
+): string {
   if (lines.length === 0) return "";
   const groups = new Map<string, { id: string; label: string; rank: number; lines: LmRelatedSummaryLine[] }>();
   for (const line of lines) {
@@ -124,7 +124,7 @@ function renderBlock(lines: readonly LmRelatedSummaryLine[], placement: LmPlacem
     (a, b) => a.rank - b.rank || a.label.localeCompare(b.label) || a.id.localeCompare(b.id),
   );
   return [
-    "Related entries (brief context):",
+    header,
     ...ordered.map(
       (group) => `${group.label}:\n${group.lines.map((line) => `- ${line.name}: ${line.description}`).join("\n")}`,
     ),
@@ -136,10 +136,19 @@ function appendedSuffix(baseText: string, block: string): string {
   return baseText.length > 0 ? `\n\n${block}` : block;
 }
 
-function parentPriority(item: LmRetrievalActivatedItem): number {
+function parentPriority(item: LmRetrievalActivatedItem, cardParents: ReadonlyMap<string, string>): number {
   if (item.reasons.some((reason) => reason.kind === "location")) return 3;
   if (item.reasons.some((reason) => reason.kind === "keyword")) return 2;
+  if (cardParents.has(item.entry.ref)) return 1;
   return 0;
+}
+
+/** Drop a summary-only item that has no lines left: it would be an empty entry in the prompt. */
+function dropEmptySummaryOnly(parent: ParentPlanState, state: SummaryPlanState): void {
+  if (!parent.summaryOnly || parent.lines.length > 0) return;
+  const index = state.activated.indexOf(parent.item);
+  if (index >= 0) state.activated.splice(index, 1);
+  state.parents.delete(parent.ref);
 }
 
 function childRelevance(input: RelatedSummaryPlanInput, ref: string): number {
@@ -157,7 +166,7 @@ function restoreParentContent(parent: ParentPlanState, state: SummaryPlanState):
 }
 
 function applyParentContent(parent: ParentPlanState, state: SummaryPlanState): void {
-  const block = renderBlock(parent.lines, state.placement);
+  const block = renderBlock(parent.lines, state.placement, parent.header);
   const suffix = appendedSuffix(parent.baseText, block);
   parent.appendedTokens = textTokenCost(suffix);
   parent.item.tokens = parent.baseTokens + parent.appendedTokens;
@@ -177,6 +186,8 @@ function refreshInfo(info: LmRelatedSummaryInfo, state: SummaryPlanState): void 
       ...(parent.baseInjectedContent !== undefined ? { baseInjectedContent: parent.baseInjectedContent } : {}),
       tokens: parent.item.tokens,
       lines: [...parent.lines],
+      ...(parent.summaryOnly ? { summaryOnly: true } : {}),
+      ...(parent.header ? { header: parent.header } : {}),
     });
   }
   info.usedTokens = usedTokens;
@@ -196,14 +207,16 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
   const state: SummaryPlanState = {
     placement: normalizePlacementSettings(input.placement),
     parents: new Map(),
+    activated: input.activated,
   };
   PLAN_STATES.set(info, state);
   if (!input.settings.enabled || input.allocatedTokens <= 0) return info;
 
-  const relationNames = new Set(
+  // Optional relations add to the always-listed ones (`summarizesLink`); an empty list leaves those.
+  const optionalRelations = new Set(
     input.settings.relations.map((relation) => relation.trim().toLowerCase()).filter(Boolean),
   );
-  if (relationNames.size === 0) return info;
+  const cardParents = input.cardParents ?? new Map<string, string>();
 
   const maxPerParent =
     Number.isFinite(input.settings.maxPerParent) && input.settings.maxPerParent > 0
@@ -216,13 +229,38 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
   const usedChildren = new Set<string>();
   let usedSummaryTokens = 0;
 
-  // Locations and keyword hits are the only strong parents. Constants alone, card fragments and graph/loose-only picks
-  // never anchor a description, so Stage 2 can't turn a summary into a paid-call rewrite.
-  const parents = input.activated
-    .filter((item) => item.reasons.some((reason) => STRONG_PARENT_REASONS.has(reason.kind)))
-    .sort(
-      (a, b) => parentPriority(b) - parentPriority(a) || b.score - a.score || a.entry.ref.localeCompare(b.entry.ref),
-    );
+  // Locations, keyword hits and an active card's linked entry are the parents. Constants alone and graph/loose-only
+  // picks never anchor a description, so Stage 2 can't turn a summary into a paid-call rewrite.
+  const activatedRefs = new Set(input.activated.map((item) => item.entry.ref));
+  const summaryOnly = new Set<LmRetrievalActivatedItem>();
+  const parents = [
+    ...input.activated.filter(
+      (item) =>
+        cardParents.has(item.entry.ref) || item.reasons.some((reason) => STRONG_PARENT_REASONS.has(reason.kind)),
+    ),
+    ...[...(input.summaryOnlyRefs ?? [])].flatMap((ref) => {
+      const entry = input.entriesByRef.get(ref);
+      const names = cardParents.get(ref);
+      if (!entry || names === undefined || activatedRefs.has(ref)) return [];
+      // Never the entry's content: the card itself is in the prompt, and its linked entry is only its links here.
+      const item: LmRetrievalActivatedItem = {
+        entry,
+        injectedContent: "",
+        tokens: 0,
+        score: 1,
+        tier: "card",
+        reasons: [{ kind: "card_sheet", detail: `Related entries for ${names}`, score: 1 }],
+        viaRefs: [],
+      };
+      summaryOnly.add(item);
+      return [item];
+    }),
+  ].sort(
+    (a, b) =>
+      parentPriority(b, cardParents) - parentPriority(a, cardParents) ||
+      b.score - a.score ||
+      a.entry.ref.localeCompare(b.entry.ref),
+  );
 
   for (const parent of parents) {
     if (usedSummaryTokens >= input.allocatedTokens) break;
@@ -232,7 +270,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     >();
     for (const link of input.adjacency.get(parent.entry.ref) ?? []) {
       const relation = link.relation.trim().toLowerCase();
-      if (!relationNames.has(relation) || !relationFitsDirection(relation, link.direction)) continue;
+      if (!summarizesLink(relation, link.direction, link.pull, optionalRelations)) continue;
       if (!input.eligibleRefs.has(link.neighborRef)) continue;
       const child = input.entriesByRef.get(link.neighborRef);
       if (!child || child.ref === parent.entry.ref) continue;
@@ -265,6 +303,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     );
     if (children.length === 0) continue;
 
+    const fragment = summaryOnly.has(parent);
     const parentState: ParentPlanState = {
       ref: parent.entry.ref,
       item: parent,
@@ -273,6 +312,9 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
       baseText: parent.injectedContent ?? parent.entry.content,
       lines: [],
       appendedTokens: 0,
+      ...(fragment
+        ? { summaryOnly: true, header: `${cardParents.get(parent.entry.ref)}, related entries (brief context):` }
+        : {}),
     };
 
     for (const child of children) {
@@ -288,7 +330,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
         description: child.description,
       };
       const nextLines = [...parentState.lines, line];
-      const block = renderBlock(nextLines, state.placement);
+      const block = renderBlock(nextLines, state.placement, parentState.header);
       const nextAppended = textTokenCost(appendedSuffix(parentState.baseText, block));
       const delta = nextAppended - parentState.appendedTokens;
       if (usedSummaryTokens + delta > input.allocatedTokens) continue;
@@ -306,6 +348,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     if (parentState.lines.length === 0) continue;
     applyParentContent(parentState, state);
     state.parents.set(parent.entry.ref, parentState);
+    if (fragment) input.activated.push(parent);
   }
 
   refreshInfo(info, state);
@@ -326,7 +369,7 @@ function childRemovals(state: SummaryPlanState, childRef: string): ParentRemoval
   for (const parent of state.parents.values()) {
     if (!parent.lines.some((line) => line.childRef === childRef)) continue;
     const lines = parent.lines.filter((line) => line.childRef !== childRef);
-    const block = renderBlock(lines, state.placement);
+    const block = renderBlock(lines, state.placement, parent.header);
     const suffix = appendedSuffix(parent.baseText, block);
     const appendedTokens = textTokenCost(suffix);
     removals.push({
@@ -378,6 +421,7 @@ export function dropRelatedSummaryChild(info: LmRelatedSummaryInfo, childRef: st
     else if (parent.baseInjectedContent !== undefined) parent.item.injectedContent = parent.baseInjectedContent;
     else delete parent.item.injectedContent;
     if (parent.lines.length === 0) state.parents.delete(parent.ref);
+    dropEmptySummaryOnly(parent, state);
   }
   refreshInfo(info, state);
   return refundOf(removals);
@@ -450,6 +494,7 @@ export function finalizeRelatedSummaries(
   const active = activeRefsAfterStage2(result, payload);
 
   const replacements = new Map<string, LmRetrievalActivatedItem>();
+  const removed = new Set<string>();
   const nextParents: LmRelatedSummaryInfo["parents"] = [];
   let changed = false;
   for (const parent of info.parents) {
@@ -471,6 +516,10 @@ export function finalizeRelatedSummaries(
       continue;
     }
     changed = true;
+    if (lines.length === 0 && parent.summaryOnly) {
+      removed.add(parent.parentRef);
+      continue;
+    }
     if (lines.length === 0) {
       const restored = { ...current, tokens: parent.baseTokens };
       if (parent.baseInjectedContent !== undefined) restored.injectedContent = parent.baseInjectedContent;
@@ -479,7 +528,7 @@ export function finalizeRelatedSummaries(
       continue;
     }
     const baseText = parent.baseInjectedContent ?? current.entry.content;
-    const block = renderBlock(lines, resolvedPlacement);
+    const block = renderBlock(lines, resolvedPlacement, parent.header);
     const suffix = appendedSuffix(baseText, block);
     const appendedTokens = textTokenCost(suffix);
     const nextItem = {
@@ -492,7 +541,9 @@ export function finalizeRelatedSummaries(
   }
   if (!changed) return result;
 
-  const activated = result.activated.map((item) => replacements.get(item.entry.ref) ?? item);
+  const activated = result.activated
+    .filter((item) => !removed.has(item.entry.ref))
+    .map((item) => replacements.get(item.entry.ref) ?? item);
   const nextInfo: LmRelatedSummaryInfo = {
     allocatedTokens: info.allocatedTokens,
     usedTokens: nextParents.reduce((sum, parent) => sum + parent.tokens - parent.baseTokens, 0),

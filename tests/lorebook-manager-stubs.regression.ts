@@ -801,10 +801,6 @@ async function main() {
     const felNode: LmEntryNode = {
       ...(felPayload.nodes.find((n) => n.ref === `lore:${felEntry!.id}`) as LmEntryNode),
       content: "Role: Mage\nCurrently: Concentrating",
-      relationships: {
-        ...(felPayload.nodes.find((n) => n.ref === `lore:${felEntry!.id}`) as LmEntryNode).relationships,
-        house: "owns",
-      },
     };
     const felHouse: LmEntryNode = {
       ...stub,
@@ -819,7 +815,7 @@ async function main() {
       content: "Quiet cottage.",
       characterFilterMode: "any",
       characterFilterIds: [],
-      relationships: {},
+      relationships: { [felEntry!.id]: "belongs_to" },
     };
     const personaSim = simulateLorebookRetrieval(
       { ...felPayload, nodes: [...felPayload.nodes.filter((n) => n.ref !== felNode.ref), felNode, felHouse] },

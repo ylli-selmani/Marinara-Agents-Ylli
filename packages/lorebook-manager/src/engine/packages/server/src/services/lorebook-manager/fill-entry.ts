@@ -12,6 +12,7 @@ import {
   representedEntityRefs,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { composePrompt } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
+import { relationBucket } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import {
   CHAT_MENTION_TERMS,
   classifyEntryWithFallback,
@@ -577,6 +578,8 @@ function fillReferences(
     const node = byRef.get(otherRef);
     if (!readable(node) || (node.nodeType === "lore" && !node.enabled)) continue;
     const explicit = edge.kind === "explicit";
+    // A relation the package doesn't know (an `owns` from before R1) is inert: Fill doesn't read it either.
+    if (explicit && relationBucket(edge.relation) === null) continue;
     const relation: LmFillReferenceRelation = explicit
       ? outgoing || edge.bidirectional
         ? "links_to"

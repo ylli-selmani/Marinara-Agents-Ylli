@@ -1,16 +1,16 @@
-import { LM_RELATIONS } from "./relations.js";
+import { isLinkRelation, linkPolicy, relationBucket } from "./relations.js";
 import { dropRelatedSummaryChild, planRelatedSummaries, previewRelatedSummaryChild } from "./related-summaries.js";
 import { stubSheetLines } from "./sheets.js";
 import { normalizeRelatedSummarySettings } from "./summary-settings.js";
 import { escapeRegExp } from "./text-helpers.js";
 import {
   entryNeedsGates,
-  isImpliedMutualLink,
   parseEntityRef,
   parseRelationshipValue,
   representedCardIds,
   representedPersonaIds,
   representedEntityRefs,
+  type LmLinkPull,
 } from "./entity-ref.js";
 import type {
   LmBm25Strictness,
@@ -448,33 +448,6 @@ function computeBm25Scores(
   return scores;
 }
 
-const POSSESSIVE_RELATIONS = new Set([...LM_RELATIONS.filter((r) => r.possessive).map((r) => r.value), "has"]);
-const RELATION_WEIGHTS = new Map([...LM_RELATIONS.map((r) => [r.value, r.weight] as const), ["has", 0.7] as const]);
-
-function relationWeight(base: string): number {
-  return RELATION_WEIGHTS.get(base) ?? 0.4;
-}
-
-function oneHopPolicy(
-  relation: string,
-  direction: "out" | "in" | "both",
-): { weight: number; autoPull: boolean; primesNeighbor: boolean } {
-  const base = relation.trim().toLowerCase();
-  const weight = relationWeight(base);
-  if (direction === "both") {
-    return { weight, autoPull: true, primesNeighbor: false };
-  }
-  if (POSSESSIVE_RELATIONS.has(base)) {
-    // 1-way owns/uses/has never auto-dumps inventory or abilities; owner/user -> item/ability primes it only.
-    return { weight, autoPull: false, primesNeighbor: direction === "out" };
-  }
-  if (direction === "out") {
-    return { weight, autoPull: true, primesNeighbor: false };
-  }
-  // 1-way reverse (parent/target -> child/sender): never auto-pulls, primes child/sender instead.
-  return { weight, autoPull: false, primesNeighbor: true };
-}
-
 /**
  * Pure-code Stage 1 retrieval simulation over loaded lorebook entries.
  * Respects enabled state, native active-card filters, `represents` card proxy
@@ -507,7 +480,7 @@ export function simulateLorebookRetrieval(
     if (locationEntryRefs.has(entry.ref)) return true;
     if (!currentLocationId) return false;
     return Object.entries(entry.relationships).some(([rawKey, relation]) => {
-      if (!parseRelationshipValue(relation).relation) return false;
+      if (!isLinkRelation(parseRelationshipValue(relation).relation ?? "")) return false;
       const parsed = parseEntityRef(rawKey);
       return parsed?.kind === "loc" && parsed.id === currentLocationId;
     });
@@ -818,18 +791,27 @@ export function simulateLorebookRetrieval(
     }
   }
 
-  // Build bidirectional lore adjacency, merging opposing out/in links of the same relation into <->.
-  type AdjLink = { neighborRef: string; relation: string; direction: "out" | "in" | "both" };
+  // Lore adjacency, one link per relation and stored direction. A lateral is undirected: an identical copy on the other
+  // entry counts once, and it is pinned when either copy pins. A hierarchical link stored on both entries stays two
+  // facts, each with its own pull setting. Inert relations (unknown, `needs`, `represents`) are no links here.
+  type AdjLink = { neighborRef: string; relation: string; direction: "out" | "in" | "both"; pull: LmLinkPull | null };
   const adjacency = new Map<string, AdjLink[]>();
   const adjByPair = new Map<string, AdjLink>();
-  const upsertAdj = (fromRef: string, neighborRef: string, relation: string, direction: "out" | "in") => {
-    const pairKey = `${fromRef}\u0000${neighborRef}\u0000${relation.trim().toLowerCase()}`;
+  const upsertAdj = (
+    fromRef: string,
+    neighborRef: string,
+    relation: string,
+    stored: "out" | "in",
+    pull: LmLinkPull | null,
+  ) => {
+    const direction = relationBucket(relation) === "lateral" ? "both" : stored;
+    const pairKey = `${fromRef}\u0000${neighborRef}\u0000${relation}\u0000${direction}`;
     const existing = adjByPair.get(pairKey);
     if (existing) {
-      if (existing.direction !== direction) existing.direction = "both";
+      if (pull === "pin" || !existing.pull) existing.pull = pull ?? existing.pull;
       return;
     }
-    const item: AdjLink = { neighborRef, relation, direction };
+    const item: AdjLink = { neighborRef, relation, direction, pull };
     adjByPair.set(pairKey, item);
     const list = adjacency.get(fromRef);
     if (list) list.push(item);
@@ -854,26 +836,22 @@ export function simulateLorebookRetrieval(
 
   for (const entry of scopedEntries) {
     for (const [rawKey, rawRelation] of Object.entries(entry.relationships)) {
-      const rel = parseRelationshipValue(rawRelation).relation;
-      if (!rel || rel === "represents") continue;
+      const { relation: rel, pull } = parseRelationshipValue(rawRelation);
+      if (!rel || !isLinkRelation(rel)) continue;
       const parsed = parseEntityRef(rawKey);
       if (!parsed) continue;
       if (parsed.kind === "lore") {
         const target = entriesByRef.get(parsed.ref);
         if (!target || target.ref === entry.ref) continue;
-        upsertAdj(entry.ref, target.ref, rel, "out");
-        upsertAdj(target.ref, entry.ref, rel, "in");
+        upsertAdj(entry.ref, target.ref, rel, "out", pull);
+        upsertAdj(target.ref, entry.ref, rel, "in", pull);
       } else if (parsed.kind === "char" || parsed.kind === "persona") {
-        const mutual = isImpliedMutualLink(parsed.ref, rel);
+        // A link to a card is a link to its linked entry (a card has no relationships of its own).
         const stubMap = parsed.kind === "char" ? stubRefsByCardId : stubRefsByPersonaId;
         for (const stubRef of stubMap.get(parsed.id) ?? []) {
           if (stubRef === entry.ref) continue;
-          upsertAdj(entry.ref, stubRef, rel, "out");
-          upsertAdj(stubRef, entry.ref, rel, "in");
-          if (mutual) {
-            upsertAdj(entry.ref, stubRef, rel, "in");
-            upsertAdj(stubRef, entry.ref, rel, "out");
-          }
+          upsertAdj(entry.ref, stubRef, rel, "out", pull);
+          upsertAdj(stubRef, entry.ref, rel, "in", pull);
         }
       }
     }
@@ -937,8 +915,8 @@ export function simulateLorebookRetrieval(
   for (const [seedRef, seedName] of primingSeeds) {
     for (const link of adjacency.get(seedRef) ?? []) {
       if (!eligibleSet.has(link.neighborRef) || directCandidates.has(link.neighborRef)) continue;
-      const policy = oneHopPolicy(link.relation, link.direction);
-      if (!policy.primesNeighbor) continue;
+      const policy = linkPolicy(link.relation, link.direction, link.pull);
+      if (!policy.primes) continue;
       const prev = primedByRef.get(link.neighborRef);
       if (!prev || policy.weight > prev.weight) {
         primedByRef.set(link.neighborRef, {
@@ -1136,24 +1114,26 @@ export function simulateLorebookRetrieval(
         const neighborEntry = entriesByRef.get(link.neighborRef);
         if (!neighborEntry) continue;
 
-        const policy = oneHopPolicy(link.relation, link.direction);
-        if (!policy.autoPull) continue;
+        const policy = linkPolicy(link.relation, link.direction, link.pull);
+        if (!policy.pulls) continue;
 
         const bm25 = bm25Scores.get(link.neighborRef)?.score ?? 0;
         const hopScore = policy.weight * seed.seedScore + bm25 * 0.25;
         // The badge sits on the neighbour, so the arrow reads from it: link "in" (neighbour → seed) shows "→ seed".
-        const arrow = link.direction === "both" ? "↔" : link.direction === "in" ? "→" : "←";
+        // A lateral has no direction; a pinned link says so, since that is why it pulled.
+        const arrow = link.direction === "both" ? "—" : link.direction === "in" ? "→" : "←";
+        const label = link.pull === "pin" ? `${link.relation} (Pin)` : link.relation;
         const reason: LmRetrievalReason = seed.viaCardName
           ? {
               kind: "card_inherited",
-              detail: `Card link (${seed.viaCardName}) ${link.relation} ${arrow} ${seedEntry.name}`,
+              detail: `Card link (${seed.viaCardName}) ${label} ${arrow} ${seedEntry.name}`,
               score: hopScore,
               fromRef: seedRef,
               relation: link.relation,
             }
           : {
               kind: "graph_1hop",
-              detail: `1-hop ${link.relation} ${arrow} ${seedEntry.name}`,
+              detail: `1-hop ${label} ${arrow} ${seedEntry.name}`,
               score: hopScore,
               fromRef: seedRef,
               relation: link.relation,
@@ -1175,12 +1155,12 @@ export function simulateLorebookRetrieval(
       }
     }
 
-    // Tiny ↔ part_of 2-hop hitchhike: when a 1-hop entry is split for prompt ordering (`↔ part_of`), bring its sibling
-    // section along so split entries stay whole without opening general 2-hop traversal.
+    // 2-hop hitchhike, one step: a 1-hop entry brings its pinned `part_of` sections along (a section split off the same
+    // subject, Pin = always travel together), so a split entry stays whole without opening general 2-hop traversal.
     const hitchByRef = new Map<string, OneHopCandidate>();
     for (const [hopRef, hop] of oneHopByRef) {
       for (const link of adjacency.get(hopRef) ?? []) {
-        if (link.relation.trim().toLowerCase() !== "part_of" || link.direction !== "both") continue;
+        if (link.relation !== "part_of" || link.pull !== "pin" || link.direction !== "in") continue;
         if (
           !eligibleSet.has(link.neighborRef) ||
           directCandidates.has(link.neighborRef) ||
@@ -1193,7 +1173,7 @@ export function simulateLorebookRetrieval(
         const hitchScore = hop.score * 0.9;
         const reason: LmRetrievalReason = {
           kind: "graph_1hop",
-          detail: `2-hop part_of ↔ ${hop.entry.name}`,
+          detail: `2-hop part_of (Pin) → ${hop.entry.name}`,
           score: hitchScore,
           fromRef: hopRef,
           relation: "part_of",
@@ -1299,10 +1279,12 @@ export function simulateLorebookRetrieval(
     })),
   ];
 
+  const pooledRefs = new Set(orderedPool.map((item) => item.entry.ref));
   const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
   const summarySettings = input.relatedSummaries ? normalizeRelatedSummarySettings(input.relatedSummaries) : null;
-  const summariesEnabled = summarySettings?.enabled === true && summarySettings.relations.length > 0;
+  // Containment, ownership, laterals, Weak links and the card's own links always list; the ticked list only adds to them.
+  const summariesEnabled = summarySettings?.enabled === true;
   const summaryShare =
     summariesEnabled && summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
   const baseBudget =
@@ -1442,6 +1424,10 @@ export function simulateLorebookRetrieval(
         semanticHit(ref) ??
         0,
       settings: summarySettings,
+      cardParents: cardInheritedSeeds,
+      // A card's linked entry with no item in the pool (excluded by its card with no state lines, or unmatched) lists
+      // its links in a fragment of its own. One with an item, even one the budget dropped, gets none.
+      summaryOnlyRefs: new Set([...cardInheritedSeeds.keys()].filter((ref) => !pooledRefs.has(ref))),
       ...(input.summaryPlacement !== undefined ? { placement: input.summaryPlacement } : {}),
       bookTokenBudgets: bookBudgetsById,
       bookUsed,

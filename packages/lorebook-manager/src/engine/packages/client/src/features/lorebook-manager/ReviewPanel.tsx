@@ -35,6 +35,7 @@ import {
 import { confirmWithHostOrBrowser } from "./host-components";
 import { ForbiddenNames } from "./ForbiddenNames";
 import { LinkTargetPicker, type LinkTargetOption } from "./pickers";
+import { tagGroupLabel } from "./tag-options";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 
@@ -228,7 +229,9 @@ function EditableLinkChips({
                       other.key === link.key
                         ? {
                             ...other,
-                            direction: nextValue === "out" ? undefined : (nextValue as "in" | "both"),
+                            // Sent as "out", not left out: Apply keeps the card's own direction for a link without one,
+                            // so a Weaver's incoming link turned outgoing would stay incoming.
+                            direction: nextValue as "out" | "in" | "both",
                           }
                         : other,
                     ),
@@ -916,7 +919,8 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
         : isPersonaLinked
           ? `Persona linked entry · ${node.lorebookName}`
           : node.lorebookName;
-      options.push({ ref: node.ref, name: node.name, nodeType: "lore", lorebookName });
+      const group = isCardLinked ? "Character Cards" : isPersonaLinked ? "Personas" : tagGroupLabel(node.tag);
+      options.push({ ref: node.ref, name: node.name, nodeType: "lore", lorebookName, group });
     }
     return options.sort((a, b) => a.name.localeCompare(b.name));
   }, [payload]);

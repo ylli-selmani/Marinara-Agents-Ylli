@@ -16,9 +16,9 @@ import {
   createSheetContent,
   LM_SHEET_LEAD,
   normalizeFieldEdits,
-  parseSheetLines,
   populatedSheetFields,
   sheetFields,
+  sheetLineValues,
   sheetFieldEdits,
   stubSheetFields,
   type LmSheetOverrides,
@@ -963,12 +963,16 @@ export async function runLoresmith(
         .map((raw) => (raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}))
         .find((raw) => raw.id === entry.id);
       if (typeof stored?.content === "string") {
-        const lines = parseSheetLines(stored.content);
+        // Read as the first pass did: leading prose is the Description's value, and chat never rewrites it.
+        const values = sheetLineValues(stored.content);
+        const storedLead = populatedSheetFields(stored.content).has(LM_SHEET_LEAD.toLowerCase());
         edits = fresh
-          .map((edit) => ({
-            ...edit,
-            from: lines.find((line) => line.field.toLowerCase() === edit.field.toLowerCase())?.value ?? null,
-          }))
+          .filter((edit) => {
+            if (!storedLead || edit.field.toLowerCase() !== LM_SHEET_LEAD.toLowerCase()) return true;
+            skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept its Description" });
+            return false;
+          })
+          .map((edit) => ({ ...edit, from: values.get(edit.field.toLowerCase()) ?? null }))
           .filter((edit) => edit.from === null || comparableFact(edit.from) !== comparableFact(edit.to));
         if (edits.length === 0) continue;
       }

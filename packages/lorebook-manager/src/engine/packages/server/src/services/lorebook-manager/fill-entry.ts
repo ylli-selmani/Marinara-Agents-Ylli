@@ -122,6 +122,8 @@ export interface FillSubject {
   template: readonly string[];
   /** Create & fill: the entry doesn't exist yet; its text is the user's draft. */
   isNew?: boolean;
+  /** A new entry's draft without sheet lines: notes, not lines, so every sheet line is still missing. */
+  notesDraft?: boolean;
 }
 
 export interface FillSourceTexts {
@@ -797,7 +799,8 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
         ? "Nothing to fill from: say what it should be in Instructions, add a reference or a draft, pick a chat that mentions it, or let the model add details"
         : `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}; or write Instructions`
       : null;
-  const missingFields = missingSheetLines(waiting.content, template);
+  // Notes have no lines yet: their prose isn't the Description (the card is built from what the model fills).
+  const missingFields = draftIsNotes ? [...template] : missingSheetLines(waiting.content, template);
 
   const usedLabels = [
     ...(instructions ? ["your instructions"] : []),
@@ -833,6 +836,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       ...(waiting.removedKeys.length > 0 ? { removedKeys: waiting.removedKeys } : {}),
       template,
       ...(ctx.create ? { isNew: true } : {}),
+      ...(draftIsNotes ? { notesDraft: true } : {}),
     },
     storedContent,
     sources: {
@@ -858,7 +862,7 @@ export function leftOutText(skipped: ReadonlyArray<{ name: string; why: string }
 /** The user message of a fill call. */
 export function fillUserPrompt(subject: FillSubject, sources: FillSourceTexts, replaceFilled: boolean): string {
   const prose = subject.template.length === 0;
-  const missing = missingSheetLines(subject.content, subject.template);
+  const missing = subject.notesDraft ? [...subject.template] : missingSheetLines(subject.content, subject.template);
   const content =
     subject.content.length > ENTRY_CHARS ? `${subject.content.slice(0, ENTRY_CHARS)}…` : subject.content.trim();
   const entry = [
@@ -922,7 +926,8 @@ export function fillPatch(input: {
     if (lost.length > 0) skipped.push({ name: "text", why: `the rewrite dropped ${lost.join(", ")}` });
     else if (text && !unchanged(input.storedContent) && !unchanged(subject.content)) patch.content = text;
   } else {
-    const shown = sheetLineValues(subject.content);
+    // Notes aren't kept, so a line that echoes them is still news.
+    const shown = sheetLineValues(subject.notesDraft ? "" : subject.content);
     const order = new Map(subject.template.map((field, index) => [field.toLowerCase(), index] as const));
     const rank = (field: string) => order.get(field.toLowerCase()) ?? subject.template.length;
     // Filled means not missing: the prose an entry opens with is its Description, though it has no "Description:".

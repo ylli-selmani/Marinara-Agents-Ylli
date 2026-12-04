@@ -913,12 +913,18 @@ export function simulateLorebookRetrieval(
   }
 
   // A constant is in every turn, so its 100 says nothing about this one: it primes and seeds neighbours only when a key,
-  // the location or the text found it as well (Ylli, 2026-12-02 and 2026-12-04).
+  // the location or the text found it as well (Ylli, 2026-12-02 and 2026-12-04). Found by text alone, it needs the
+  // loose-hit score like any other entry.
   const turnScore = (direct: DirectCandidate) => direct.score - (direct.tier === "constant" ? 100 : 0);
+  const LOOSE_SEED_THRESHOLD = 3.5;
+  const isConfirmedSeed = (direct: DirectCandidate) =>
+    direct.reasons.some((reason) => reason.kind === "keyword" || reason.kind === "location");
+  const seedsNeighbours = (direct: DirectCandidate) =>
+    turnScore(direct) >= (isConfirmedSeed(direct) ? 2.2 : LOOSE_SEED_THRESHOLD);
 
   const primingSeeds = new Map<string, string>();
   for (const [ref, direct] of directCandidates) {
-    if (turnScore(direct) >= 2.2) primingSeeds.set(ref, direct.entry.name);
+    if (seedsNeighbours(direct)) primingSeeds.set(ref, direct.entry.name);
   }
   for (const [ref, cardName] of cardInheritedSeeds) {
     if (!primingSeeds.has(ref)) {
@@ -1104,12 +1110,10 @@ export function simulateLorebookRetrieval(
   };
   const oneHopByRef = new Map<string, OneHopCandidate>();
 
-  const LOOSE_SEED_THRESHOLD = 3.5;
   const seedEntries = new Map<string, { viaCardName?: string; seedScore: number; matchedLocation: boolean }>();
   for (const [ref, direct] of directCandidates) {
-    const isConfirmedSeed = direct.reasons.some((reason) => reason.kind === "keyword" || reason.kind === "location");
     const score = turnScore(direct);
-    if (score >= (isConfirmedSeed ? 2.2 : LOOSE_SEED_THRESHOLD)) {
+    if (seedsNeighbours(direct)) {
       seedEntries.set(ref, {
         viaCardName: cardInheritedSeeds.get(ref),
         seedScore: Math.min(1.5, Math.max(0.75, score / 10)),

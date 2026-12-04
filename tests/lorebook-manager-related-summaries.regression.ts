@@ -535,6 +535,19 @@ function constantsAloneDoNotSeed() {
     ["lore:lands"],
     "named this turn, it carries related summaries",
   );
+
+  // Found by its text alone, it needs the loose-hit score (3.5) like any entry: a weak match primes nothing.
+  const textual = entries.map((item) =>
+    item.id === "realm" ? { ...item, content: "Salt marshes and tidewater flats." } : item,
+  );
+  const weak = run(textual, { ...options, queryText: "tidewater flats by the harbor" });
+  const weakScore =
+    weak.activated.find((item) => item.entry.ref === "lore:realm")?.reasons.find((reason) => reason.kind === "bm25")
+      ?.score ?? 0;
+  assert.ok(weakScore >= 2.2 && weakScore < 3.5, `precondition: a weak text match (${weakScore})`);
+  assert.ok(!has(weak, "dock"), "a weak text match primes no secondary keys");
+  const strong = run(textual, { ...options, queryText: "salt marshes and tidewater flats by the harbor" });
+  assert.ok(has(strong, "dock") && has(strong, "cosmos"), "a strong one primes and pulls like any entry");
 }
 
 function deterministicMultiParentDedup() {

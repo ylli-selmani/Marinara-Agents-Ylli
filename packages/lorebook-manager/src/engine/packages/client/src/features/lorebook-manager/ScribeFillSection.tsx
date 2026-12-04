@@ -481,8 +481,12 @@ export function ScribeFillSection({
   const groups = [...byCategory.entries()]
     .sort(([a], [b]) => byReferenceGroup(a, b))
     .map(([group, items]) => ({ group, items }));
-  const removeMatched = () =>
-    setSkipped([...skipped, ...matched.map((reference) => reference.ref).filter((ref) => !skipped.includes(ref))]);
+  // Like removing each row: one you picked as well goes too, instead of coming back as "added by you".
+  const removeMatched = () => {
+    const refs = matched.map((reference) => reference.ref);
+    setPicked(picked.filter((ref) => !refs.includes(ref)));
+    setSkipped([...skipped, ...refs.filter((ref) => !skipped.includes(ref))]);
+  };
   const referenceRow = (reference: LmFillReference) => (
     <div key={reference.ref} className={reference.relation === "always_on" ? ALWAYS_ON_ROW : REFERENCE_ROW}>
       <div className="min-w-0 flex-1">
@@ -516,15 +520,33 @@ export function ScribeFillSection({
   const canRun = ready && !busy && Boolean(plan) && !awaitingChat && !plan?.blocked && !planQuery.isFetching;
   const runLabel = changing ? "Starting…" : target.mode === "create" ? "Write it" : "Rewrite it";
   const showsRun = !jobRunning && !showingResult;
+  const resultGone = showingResult && (resultQuery.isError || (resultQuery.isSuccess && !result));
+  const resultLoading = showingResult && resultQuery.isPending;
+  const startOver = () => {
+    setResultId(null);
+    setJobId(null);
+    setUseModel(false);
+  };
 
-  // The footer's main button runs the same start, with what the section holds when it is pressed.
+  // The footer's main button runs the same start, with what the section holds when it is pressed. While the result
+  // loads it says so, and a result handled elsewhere offers Start over there too: never a dead grey button.
   const startRef = useRef(start);
   startRef.current = start;
+  const startOverRef = useRef(startOver);
+  startOverRef.current = startOver;
   const onRunnerRef = useRef(onRunnerChange);
   onRunnerRef.current = onRunnerChange;
   useEffect(() => {
-    onRunnerRef.current?.(showsRun ? { label: runLabel, canRun, run: () => void startRef.current() } : null);
-  }, [showsRun, runLabel, canRun]);
+    onRunnerRef.current?.(
+      showsRun
+        ? { label: runLabel, canRun, run: () => void startRef.current() }
+        : resultGone
+          ? { label: "Start over", canRun: true, run: () => startOverRef.current() }
+          : resultLoading
+            ? { label: "Loading…", canRun: false, run: () => undefined }
+            : null,
+    );
+  }, [showsRun, runLabel, canRun, resultGone, resultLoading]);
   useEffect(() => () => onRunnerRef.current?.(null), []);
 
   return (
@@ -620,27 +642,18 @@ export function ScribeFillSection({
           Review.
           {job?.detail && job.detail !== "Stopped" ? ` ${job.detail}.` : ""}
         </p>
-      ) : resultId && (resultQuery.isError || (resultQuery.isSuccess && !result)) ? (
+      ) : resultGone ? (
         <div className="flex flex-wrap items-center gap-2" role="status">
           <span>
             {resultQuery.isError
               ? `Could not load the suggestion: ${resultQuery.error.message}. It waits in Review.`
               : "This suggestion was already handled in Review."}
           </span>
-          <button
-            type="button"
-            className={CONTROL}
-            style={CONTROL_STYLE}
-            onClick={() => {
-              setResultId(null);
-              setJobId(null);
-              setUseModel(false);
-            }}
-          >
+          <button type="button" className={CONTROL} style={CONTROL_STYLE} onClick={startOver}>
             Start over
           </button>
         </div>
-      ) : resultId && resultQuery.isPending ? (
+      ) : resultLoading ? (
         <p role="status">Loading the suggestion…</p>
       ) : null}
 

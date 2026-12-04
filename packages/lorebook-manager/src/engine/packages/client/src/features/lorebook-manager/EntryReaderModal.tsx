@@ -201,7 +201,6 @@ function ScribeFold({
   );
 }
 
-/** Accept / Redo / Discard for a Scribe result, right under the Content it wrote. */
 /** The footer's main button while the Scribe section is open: the section's own run, same label, same guard. */
 function ScribeFooterButton({
   runner,
@@ -233,6 +232,7 @@ function duplicateName(entryId: string | null | undefined, graphNodes: readonly 
   return graphNodes.find((graphNode) => graphNode.ref === `lore:${entryId}`)?.name ?? "an existing entry";
 }
 
+/** Accept / Redo / Discard for a Scribe result, right under the Content it wrote. */
 function ScribeResultBar({
   acceptLabel,
   disabled,

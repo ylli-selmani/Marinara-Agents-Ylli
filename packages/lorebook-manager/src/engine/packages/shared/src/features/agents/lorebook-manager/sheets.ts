@@ -157,17 +157,23 @@ function leadProse(lines: readonly string[]): { start: number; end: number } | n
   if (start >= lines.length || parseSheetLines(lines[start]!).length > 0) return null;
   let end = start;
   while (end + 1 < lines.length && lines[end + 1]!.trim() && parseSheetLines(lines[end + 1]!).length === 0) end++;
-  return { start, end };
+  // A rule ("---", "***") is no Description.
+  return isPopulatedSheetValue(lines.slice(start, end + 1).join(" ")) ? { start, end } : null;
 }
 
-/** Lower-cased names of the lines that have a value. Leading prose counts as the Description. */
+/**
+ * Lower-cased names of the lines that have a value. Leading prose counts as the Description when there is no
+ * "Description:" line (a blank one is the line edits write, as in sheetLineValues).
+ */
 export function populatedSheetFields(content: string): Set<string> {
+  const lines = parseSheetLines(content);
   const present = new Set(
-    parseSheetLines(content)
-      .filter((line) => isPopulatedSheetValue(line.value))
-      .map((line) => line.field.toLowerCase()),
+    lines.filter((line) => isPopulatedSheetValue(line.value)).map((line) => line.field.toLowerCase()),
   );
-  if (leadProse(content.split(/\r?\n/u))) present.add(LM_SHEET_LEAD.toLowerCase());
+  const lead = LM_SHEET_LEAD.toLowerCase();
+  if (!lines.some((line) => line.field.toLowerCase() === lead) && leadProse(content.split(/\r?\n/u))) {
+    present.add(lead);
+  }
   return present;
 }
 

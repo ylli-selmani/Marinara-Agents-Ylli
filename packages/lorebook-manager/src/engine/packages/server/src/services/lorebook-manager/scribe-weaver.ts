@@ -9,6 +9,7 @@ export { summaryText } from "../../../../shared/src/features/agents/lorebook-man
 import {
   isStubRelationships,
   parseEntityRef,
+  parseRelationshipValue,
   representedEntityRefs,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
@@ -477,11 +478,16 @@ function displayName(node: LmEntryNode | LmEntityNode, renamedName?: string): st
   return `${node.name} (${node.nodeType === "persona" ? "persona" : "card"})`;
 }
 
-/** The entry's links as the prompt shows them; related_to stays out, so the model doesn't copy round 5's. */
+/** A link's story relation: a "needs" gate is none, and "located_in, needs" is located_in. */
+const storyRelation = (raw: unknown): string | null => parseRelationshipValue(String(raw)).relation;
+
+/** The entry's links as the prompt shows them; related_to and bare gates stay out, so the model doesn't copy them. */
 function shownLinks(entry: LmEntryNode, nameOf: (ref: string) => string): string {
   return Object.entries(entry.relationships)
-    .filter(([, relation]) => String(relation).trim().toLowerCase() !== "related_to")
-    .map(([target, relation]) => `${relation} ${nameOf(target)}`)
+    .flatMap(([target, raw]) => {
+      const relation = storyRelation(raw);
+      return relation && relation !== "related_to" ? [`${relation} ${nameOf(target)}`] : [];
+    })
     .join(", ");
 }
 
@@ -1056,7 +1062,8 @@ export async function runScribeWeaver(
   };
   // What already links to each entry, from the entries' own links (the graph's edges merge a pair into one): the prompt
   // shows them, and a target linked either way isn't offered again (D3b-5 item 10).
-  const incomingByRef = new Map<string, Array<{ sourceRef: string; relation: string }>>();
+  // A bare "needs" gate counts as linked (its pair isn't offered: a new link would replace the gate) but isn't shown.
+  const incomingByRef = new Map<string, Array<{ sourceRef: string; relation: string | null }>>();
   for (const node of payload.nodes) {
     if (node.nodeType !== "lore") continue;
     for (const [key, relation] of Object.entries(node.relationships)) {
@@ -1064,12 +1071,12 @@ export async function runScribeWeaver(
       if (!ref || ref === node.ref) continue;
       let list = incomingByRef.get(ref);
       if (!list) incomingByRef.set(ref, (list = []));
-      list.push({ sourceRef: node.ref, relation: String(relation).trim().toLowerCase() });
+      list.push({ sourceRef: node.ref, relation: storyRelation(relation) });
     }
   }
   const linkedFrom = (entry: LmEntryNode): string =>
     (incomingByRef.get(entry.ref) ?? [])
-      .filter((link) => link.relation !== "related_to")
+      .filter((link) => link.relation && link.relation !== "related_to")
       .map((link) => `${nameOf(link.sourceRef)} (${link.relation})`)
       .join(", ");
   const loreByName = new Map<string, LmEntryNode[]>();
@@ -1197,13 +1204,20 @@ export async function runScribeWeaver(
 
   function collectLinks(items: unknown[]) {
     // Ladders (is_a, member_of, located_in): a target the entry already reaches through a lower rung is dropped.
+    // Stored links, plus this item's own suggestions while its ladder is checked (`pending`), so a shortcut beside a
+    // rung suggested in the same answer is caught either way round.
+    let pending: Array<{ fromRef: string; ref: string; relation: string }> = [];
     const linksOf = (ref: string) => {
       const node = nodesByRef.get(ref);
-      if (!node || node.nodeType !== "lore") return [];
-      return Object.entries(node.relationships).map(([key, relation]) => ({
-        ref: parseEntityRef(key)?.ref ?? key,
-        relation: String(relation).trim().toLowerCase(),
-      }));
+      const stored =
+        node?.nodeType === "lore"
+          ? Object.entries(node.relationships).flatMap(([key, raw]) => {
+              const target = loreRefOf(key);
+              const relation = storyRelation(raw);
+              return target && relation ? [{ ref: target, relation }] : [];
+            })
+          : [];
+      return [...stored, ...pending.filter((link) => link.fromRef === ref)];
     };
     const reaches = (fromRef: string, relation: string, targetRef: string): boolean => {
       const seen = new Set([fromRef]);
@@ -1262,6 +1276,14 @@ export async function runScribeWeaver(
           skipped.push({ name: label, why: `unknown relation "${relation}"` });
           continue;
         }
+        // An incoming link is written on the other entry: never a locked one, nor one outside this Compendium's books.
+        if (savedIncoming && node.nodeType === "lore" && (node.locked || !ownBooks.has(node.lorebookId))) {
+          skipped.push({
+            name: label,
+            why: node.locked ? `${otherName} is locked` : `${otherName} is outside this Compendium's lorebooks`,
+          });
+          continue;
+        }
         if (addLinks.some((existing) => existing.ref === node.ref) || addLinks.length >= MAX_LINKS_ADDED) continue;
         const earlier = suggestedPairs.get(pairKeyOf(entry.ref, node.ref));
         if (earlier) {
@@ -1277,24 +1299,23 @@ export async function runScribeWeaver(
           label,
         });
       }
+      // From the link's own source: an incoming link climbs from the target to this entry.
+      const endsOf = (link: Candidate) => (link.incoming ? [link.ref, entry.ref] : [entry.ref, link.ref]);
+      pending = addLinks.map((link) => {
+        const [fromRef, ref] = endsOf(link);
+        return { fromRef: fromRef!, ref: ref!, relation: link.relation };
+      });
       const links = addLinks.filter((link) => {
         if (!LADDER_RELATIONS.has(link.relation)) return true;
-        // From the link's own source: an incoming link climbs from the target to this entry.
-        const [fromRef, toRef] = link.incoming ? [link.ref, entry.ref] : [entry.ref, link.ref];
-        const rungs = [
-          ...linksOf(fromRef)
-            .filter((other) => other.relation === link.relation)
-            .map((other) => other.ref),
-          ...(link.incoming
-            ? []
-            : addLinks
-                .filter((other) => !other.incoming && other.relation === link.relation)
-                .map((other) => other.ref)),
-        ];
-        const lower = rungs.find((ref) => ref !== toRef && reaches(ref, link.relation, toRef));
+        const [fromRef, toRef] = endsOf(link);
+        const rungs = linksOf(fromRef!)
+          .filter((other) => other.relation === link.relation)
+          .map((other) => other.ref);
+        const lower = rungs.find((ref) => ref !== toRef && reaches(ref, link.relation, toRef!));
         if (lower) skipped.push({ name: link.label, why: `already under ${nameOf(lower)}` });
         return !lower;
       });
+      pending = [];
       for (const link of links) suggestedPairs.set(pairKeyOf(entry.ref, link.ref), entryName);
       if (links.length > 0) {
         patches.get(entry.id)!.addLinks = links.map(({ key, relation, name, incoming }): WeaverLink => ({

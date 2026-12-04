@@ -769,6 +769,7 @@ export async function applyProposal(
         for (const rev of reverseLinks) {
           const targetEntry = entriesById.get(rev.targetId);
           if (!targetEntry) throw new CompendiumStoreError("A linked target entry no longer exists", 404);
+          if (targetEntry.locked === true) throw new CompendiumStoreError("A linked entry is locked", 409);
           const prevRels: Record<string, string> = {};
           for (const [k, v] of Object.entries(asRecord(targetEntry.relationships))) {
             if (typeof v === "string") prevRels[k] = v;

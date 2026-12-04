@@ -502,6 +502,19 @@ async function main() {
       "Fill sheet puts the Description on top and new lines before Currently",
     );
     assert.equal(withBlankSheetLines(opening, lead), opening, "opening prose needs no Description line");
+    // A Description: line, even blank, is the line edits write, so the prose above it doesn't count; a rule isn't prose.
+    const blankLead = "Mira is a ferrywoman.\nDescription: \nRole: ferrywoman\nCurrently: rowing";
+    assert.deepEqual(missingSheetLines(blankLead, lead), ["Description"]);
+    assert.deepEqual(
+      sheetFieldEdits(blankLead, lead, [{ field: "Description", value: "Mira rows the night ferry." }]),
+      [{ field: "Description", from: "", to: "Mira rows the night ferry." }],
+    );
+    assert.deepEqual(missingSheetLines("---\nRole: ferrywoman\nCurrently: rowing", lead), ["Description"]);
+    assert.equal(
+      applyFieldEdits("---\nRole: ferrywoman", [{ field: "Description", from: null, to: "Mira rows." }]),
+      "Description: Mira rows.\n---\nRole: ferrywoman",
+      "a rule stays; the Description goes on top",
+    );
     const leadEdit = sheetFieldEdits(opening, lead, [{ field: "Description", value: "Mira rows the night ferry." }]);
     assert.deepEqual(
       leadEdit,
@@ -1732,6 +1745,68 @@ ${content}`)
     assert.equal(prompts.length, callsBeforeRecheck, "Anabelle now links to Human: not offered to it again");
     await undoProposal(runtime, appliedHuman.id);
     assert.deepEqual(anna.relationships ?? {}, {}, "Undo takes the link off Anabelle again");
+
+    // Incoming links and their source: never written on a locked entry; a shortcut beside a rung suggested in the same
+    // answer is caught; a bare "needs" gate counts as linked but isn't shown as a link.
+    const place = (id: string, name: string, content: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      name,
+      keys: [name],
+      tag: "location",
+      description: `${name}, a place.`,
+      content,
+      ...extra,
+    });
+    books.push({
+      id: "realm-book",
+      data: { name: "Realm lore", category: "world" },
+      entries: [
+        place("rk-kingdom", "Kingdom", "The Kingdom holds the District, the Shop, the Vault and the Warden."),
+        place("rk-district", "District", "The District lies in the Kingdom."),
+        place("rk-shop", "Shop", "The Shop trades across the Kingdom.", {
+          relationships: { "rk-district": "located_in" },
+        }),
+        place("rk-vault", "Vault", "The Vault keeps the Kingdom's gold.", { locked: true }),
+        {
+          ...place("rk-warden", "Warden", "The Warden guards the Kingdom.", {
+            relationships: { "rk-kingdom": "needs" },
+          }),
+          tag: "character",
+        },
+      ],
+    });
+    const realmWorld = await createCompendium(documents, { name: "Realm lore", lorebookIds: ["realm-book"] });
+    answer = (prompt) => {
+      if (!isLinks(prompt)) {
+        return JSON.stringify({ entries: [...prompt.matchAll(/\[(e\d+)\] /g)].map((match) => ({ id: match[1] })) });
+      }
+      const t = (name: string) => new RegExp(`- (t\\d+) ${name} `).exec(prompt)?.[1] ?? "t?";
+      const kingdom = shortId(prompt, "Kingdom");
+      return JSON.stringify({
+        entries: [
+          {
+            id: kingdom,
+            links: ["District", "Shop", "Vault"].map((name) => ({
+              from: t(name),
+              relation: "located_in",
+              to: kingdom,
+            })),
+          },
+        ],
+      });
+    };
+    const realmRun = await runScribeWeaver(realmWorld.id);
+    assert.equal(realmRun.status, "done");
+    const realmLinks = linksPrompt();
+    assert.match(realmLinks, /\] Kingdom\n[^[]*linked from: \(none\)\n/, "a bare gate isn't shown as a link");
+    assert.ok(!/\] Kingdom\n[^[]*- t\d+ Warden /.test(realmLinks), "the gated Warden isn't offered as a target");
+    const realmSkipped = realmRun.run!.skipped.map(({ name, why }) => `${name}: ${why}`);
+    assert.ok(realmSkipped.includes("Vault → Kingdom: Vault is locked"), realmSkipped.join("; "));
+    assert.ok(realmSkipped.includes("Shop → Kingdom: already under District"), realmSkipped.join("; "));
+    const kingdomCard = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "rk-kingdom")!;
+    assert.deepEqual(kingdomCard.patch.addLinks, [
+      { key: "rk-district", relation: "located_in", name: "District", direction: "in" },
+    ]);
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

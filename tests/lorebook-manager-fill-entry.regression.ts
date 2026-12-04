@@ -1060,21 +1060,34 @@ async function main() {
     assert.match(tomasContent, new RegExp(`${sheet[1]}: 13`, "u"));
     assert.match(tomasContent, new RegExp(`${sheet[0]}: Apprentice`, "u"));
     assert.equal(/: 12$/mu.test(tomasContent), false, "the draft's value wins");
-    // A draft without sheet lines is read as notes; the card is the lines the model fills.
-    const noted = await createJob(
-      options({
-        create: create("Tam", { tag: "character" }),
-        draft: "Tam sweeps the Old Mill floor; he is 12 and an apprentice.",
-      }),
-    );
+    // A draft without sheet lines is read as notes; the card is the lines the model fills. Notes aren't lines: every
+    // sheet line is still missing, the Description included, and a Description that echoes the notes is kept.
+    assert.equal(sheet[0], "Description");
+    const notedOptions = options({
+      create: create("Tam", { tag: "character" }),
+      draft: "Tam sweeps the Old Mill floor; he is 12 and an apprentice.",
+    });
+    assert.deepEqual((await createPlan(notedOptions)).fill!.missingFields, sheet);
+    const noted = await createJob(notedOptions);
     assert.equal(noted.proposalCount, 1, noted.detail ?? "");
     assert.match(
       prompts.at(-1)!,
       /text \(the user's draft: notes to shape, not final wording\):\nTam sweeps the Old Mill floor/u,
     );
+    assert.match(prompts.at(-1)!, new RegExp(`missing sheet lines: ${sheet.join(", ")}\n`, "u"));
     assert.equal(
       (await pendingCreates()).find((proposal) => proposal.entryName === "Tam")!.patch.content,
       `${sheet[0]}: Apprentice\n${sheet[1]}: 12`,
+    );
+    const tamsinNotes = "Tamsin sweeps the Old Mill floor; she is 12 and an apprentice.";
+    const answerBefore = fillAnswer;
+    fillAnswer = () => ({ summary: "The mill's sweeper.", fields: [{ field: sheet[0], value: tamsinNotes }] });
+    const echoed = await createJob(options({ create: create("Tamsin", { tag: "character" }), draft: tamsinNotes }));
+    fillAnswer = answerBefore;
+    assert.equal(echoed.proposalCount, 1, echoed.detail ?? "");
+    assert.equal(
+      (await pendingCreates()).find((proposal) => proposal.entryName === "Tamsin")!.patch.content,
+      `${sheet[0]}: ${tamsinNotes}`,
     );
 
     // The job names its suggestion, for the result card.

@@ -1644,7 +1644,10 @@ async function main() {
       entryName: "Syliveera",
       // A card from before field edits also carries a fact (legacy `newFacts`): Apply adds it, so the prompt shows it.
       patch: {
-        fieldEdits: [{ field: "Role", from: "Knight", to: "Harbor Captain" }],
+        fieldEdits: [
+          { field: "Role", from: "Knight", to: "Harbor Captain" },
+          { field: "Description", from: null, to: "Syliveera captains the harbor." },
+        ],
         newFacts: ["Syliveera keeps the harbor ledger."],
       },
       source: "loresmith",
@@ -1676,6 +1679,7 @@ async function main() {
             fields: [
               { field: "Currently", value: "At Dusk Harbor long ago" },
               { field: "Affiliation", value: "Dusk Watch" },
+              { field: "Description", value: "Syliveera was a harbor clerk long ago." },
             ],
           },
         ],
@@ -1714,14 +1718,21 @@ async function main() {
     );
     assert.ok(
       backfillRes.run!.skipped.some(
-        (item) => item.name === "Harbor Watcher's Description" && item.why === "a re-read never rewrites it",
+        (item) => item.name === "Harbor Watcher's Description" && item.why === "a newer one is stored or waiting",
       ),
-      "an older read never rewrites a Description",
+      "an older read never rewrites a stored Description (here opening prose)",
+    );
+    assert.ok(
+      backfillRes.run!.skipped.some(
+        (item) => item.name === "Syliveera's Description" && item.why === "a newer one is stored or waiting",
+      ),
+      "nor one waiting in Review",
     );
     const updatedPending = (await listProposals(documents, "pending")).find((p) => p.id === pendingBackfillProp.id)!;
     const foldedEdits = normalizeFieldEdits(updatedPending.patch.fieldEdits);
     assert.ok(!foldedEdits.some((e) => e.field === "Currently"));
     assert.ok(foldedEdits.some((e) => e.field === "Affiliation" && e.to === "Dusk Watch"));
+    assert.ok(foldedEdits.some((e) => e.field === "Description" && e.to === "Syliveera captains the harbor."));
     const customCreate = (await listProposals(documents, "pending")).find((p) => p.entryName === "First Tide Journal")!;
     assert.equal(customCreate.patch.tag, "chronicle");
     assert.equal(customCreate.patch.content, "Era: First Tide\nRecorder: Harbor Clerk");

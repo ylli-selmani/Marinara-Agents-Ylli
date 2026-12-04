@@ -106,6 +106,10 @@ export function scribeFormValues(
   };
 }
 
+/** An always-on entry listed by its id link: read anyway (removing it would only move it into the world lines). */
+const linkedAlwaysOn = (reference: LmFillReference) =>
+  Boolean(reference.alwaysOn) && (reference.relation === "links_to" || reference.relation === "linked_from");
+
 /** How a reference is related, as its row says it. */
 function relationText(reference: LmFillReference): string {
   const labels = reference.relationLabels.join(", ");
@@ -413,8 +417,10 @@ export function ScribeFillSection({
   const autoRefs = references.filter((reference) => reference.auto).map((reference) => reference.ref);
   // Grouped by category (the first tag), like the Link target picker; an always-on entry is read anyway.
   const pickerItems = useMemo<HostPickerListItem[]>(() => {
-    // Every always-on entry, also one past the world lines' cap or one listed by its link.
-    const readAnyway = new Set(alwaysOn.map((reference) => reference.ref));
+    // The world lines and the linked always-on entries; one past the lines' cap isn't read unless picked.
+    const readAnyway = new Set(
+      [...alwaysOn, ...(plan?.references ?? []).filter(linkedAlwaysOn)].map((reference) => reference.ref),
+    );
     return graphNodes
       .flatMap((node): HostPickerListItem[] => {
         if (node.ref === rootRef) return [];
@@ -426,9 +432,7 @@ export function ScribeFillSection({
               subtitle: node.lorebookName,
               group: tagGroupLabel(node.tag),
               searchText: [node.tag, ...node.keys].join(" "),
-              ...(readAnyway.has(node.ref) || (node.constant && node.enabled)
-                ? { disabledReason: "Always on: the Scribe reads it anyway" }
-                : {}),
+              ...(readAnyway.has(node.ref) ? { disabledReason: "Always on: the Scribe reads it anyway" } : {}),
             },
           ];
         }
@@ -440,7 +444,7 @@ export function ScribeFillSection({
         return [];
       })
       .sort((a, b) => byPickerGroup(a.group!, b.group!) || a.label.localeCompare(b.label));
-  }, [graphNodes, rootRef, alwaysOn]);
+  }, [graphNodes, rootRef, alwaysOn, plan]);
   const selectedRefs = [...autoRefs, ...picked.filter((ref) => !autoRefs.includes(ref))];
   const toggleReference = (ref: string) => {
     if (selectedRefs.includes(ref)) {
@@ -506,7 +510,7 @@ export function ScribeFillSection({
           <p className="line-clamp-2 text-[0.6875rem] text-[var(--muted-foreground)]">{reference.summary}</p>
         ) : null}
       </div>
-      {reference.relation === "always_on" ? null : (
+      {reference.relation === "always_on" || linkedAlwaysOn(reference) ? null : (
         <button
           type="button"
           disabled={busy || showingResult}

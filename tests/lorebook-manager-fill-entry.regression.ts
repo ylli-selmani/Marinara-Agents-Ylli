@@ -1203,6 +1203,49 @@ async function main() {
     const reevePrompt = prompts.at(-1)!;
     assert.match(reevePrompt, /<linked>\n- Reeve Hal member of Vale Law: Lowvale is ruled/u);
     assert.doesNotMatch(reevePrompt, /<world>/u, "its only constant is linked, so no world block");
+    // Past the world lines' cap (8), an always-on entry isn't read unless picked, so it can be (D3b-6 review); a
+    // disabled constant isn't always on, so it isn't marked so.
+    const rules = Array.from({ length: 8 }, (_, index) => ({
+      id: `rule${index + 1}`,
+      name: `Rule ${index + 1}`,
+      keys: [`Rule ${index + 1}`],
+      tag: "lore",
+      constant: true,
+      description: `Lowvale rule ${index + 1}.`,
+      content: `Lowvale rule ${index + 1}.`,
+    }));
+    const oldLaw = {
+      id: "oldlaw",
+      name: "Old Law",
+      keys: ["Old Law"],
+      tag: "lore",
+      constant: true,
+      enabled: false,
+      description: "A repealed law.",
+      content: "A repealed law.",
+    };
+    entries.push(...rules, oldLaw);
+    const capped = (
+      await plan(
+        "lore:hermit",
+        options({ instructions: "The hermit once served Brannoc.", references: ["lore:rule8", "lore:oldlaw"] }),
+      )
+    ).fill!;
+    assert.deepEqual(
+      capped.alwaysOn.map((reference) => reference.name),
+      ["Vale Law", ...rules.slice(0, 7).map((rule) => rule.name)],
+      "the world lines' cap",
+    );
+    assert.deepEqual(
+      capped.references
+        .filter((reference) => reference.relation === "picked")
+        .map((reference) => [reference.name, reference.alwaysOn ?? false]),
+      [
+        ["Rule 8", true],
+        ["Old Law", false],
+      ],
+    );
+    entries.splice(entries.length - rules.length - 1);
 
     // D3b-4b: references are the graph's own neighbours. Id links both ways, with their relation, summary and category.
     const millEdit = (await plan("lore:mill", options({}))).fill!;

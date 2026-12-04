@@ -461,7 +461,9 @@ function describeReference(
     family: node.family,
     category: node.nodeType === "lore" ? (node.tag.split(",")[0] ?? "").trim().toLowerCase() : "",
     summary: nodeSummary(node, REFERENCE_LIST_SUMMARY_CHARS),
-    ...(relation !== "always_on" && node.nodeType === "lore" && node.constant ? { alwaysOn: true } : {}),
+    ...(relation !== "always_on" && node.nodeType === "lore" && node.constant && node.enabled
+      ? { alwaysOn: true }
+      : {}),
   };
 }
 
@@ -529,7 +531,7 @@ function fillReferences(
 } {
   const { payload, root } = ctx;
   const books = new Set(ctx.compendium.lorebookIds);
-  // Always-on entries, also past the world lines' cap: background, never a mention, match or pick.
+  // Always-on entries are `<world>` lines (capped); an id link lists one as a reference instead, read once.
   const isWorld = (node: LmEntryNode | LmEntityNode) =>
     node.nodeType === "lore" && node.constant && node.enabled && books.has(node.lorebookId);
   const represented = new Set(representedEntityRefs(root.relationships).map((entity) => entity.ref));
@@ -575,8 +577,6 @@ function fillReferences(
     const node = byRef.get(otherRef);
     if (!readable(node) || (node.nodeType === "lore" && !node.enabled)) continue;
     const explicit = edge.kind === "explicit";
-    // An always-on entry is read as world background; an id link makes it a linked reference instead (read once).
-    if (!explicit && isWorld(node)) continue;
     const relation: LmFillReferenceRelation = explicit
       ? outgoing || edge.bidirectional
         ? "links_to"
@@ -596,14 +596,19 @@ function fillReferences(
     const link = outgoing ? `${root.name} ${label} ${node.name}` : `${node.name} ${label} ${root.name}`;
     linkLines.push({ ref: otherRef, line: `- ${oneLine(link)}${summary ? `: ${summary}` : ""}` });
   }
+  // A `<world>` line is read anyway, so it is no mention; one past the lines' cap still is, and can be picked.
+  const world = worldEntries(
+    ctx,
+    new Set(
+      [...found.values()].filter((item) => item.links.length > 0 && isWorld(item.node)).map((item) => item.node.ref),
+    ),
+  );
+  const worldRefs = new Set(world.nodes.map((node) => node.ref));
   const auto = [...found.values()]
+    .filter((item) => !worldRefs.has(item.node.ref))
     .sort((a, b) => RELATION_ORDER[a.relation] - RELATION_ORDER[b.relation])
     .slice(0, MAX_AUTO_REFERENCES);
   const kept = new Set(auto.map((item) => item.node.ref));
-  const world = worldEntries(
-    ctx,
-    new Set(auto.filter((item) => item.links.length > 0 && isWorld(item.node)).map((item) => item.node.ref)),
-  );
 
   // Stage 1's picks, then the child entries it would summarize under a parent; constants are the world group.
   const matched: Array<{ node: LmEntryNode; why: string }> = [];
@@ -625,7 +630,7 @@ function fillReferences(
   const picked: Array<LmEntryNode | LmEntityNode> = [];
   for (const ref of options.references ?? []) {
     const node = byRef.get(ref);
-    if (readable(node) && !kept.has(ref) && !isWorld(node) && !picked.includes(node)) picked.push(node);
+    if (readable(node) && !kept.has(ref) && !worldRefs.has(ref) && !picked.includes(node)) picked.push(node);
   }
 
   const list = [

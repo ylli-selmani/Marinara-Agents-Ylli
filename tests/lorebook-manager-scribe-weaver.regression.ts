@@ -1845,7 +1845,7 @@ ${content}`)
       });
     };
     assert.equal((await runScribeWeaver(guildWorld.id)).status, "done");
-    assert.doesNotMatch(linksPrompt(), /at most \d+ links/u);
+    assert.doesNotMatch(WEAVER_SYSTEM, /at most \d+ links/u, "the Weaver's system prompt sets no link cap");
     const guildCard = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "gd-guild")!;
     assert.deepEqual(
       (guildCard.patch.addLinks as Array<{ name: string }>).map((link) => link.name),

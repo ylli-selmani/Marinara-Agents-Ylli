@@ -553,7 +553,9 @@ export function loresmithUserPrompt(
   });
   return [
     ...(options?.backfill
-      ? ["<mode>backfill: reading older messages — do not replace an existing Currently field with older state</mode>"]
+      ? [
+          "<mode>backfill: reading older messages — do not replace an existing Currently field with older state or rewrite an existing Description</mode>",
+        ]
       : []),
     `<sheets>\n${[...templates, ...customTemplates, ...entrySheets].join("\n")}\n</sheets>`,
     `<entries>\n${entries || "(none)"}\n</entries>`,
@@ -789,13 +791,13 @@ export async function runLoresmith(
   const madeFromOlder = (proposal: LmProposal) =>
     proposal.sourceMessageRefs.length > 0 &&
     proposal.sourceMessageRefs.every((ref) => (position.get(ref.messageId) ?? Number.POSITIVE_INFINITY) < windowEnd);
-  const newerCurrentlyWaiting = (entryId: string) =>
+  const newerWaiting = (entryId: string, field: string) =>
     pendingProposals.some(
       (proposal) =>
         proposal.kind === "update_entry" &&
         proposal.targetEntryId === entryId &&
         !madeFromOlder(proposal) &&
-        normalizeFieldEdits(proposal.patch.fieldEdits).some((edit) => edit.field.toLowerCase() === "currently"),
+        normalizeFieldEdits(proposal.patch.fieldEdits).some((edit) => edit.field.toLowerCase() === field.toLowerCase()),
     );
   const { categories: allowedCategories, tagToCategory } = configuredCategories(settings.placement);
   const hasCustomCategories = allowedCategories.length > LORESMITH_CATEGORIES.length;
@@ -911,7 +913,8 @@ export async function runLoresmith(
     }
     const open = foldTarget(entry.id);
     const existingEdits = open ? normalizeFieldEdits(open.patch.fieldEdits) : [];
-    const newerCurrently = backfill && newerCurrentlyWaiting(entry.id);
+    const newerCurrently = backfill && newerWaiting(entry.id, "currently");
+    const newerLead = backfill && newerWaiting(entry.id, LM_SHEET_LEAD);
     const entryFamilyOrGroup = resolveEntryPlacementGroup(entry, settings.placement).id;
     const rawEdits = sheetFieldEdits(
       entry.content,
@@ -923,15 +926,13 @@ export async function runLoresmith(
     );
     const fresh = rawEdits
       .filter((edit) => {
-        // A Description evolves with lasting facts (Ylli, D3b-6), but an older read never rewrites one, like Currently.
-        if (backfill && isLeadField(edit.field) && isPopulatedSheetValue(edit.from)) {
-          skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a re-read never rewrites it" });
-          return false;
-        }
+        // An older read never replaces a newer Currently or Description, stored or waiting in Review. (A Description
+        // otherwise evolves with lasting facts: Ylli, D3b-6.)
+        const lead = isLeadField(edit.field);
         if (
           backfill &&
-          edit.field.toLowerCase() === "currently" &&
-          (isPopulatedSheetValue(edit.from) || newerCurrently)
+          (lead || edit.field.toLowerCase() === "currently") &&
+          (isPopulatedSheetValue(edit.from) || (lead ? newerLead : newerCurrently))
         ) {
           skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a newer one is stored or waiting" });
           return false;
@@ -970,7 +971,7 @@ export async function runLoresmith(
         edits = fresh
           .filter((edit) => {
             if (!backfill || !storedLead || !isLeadField(edit.field)) return true;
-            skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a re-read never rewrites it" });
+            skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a newer one is stored or waiting" });
             return false;
           })
           .map((edit) => ({ ...edit, from: values.get(edit.field.toLowerCase()) ?? null }))

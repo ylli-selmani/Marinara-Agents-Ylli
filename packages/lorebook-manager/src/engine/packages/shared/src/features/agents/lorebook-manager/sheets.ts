@@ -12,25 +12,42 @@ export interface LmFieldEdit {
   to: string;
 }
 
+/**
+ * The line every sheet opens with: 1–3 sentences of plain prose that name the subject and say what it is, so a sheet
+ * keeps its whole; the summary is drawn from it (Ylli, 2026-12-04). Unlabelled prose an entry opens with stands for it.
+ */
+export const LM_SHEET_LEAD = "Description";
+
 export const LM_SHEET_TEMPLATES: Readonly<Record<EntityFamily, readonly string[]>> = {
   character: [
+    LM_SHEET_LEAD,
     "Aliases",
     "Role",
     "Affiliation",
     "Age",
+    "Backstory",
     "Appearance",
     "Personality",
     "Abilities",
     "Relationships",
     "Currently",
   ],
-  location: ["Type", "Region", "Atmosphere", "Notable features", "Inhabitants", "Currently"],
-  faction: ["Type", "Leader", "Headquarters", "Members", "Goals", "Stance", "Currently"],
-  item: ["Type", "Owner", "Properties", "Condition", "Origin", "Currently"],
-  creature: ["Nature", "Habitat", "Abilities", "Weaknesses", "Currently"],
-  species: ["Traits", "Origin", "Habitat", "Notable members"],
-  ability: ["Type", "Users", "Effect", "Requirements", "Limits"],
-  quest: ["Goal", "Giver", "Status", "Steps", "Reward", "Currently"],
+  location: [
+    LM_SHEET_LEAD,
+    "Backstory",
+    "Type",
+    "Region",
+    "Atmosphere",
+    "Notable features",
+    "Inhabitants",
+    "Currently",
+  ],
+  faction: [LM_SHEET_LEAD, "Backstory", "Type", "Leader", "Headquarters", "Members", "Goals", "Stance", "Currently"],
+  item: [LM_SHEET_LEAD, "Type", "Owner", "Properties", "Condition", "Origin", "Currently"],
+  creature: [LM_SHEET_LEAD, "Nature", "Habitat", "Abilities", "Weaknesses", "Currently"],
+  species: [LM_SHEET_LEAD, "Traits", "Origin", "Habitat", "Notable members"],
+  ability: [LM_SHEET_LEAD, "Type", "Users", "Effect", "Requirements", "Limits"],
+  quest: [LM_SHEET_LEAD, "Goal", "Giver", "Status", "Steps", "Reward", "Currently"],
   lore: [],
 };
 
@@ -128,13 +145,95 @@ export function isPopulatedSheetValue(value: string | null | undefined): boolean
   return typeof value === "string" && /[\p{L}\p{N}]/u.test(value);
 }
 
-export function missingSheetFields(content: string, family: unknown, overrides?: LmSheetOverrides): string[] {
+const isLead = (field: string) => field.toLowerCase() === LM_SHEET_LEAD.toLowerCase();
+
+/**
+ * The unlabelled prose an entry opens with ("Alya is a teenage human girl…"), as its first paragraph's line indexes:
+ * it stands for the Description line. Null when the text opens with a Field: line or is empty.
+ */
+function leadProse(lines: readonly string[]): { start: number; end: number } | null {
+  let start = 0;
+  while (start < lines.length && !lines[start]!.trim()) start++;
+  if (start >= lines.length || parseSheetLines(lines[start]!).length > 0) return null;
+  let end = start;
+  while (end + 1 < lines.length && lines[end + 1]!.trim() && parseSheetLines(lines[end + 1]!).length === 0) end++;
+  return { start, end };
+}
+
+/** Lower-cased names of the lines that have a value. Leading prose counts as the Description. */
+export function populatedSheetFields(content: string): Set<string> {
   const present = new Set(
     parseSheetLines(content)
       .filter((line) => isPopulatedSheetValue(line.value))
       .map((line) => line.field.toLowerCase()),
   );
-  return sheetFields(family, overrides).filter((field) => !present.has(field.toLowerCase()));
+  if (leadProse(content.split(/\r?\n/u))) present.add(LM_SHEET_LEAD.toLowerCase());
+  return present;
+}
+
+/**
+ * Each line's value by lower-cased field, the first line where a field is listed twice (the one edits read and write).
+ * With no Description line, leading prose is the Description's value, so an edit to it shows and guards that prose.
+ */
+export function sheetLineValues(content: string): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const line of parseSheetLines(content)) {
+    if (!values.has(line.field.toLowerCase())) values.set(line.field.toLowerCase(), line.value);
+  }
+  const lead = LM_SHEET_LEAD.toLowerCase();
+  const lines = content.split(/\r?\n/u);
+  const prose = values.has(lead) ? null : leadProse(lines);
+  if (prose) {
+    values.set(
+      lead,
+      lines
+        .slice(prose.start, prose.end + 1)
+        .join(" ")
+        .replace(/\s+/gu, " ")
+        .trim(),
+    );
+  }
+  return values;
+}
+
+/** Template lines with no value yet (absent, or "Age:" left blank). Leading prose counts as the Description. */
+export function missingSheetLines(content: string, template: readonly string[]): string[] {
+  const present = populatedSheetFields(content);
+  return template.filter((field) => !present.has(field.toLowerCase()));
+}
+
+export function missingSheetFields(content: string, family: unknown, overrides?: LmSheetOverrides): string[] {
+  return missingSheetLines(content, sheetFields(family, overrides));
+}
+
+/** Where a new line goes: the Description on top, any other before Currently (the last, replaceable line) or last. */
+function insertSheetLine(lines: string[], field: string, line: string): void {
+  if (isLead(field)) {
+    let top = 0;
+    while (top < lines.length && !lines[top]!.trim()) top++;
+    lines.splice(top, 0, line);
+    return;
+  }
+  const currently =
+    field.toLowerCase() === "currently" ? -1 : lines.findIndex((text) => fieldPattern("Currently").test(text));
+  if (currently >= 0) {
+    lines.splice(currently, 0, line);
+    return;
+  }
+  while (lines.length > 0 && !lines[lines.length - 1]!.trim()) lines.pop();
+  lines.push(line);
+}
+
+/** "Fill <kind> sheet": the template's absent lines, blank, each where it belongs. Leading prose is the Description. */
+export function withBlankSheetLines(content: string, template: readonly string[]): string {
+  const ending = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.trim() ? content.trimEnd().split(/\r?\n/u) : [];
+  const present = new Set(parseSheetLines(content).map((line) => line.field.toLowerCase()));
+  if (leadProse(lines)) present.add(LM_SHEET_LEAD.toLowerCase());
+  const missing = template.filter((field) => !present.has(field.toLowerCase()));
+  if (missing.length === 0) return content;
+  for (const field of missing) insertSheetLine(lines, field, `${field}: `);
+  return lines.join(ending);
 }
 
 export function sheetFieldEdits(
@@ -144,6 +243,7 @@ export function sheetFieldEdits(
   includeUnchanged = false,
 ): LmFieldEdit[] {
   const lines = parseSheetLines(content);
+  const values = sheetLineValues(content);
   const allowed = [...template, ...lines.map((line) => line.field)];
   const edits: LmFieldEdit[] = [];
   for (const item of Array.isArray(raw) ? raw : []) {
@@ -152,7 +252,7 @@ export function sheetFieldEdits(
     const field = allowed.find((field) => field.toLowerCase() === name.toLowerCase());
     if (!field) continue;
     const to = sheetValue(field, item.value);
-    const from = lines.find((line) => line.field.toLowerCase() === field.toLowerCase())?.value ?? null;
+    const from = values.get(field.toLowerCase()) ?? null;
     if (to) edits.push({ field, from, to });
   }
   return foldFieldEdits([], edits, includeUnchanged);
@@ -193,8 +293,16 @@ export function applyFieldEdits(content: string, edits: readonly LmFieldEdit[]):
       // A blank "Age:" line gets its space back: "Age: 41", not "Age:41".
       const prefix = lines[index]!.match(pattern)![0];
       lines[index] = `${prefix}${/:$/u.test(prefix) ? " " : ""}${value}`;
-      content = lines.join(ending);
-    } else content = `${content}${content && !content.endsWith("\n") ? ending : ""}${edit.field}: ${value}`;
+    } else if (!content.trim()) {
+      content = `${edit.field}: ${value}`;
+      continue;
+    } else {
+      // A new Description takes the place of the prose it stands for: the first paragraph, nothing after it.
+      const lead = isLead(edit.field) ? leadProse(lines) : null;
+      if (lead) lines.splice(lead.start, lead.end - lead.start + 1, `${edit.field}: ${value}`);
+      else insertSheetLine(lines, edit.field, `${edit.field}: ${value}`);
+    }
+    content = lines.join(ending);
   }
   return content;
 }

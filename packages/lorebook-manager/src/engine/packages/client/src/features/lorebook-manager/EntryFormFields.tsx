@@ -8,8 +8,8 @@ import type {
   LmPlacementGroupConfig,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import {
-  parseSheetLines,
   sheetFields,
+  withBlankSheetLines,
   type LmSheetOverrides,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 
@@ -139,17 +139,7 @@ export function SheetTemplateButton({
     <button
       type="button"
       disabled={disabled}
-      onClick={() =>
-        setContent((prev) => {
-          const existingFields = new Set(parseSheetLines(prev).map((line) => line.field.toLowerCase()));
-          const missingLines = template.fields
-            .filter((field) => !existingFields.has(field.toLowerCase()))
-            .map((field) => `${field}: `);
-          if (missingLines.length === 0) return prev;
-          const trimmed = prev.trimEnd();
-          return trimmed ? `${trimmed}\n${missingLines.join("\n")}` : missingLines.join("\n");
-        })
-      }
+      onClick={() => setContent((prev) => withBlankSheetLines(prev, template.fields))}
       className="mari-chrome-control mari-chrome-control--small"
     >
       Fill {template.key} sheet
@@ -268,7 +258,7 @@ export function EntryFormFields({
       </div>
 
       <label className="block space-y-1">
-        <span className="block font-medium text-[var(--muted-foreground)]">Description (short summary)</span>
+        <span className="block font-medium text-[var(--muted-foreground)]">Summary</span>
         <textarea
           rows={2}
           disabled={disabled}

@@ -30,8 +30,8 @@ import type {
 import { resolveEntryPlacementGroup } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
   isPopulatedSheetValue,
+  missingSheetLines,
   stubSheetFields,
-  parseSheetLines,
   sheetFieldEdits,
   sheetFields,
   type LmSheetOverrides,
@@ -146,13 +146,7 @@ export function scribeSheetFields(
   return sheetFields(entry.inferredFamily ?? entry.family, sheets);
 }
 function scribeMissingFields(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string[] {
-  if (!entry.content.trim()) return [];
-  const present = new Set(
-    parseSheetLines(entry.content)
-      .filter((line) => isPopulatedSheetValue(line.value))
-      .map((line) => line.field.toLowerCase()),
-  );
-  return scribeSheetFields(entry, sheets, placement).filter((field) => !present.has(field.toLowerCase()));
+  return entry.content.trim() ? missingSheetLines(entry.content, scribeSheetFields(entry, sheets, placement)) : [];
 }
 
 /** What the model read of an entry: its name and content, under these rules. A change to either untidies it again. */
@@ -506,7 +500,7 @@ export function scribeUserPrompt(
     return [
       `[e${index + 1}] ${entry.name}`,
       ...(isPlaceholderEntryTitle(entry.name) ? ["placeholder title: yes"] : []),
-      `description: ${summaryText(entry.description) || "(none)"}`,
+      `summary: ${summaryText(entry.description) || "(none)"}`,
       `tag: ${entry.tag.trim() || "(none)"}`,
       ...(missing.length > 0 ? [`missing sheet lines: ${missing.join(", ")}`] : []),
       `keys: ${keys.join(", ") || "(none)"}`,
@@ -561,7 +555,7 @@ export function weaverLinksPrompt(
     return [
       [
         `[e${index + 1}] ${entryName}`,
-        `description: ${summaryOf(entry) || "(none)"}`,
+        `summary: ${summaryOf(entry) || "(none)"}`,
         `tag: ${entry.tag.trim() || "(none)"}`,
         `links: ${shownLinks(entry, nameOf) || "(none)"}`,
         "targets:",
@@ -934,17 +928,21 @@ export async function runScribeWeaver(
         }
       }
     }
-    const description = cleanText(item.description, DESCRIPTION_CHARS);
+    const description = cleanText(item.summary, DESCRIPTION_CHARS);
     if (description && !summaryText(entry.description)) patch.description = description;
     const tag = cleanText(item.tag, TAG_CHARS).toLowerCase();
     if (tag && !entry.tag.trim()) patch.tag = tag;
-    if (scribeMissingFields(entry, settings.sheets, settings.placement).length > 0) {
+    // Tidy fills missing lines only: the Description an entry's opening prose stands for, or any filled line, stays.
+    const missingFields = new Set(
+      scribeMissingFields(entry, settings.sheets, settings.placement).map((field) => field.toLowerCase()),
+    );
+    if (missingFields.size > 0) {
       const fieldEdits = sheetFieldEdits(
         entry.content,
         scribeSheetFields(entry, settings.sheets, settings.placement),
         item.fields,
       )
-        .filter((edit) => !isPopulatedSheetValue(edit.from))
+        .filter((edit) => missingFields.has(edit.field.toLowerCase()) && !isPopulatedSheetValue(edit.from))
         .filter((edit) => {
           if (groundedSheetValue(edit.to, entry.content)) return true;
           skipped.push({ name: `${entry.name} · ${edit.field}`, why: "not in the entry's text" });

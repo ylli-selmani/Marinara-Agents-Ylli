@@ -185,7 +185,8 @@ export function ScribeFillSection({
     card: target.mode === "edit",
     chatId,
     model: useModel,
-    replaceFilled: false,
+    // The form is yours to read before it saves: the Scribe may rewrite any line your instructions ask it to.
+    replaceFilled: true,
     ...(settled.create ? { create: settled.create } : {}),
     ...(settled.draft ? { draft: settled.draft } : {}),
     ...(settled.instructions.trim() ? { instructions: settled.instructions } : {}),
@@ -550,7 +551,10 @@ export function ScribeFillSection({
         ) : (
           <p>
             {plan.entryName} ·{" "}
-            {plan.sheet === "prose" ? "free text" : `${plan.missingFields.length} sheet lines to fill`} · one model call
+            {plan.sheet === "prose"
+              ? "free text"
+              : `${plan.missingFields.length} sheet lines to fill, others rewritten where asked`}{" "}
+            · one model call
           </p>
         )
       ) : null}

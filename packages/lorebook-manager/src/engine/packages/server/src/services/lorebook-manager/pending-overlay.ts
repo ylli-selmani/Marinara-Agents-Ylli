@@ -4,7 +4,7 @@ import {
   applyFieldEdits,
   isPopulatedSheetValue,
   normalizeFieldEdits,
-  parseSheetLines,
+  populatedSheetFields,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { summaryText } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import { mergeNewFacts } from "./proposals-store.js";
@@ -89,11 +89,7 @@ export function overlayWaitingCards(entry: EntryText, cards: readonly LmProposal
     const facts = Array.isArray(patch.newFacts)
       ? patch.newFacts.filter((fact): fact is string => typeof fact === "string" && fact.trim().length > 0)
       : [];
-    const present = new Set(
-      parseSheetLines(content)
-        .filter((line) => isPopulatedSheetValue(line.value))
-        .map((line) => line.field.toLowerCase()),
-    );
+    const present = populatedSheetFields(content);
     const edits = normalizeFieldEdits(patch.fieldEdits).filter(
       (edit) =>
         !scribe || !present.has(edit.field.toLowerCase()) || (card.fill === true && isPopulatedSheetValue(edit.from)),

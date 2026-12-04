@@ -280,7 +280,7 @@ async function main() {
     await refreshLiveClaims();
     await saveSettings(documents, {
       loresmith: { mode: "suggest", everyNTurns: 2, readBehind: 1 },
-      sheets: { character: ["Rank", "Role", "Affiliation", "Currently"] },
+      sheets: { character: ["Description", "Rank", "Role", "Affiliation", "Currently"] },
     });
 
     // ── Not due: two messages are left unread, so only one reply is settled. ──
@@ -306,6 +306,8 @@ async function main() {
             id: shortId(prompt, "Syliveera"),
             fields: [
               { field: "Rank", value: "Chūnin" },
+              // Its opening prose is its Description: chat may not rewrite it.
+              { field: "Description", value: "Syliveera is a cold fae envoy." },
               { field: "Role", value: "Envoy" },
               { field: "Bogus", value: "drop" },
               { field: "Affiliation", value: " " },
@@ -359,13 +361,13 @@ async function main() {
     assert.deepEqual(
       update.patch,
       { fieldEdits: [{ field: "Rank", from: "Genin", to: "Chūnin" }] },
-      "same-value, empty and unknown fields dropped",
+      "same-value, empty and unknown fields and a rewritten Description dropped",
     );
     assert.equal(call.system, composePrompt("loresmith"));
-    assert.match(call.prompt, /<sheets>[\s\S]*character sheet: Rank, Role, Affiliation, Currently/);
+    assert.match(call.prompt, /<sheets>[\s\S]*character sheet: Description, Rank, Role, Affiliation, Currently/);
     assert.match(
       call.prompt,
-      new RegExp(`${shortId(call.prompt, "Syliveera")} sheet: Rank, Role, Affiliation, Currently`),
+      new RegExp(`${shortId(call.prompt, "Syliveera")} sheet: Description, Rank, Role, Affiliation, Currently`),
     );
     assert.deepEqual(
       update.sourceMessageRefs.map((ref) => `${ref.messageId}:${ref.swipeIndex}`),
@@ -387,7 +389,7 @@ async function main() {
     const run = done.run!;
     assert.deepEqual(
       run.skipped.map((s) => s.why).sort(),
-      ["locked", "unknown entry", "unknown entry"],
+      ["kept its Description", "locked", "unknown entry", "unknown entry"],
       JSON.stringify(run.skipped),
     );
     assert.equal(run.updates, 1);

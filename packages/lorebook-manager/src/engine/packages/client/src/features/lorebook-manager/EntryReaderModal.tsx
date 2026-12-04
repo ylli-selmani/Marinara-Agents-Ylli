@@ -721,7 +721,9 @@ export function EntryReaderModal({
 
         {node.description ? (
           <div className="space-y-1">
-            <div className="text-xs font-medium text-[var(--muted-foreground)]">Description</div>
+            <div className="text-xs font-medium text-[var(--muted-foreground)]">
+              {isLore ? "Summary" : "Description"}
+            </div>
             <p className="whitespace-pre-wrap text-xs leading-relaxed">{node.description}</p>
           </div>
         ) : null}

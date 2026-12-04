@@ -11,7 +11,8 @@ import {
   applyFieldEdits,
   foldFieldEdits,
   normalizeFieldEdits,
-  parseSheetLines,
+  populatedSheetFields,
+  sheetLineValues,
   type LmFieldEdit,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { createHash } from "node:crypto";
@@ -629,16 +630,10 @@ export async function applyProposal(
     }
     const facts = factsOf(proposal.patch);
     const content = typeof current.content === "string" ? current.content : "";
-    const parsedLines = parseSheetLines(content);
-    // A blank line ("Age:" or "Age: —") counts as missing. With a field listed twice, the first line is the one
-    // edits read and write (`sheetFieldEdits`, `applyFieldEdits`).
-    const present = new Set(
-      parsedLines.filter((line) => isPopulatedSheetValue(line.value)).map((line) => line.field.toLowerCase()),
-    );
-    const currentLineValues = new Map<string, string>();
-    for (const line of parsedLines) {
-      if (!currentLineValues.has(line.field.toLowerCase())) currentLineValues.set(line.field.toLowerCase(), line.value);
-    }
+    // A blank line ("Age:" or "Age: —") counts as missing; leading prose counts as the Description. With a field
+    // listed twice, the first line is the one edits read and write (`sheetFieldEdits`, `applyFieldEdits`).
+    const present = populatedSheetFields(content);
+    const currentLineValues = sheetLineValues(content);
     // Scribe fills missing lines only; a line written while its card waited stays. A fill may also replace a line it
     // saw (`from`), checked below.
     const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(

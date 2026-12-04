@@ -150,7 +150,7 @@ type Answer = (prompt: string) => string;
 
 async function main() {
   assert.ok(!/part_of/.test(SCRIBE_SYSTEM + WEAVER_SYSTEM), "part_of is a person's call (round 6)");
-  assert.match(SCRIBE_SYSTEM, /description: REQUIRED/, "a missing summary is required, not optional");
+  assert.match(SCRIBE_SYSTEM, /summary: REQUIRED/, "a missing summary is required, not optional");
   assert.match(WEAVER_SYSTEM, /is_a: A kind, form or instance of/, "a form goes to is_a");
   assert.match(SCRIBE_SYSTEM, /Never remove a proper name, alias or title/, "names stay keys (round 3: Kagetsu)");
   assert.ok(!WEAVER_SYSTEM.includes("{{relations}}"), "the relations are filled in");
@@ -325,7 +325,7 @@ async function main() {
         entries: [
           {
             id: shortId(p, "Shadow Clone Technique"),
-            description: "A Ninjutsu that makes solid copies of the user.",
+            summary: "A Ninjutsu that makes solid copies of the user.",
             removeKeys: ["Shadow"],
             addKeys: ["Shadow Clone Technique"],
           },
@@ -335,7 +335,7 @@ async function main() {
     assert.equal(redo.status, "done");
     assert.match(
       prompts.filter(isLinks).at(-1)!,
-      /\[e1\] Shadow Clone Technique\ndescription: A Ninjutsu that makes solid copies of the user\.\n[\s\S]*- t\d+ Jutsu \(concept\): Ninja techniques\./,
+      /\[e1\] Shadow Clone Technique\nsummary: A Ninjutsu that makes solid copies of the user\.\n[\s\S]*- t\d+ Jutsu \(concept\): Ninja techniques\./,
       "the links call reads the new summary and each target's own",
     );
     assert.equal(redo.run!.trigger, "redo");
@@ -351,7 +351,7 @@ async function main() {
     assert.equal(nothing.detail, "Every suggestion from the last batch was applied");
 
     // A pending suggestion from the batch is dismissed by Redo.
-    answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Again." }] });
+    answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), summary: "Again." }] });
     // An edit untidies the clone (its summary is gone again); Tidy entries suggests one, which waits.
     entry("clone").description = "";
     entry("clone").content = `${String(entry("clone").content)} It fades when struck.`;
@@ -366,7 +366,7 @@ async function main() {
       "pending",
       "a failed Redo keeps the suggestion",
     );
-    answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Third." }] });
+    answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), summary: "Third." }] });
     await redoLastScribe(compendium.id);
     const redone = await listProposals(documents);
     assert.equal(redone.find((proposal) => proposal.id === waiting.id)!.status, "dismissed", "Redo dismissed it");
@@ -430,7 +430,7 @@ async function main() {
     for (const waiting of (await listProposals(documents, "pending")).filter((p) => p.kind === "update_entry")) {
       await dismissProposal(documents, waiting.id);
     }
-    answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Copies." }] });
+    answer = (p) => JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), summary: "Copies." }] });
     const callsBefore = prompts.length;
     await runScribeWeaver(compendium.id);
     const meaning = prompts.slice(callsBefore).find(isLinks) ?? "";
@@ -456,7 +456,7 @@ async function main() {
     answer = (p) =>
       isLinks(p)
         ? "not json"
-        : JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), description: "Fourth." }] });
+        : JSON.stringify({ entries: [{ id: shortId(p, "Shadow Clone Technique"), summary: "Fourth." }] });
     const failedRedo = await redoLastScribe(compendium.id);
     assert.equal(failedRedo.status, "failed");
     assert.match(failedRedo.run!.detail ?? "", /^Links: /);

@@ -280,7 +280,7 @@ async function main() {
     result.skipped.map((item) => `${item.name}: ${item.why}`);
   const checked = fillOf(
     {
-      description: "A smith the ballads forgot.",
+      summary: "A smith the ballads forgot.",
       fields: [
         { field: "Role", value: "Oakvale smith" },
         { field: "Home", value: "Mars" },
@@ -445,7 +445,7 @@ async function main() {
     const wrenFill = wrenPlan.fill!;
     assert.equal(wrenFill.sheet, "stub");
     assert.equal(wrenFill.isStub, true);
-    assert.equal(wrenFill.missingFields[0], "Aliases", "an empty stub lists its whole sheet");
+    assert.equal(wrenFill.missingFields[0], "Description", "an empty stub lists its whole sheet, Description first");
     assert.deepEqual(
       wrenFill.chats.map((chat) => chat.id),
       ["c1"],
@@ -489,7 +489,7 @@ async function main() {
 
     // ── Stub fill from the card and the chat: template order, grounding, placeholder summary replaced. ──
     fillAnswer = () => ({
-      description: "A young miller of Lowvale.",
+      summary: "A young miller of Lowvale.",
       fields: [
         { field: "Personality", value: "Brave and quiet" },
         { field: "Age", value: "19" },
@@ -508,7 +508,7 @@ async function main() {
     assert.equal(fillPrompt.includes("walks to the river"), false, "Read Behind's unread reply stays out");
     assert.match(fillPrompt, /<linked>\n- Wren located in Old Mill: A water mill on the river\./u);
     assert.match(fillPrompt, /<outside knowledge>not allowed/u);
-    assert.match(fillPrompt, /description: \(none\)/u, "the stub placeholder is no summary");
+    assert.match(fillPrompt, /summary: \(none\)/u, "the stub placeholder is no summary");
     assert.equal(fillPrompt.includes(SENTINEL), false, "nothing outside the allowlist reaches the model");
     const [wrenCard] = await pendingFor("wren");
     assert.ok(wrenCard);
@@ -547,7 +547,7 @@ async function main() {
 
     // ── Replace filled lines off: a filled line is left out; a new one grounded in the links stays. ──
     fillAnswer = () => ({
-      description: "A blacksmith.",
+      summary: "A blacksmith.",
       fields: [
         { field: "Role", value: "Smith of the Old Mill" },
         { field: "Affiliation", value: "Old Mill" },
@@ -567,7 +567,7 @@ async function main() {
       assert.match(prompt, /Affiliation: Old Mill/u, "waiting suggestions are laid over the text the model reads");
       assert.match(prompt, /keys: Brannoc, Smith/u, "waiting keys are laid over too");
       return {
-        description: "Master smith of Lowvale.",
+        summary: "Master smith of Lowvale.",
         fields: [
           { field: "Age", value: "41" },
           { field: "Role", value: "Master smith" },
@@ -860,7 +860,7 @@ async function main() {
 
     // The card: grounded lines in template order, typed keys first, the summary from the fill.
     fillAnswer = () => ({
-      description: "An inn by the river, run by Ilsa.",
+      summary: "An inn by the river, run by Ilsa.",
       fields: [
         { field: template[2], value: "Dragons" },
         { field: template[1], value: "Ilsa" },
@@ -873,7 +873,7 @@ async function main() {
     assert.equal(innJob.proposalCount, 1);
     assert.match(innJob.detail ?? "", new RegExp(`left out ${template[2]} \\(not in the sources\\)`, "u"));
     const innPrompt = prompts.at(-1)!;
-    assert.match(innPrompt, /name: Ferry Inn\ndescription: \(none\)\nkeys: Ferry Inn, Inn/u);
+    assert.match(innPrompt, /name: Ferry Inn\nsummary: \(none\)\nkeys: Ferry Inn, Inn/u);
     assert.match(innPrompt, /<chat>[\s\S]*The Ferry Inn by the river is run by Ilsa/u);
     assert.equal(/<card>|<linked>/u.test(innPrompt), false, "a new entry sends no card and no links");
     const [innCard] = await pendingCreates();
@@ -900,7 +900,7 @@ async function main() {
     assert.deepEqual([secondInn.blocked, secondInn.similar], [null, ["“Ferry Inn”, waiting in Review"]]);
 
     // Typed keys and summary stay as typed; nothing grounded makes no card.
-    fillAnswer = () => ({ description: "Something else.", fields: [{ field: template[0], value: "Cave" }] });
+    fillAnswer = () => ({ summary: "Something else.", fields: [{ field: template[0], value: "Cave" }] });
     await createJob(
       options({ model: true, create: create("Smugglers Cave", { keys: ["Cave"], description: "Typed summary." }) }),
     );
@@ -1019,7 +1019,7 @@ async function main() {
 
     // The run: instructions, references and world lore reach the prompt; instructions ground what they state.
     fillAnswer = () => ({
-      description: "Brannoc's young apprentice.",
+      summary: "Brannoc's young apprentice.",
       fields: [
         { field: sheet[0], value: "Apprentice" },
         { field: sheet[1], value: "12" },
@@ -1030,7 +1030,10 @@ async function main() {
     assert.equal(tommyJob.proposalCount, 1, tommyJob.detail ?? "");
     assert.match(tommyJob.detail ?? "", new RegExp(`left out ${sheet[2]} \\(not in the sources\\)`, "u"));
     const tommyPrompt = prompts.at(-1)!;
-    assert.match(tommyPrompt, /new entry: yes\ntext \(the user's draft\):\n\(empty\)/u);
+    assert.match(
+      tommyPrompt,
+      /new entry: yes\ntext \(the user's draft: notes to shape, not final wording\):\n\(empty\)/u,
+    );
     assert.match(
       tommyPrompt,
       /<instructions>\nTommy is Brannoc's apprentice at the Old Mill\. He is 12\.\n<\/instructions>/u,
@@ -1065,7 +1068,10 @@ async function main() {
       }),
     );
     assert.equal(noted.proposalCount, 1, noted.detail ?? "");
-    assert.match(prompts.at(-1)!, /text \(the user's draft\):\nTam sweeps the Old Mill floor/u);
+    assert.match(
+      prompts.at(-1)!,
+      /text \(the user's draft: notes to shape, not final wording\):\nTam sweeps the Old Mill floor/u,
+    );
     assert.equal(
       (await pendingCreates()).find((proposal) => proposal.entryName === "Tam")!.patch.content,
       `${sheet[0]}: Apprentice\n${sheet[1]}: 12`,
@@ -1217,8 +1223,8 @@ async function main() {
       assert.match(prompt, /New harbor law\./);
       assert.match(prompt, /No boats after dusk\./);
       assert.doesNotMatch(prompt, /Old harbor law\./);
-      assert.match(prompt, /description: Harbor rules, waiting\./u, "a waiting summary is laid over too");
-      return { content: "Harbor law, rewritten.", description: "Harbor law in short." };
+      assert.match(prompt, /summary: Harbor rules, waiting\./u, "a waiting summary is laid over too");
+      return { content: "Harbor law, rewritten.", summary: "Harbor law in short." };
     };
     const overlayJob = await runJob("lore:overlay-prose", options({ model: true, replaceFilled: true }));
     assert.equal(overlayJob.status, "done", overlayJob.detail ?? "");

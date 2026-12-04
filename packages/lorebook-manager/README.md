@@ -17,7 +17,7 @@ To open the workbench, go to **Agents → Lorebook Manager**. It renders inside 
 ## Try it
 
 1. Open a Compendium, or choose **Browse library** and select books in the **Managed lorebooks** bar. Click the collapse icon beside an active book pill to fold a whole book into a single hub node. In **Graph**, filter by category pills or **Hide unlinked**, and adjust the **Spacing** slider. You can also drag any node to pin it and click **Reset dragged node positions** in the top-right zoom controls to restore automatic placement.
-2. Click any node to open the inspector, or double-click a node to toggle **Focus (2-hop)** around its neighbors (**Show all** or **Whole graph** exits focus mode). Click **Read full** for untruncated text, **Edit** to change the entry's name, tag, keywords, description, or content, or **Open lorebook** to jump to that book in Marinara Engine's editor.
+2. Click any node to open the inspector, or double-click a node to toggle **Focus (2-hop)** around its neighbors (**Show all** or **Whole graph** exits focus mode). Click **Read full** for untruncated text, **Edit** to change the entry's name, tag, keywords, summary, or content, or **Open lorebook** to jump to that book in Marinara Engine's editor.
 3. Under **ID links** and **Add ID link**, pick a target and relation to create a manual link, or click the edit icon on an existing link to change its relation, toggle **Both ways**, or click **Flip**.
 4. Use the relation and direction controls under **Add ID link** for both manual links and **Promote** actions under **Detected mentions**. Cards and personas without a linked lore entry show these controls under **Detected mentions**. Choose **This → Other**, **Other → This** or **Both ↔**, then click **Promote** on a row to save its link. The dashed mention disappears from **Detected mentions** and turns into a solid link under **ID links** with directional or double-headed arrows that highlight by relation type when hovered or selected.
 
@@ -35,6 +35,12 @@ Targets use saved descriptions or short content excerpts when descriptions are m
 
 The panel shows progress and **Stop tool** while work runs. Open it from any eligible entry to find the running job, including one started in another tab or Compendium; its original entry is named in the status. Entries that become unavailable are reported separately as skipped. Stopping aborts the current request and prevents later batches; suggestions from completed batches remain in Review. Only one node job runs at a time. Jobs are held in memory: a server restart ends them, while already saved suggestions remain available.
 
+## Write an entry with the Scribe
+
+In **New entry** or **Edit**, open **Write with the Scribe**, say what you want under **Instructions**, and pick the references it should read. The Scribe fills the sheet in the form, and may rewrite any line your instructions ask it to change; nothing is saved until you do. A draft in a new entry is read as notes to shape, not as final wording. **Let the model add details** lets it add what it knows about a known name and make up details that fit your sources and the world, like an appearance nobody described.
+
+Every sheet opens with a **Description**: one to three sentences that name the subject and say what it is. Characters, locations and factions also have a **Backstory**. An entry that already opens with plain prose keeps it as its Description. The **Summary** field is the one sentence the Weaver and related summaries use; the Scribe draws it from the Description. **Fill character sheet** (or location, faction…) adds the template's missing lines in place, the Description on top.
+
 ## Settings for each world
 
 **Settings** has two sections. **Agent settings** contains shared Loresmith connection and generation controls, Scribe & Weaver, prompts and maintenance. **World settings** contains Recall, Categories, Placement and Loresmith behavior, with **Defaults / This Compendium** buttons to compare inherited defaults and the selected world's configuration. Use the top Compendium picker to change worlds. The Compendium editor keeps its name, books, cast and per-book token budgets; **Open settings** takes you to the world's settings page.
@@ -49,7 +55,7 @@ These settings do not duplicate lorebooks. If two Compendiums use the same book,
 
 ### Related summaries
 
-In **World settings → Recall**, optionally add short descriptions of related entries inside a strongly activated parent's context. This is off by default. A location can include grouped Character and Location summaries without injecting their full sheets into separate contexts. Only saved Description text is used; missing descriptions are skipped and no model call is added.
+In **World settings → Recall**, optionally add short descriptions of related entries inside a strongly activated parent's context. This is off by default. A location can include grouped Character and Location summaries without injecting their full sheets into separate contexts. Only saved summaries are used; entries without one are skipped and no model call is added.
 
 **Keep room for them** sets aside a configurable percentage of the total token budget (initially 15%, the **Up to (% of budget)** field). Unused room returns to full entries. **Only if room is left** fills space left after ordinary selection, up to that same percentage cap. Both modes respect the total and the parent contribution's book budget; summaries are part of the budget, not extra tokens. Count and character limits bound each parent's summaries.
 

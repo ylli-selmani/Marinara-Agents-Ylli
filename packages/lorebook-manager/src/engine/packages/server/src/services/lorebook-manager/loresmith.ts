@@ -14,8 +14,10 @@ import {
   isPopulatedSheetValue,
   cardStateFields,
   createSheetContent,
+  LM_SHEET_LEAD,
   normalizeFieldEdits,
   parseSheetLines,
+  populatedSheetFields,
   sheetFields,
   sheetFieldEdits,
   stubSheetFields,
@@ -917,8 +919,14 @@ export async function runLoresmith(
       item.fields,
       Boolean(open),
     );
+    const hasLead = populatedSheetFields(entry.content).has(LM_SHEET_LEAD.toLowerCase());
     const fresh = rawEdits
       .filter((edit) => {
+        // The Description is the entry's own voice: chat may write a missing one, never rewrite it.
+        if (hasLead && edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase()) {
+          skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept its Description" });
+          return false;
+        }
         if (
           backfill &&
           edit.field.toLowerCase() === "currently" &&

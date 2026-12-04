@@ -48,8 +48,12 @@ import {
   saveSettings,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
 import {
+  applyFieldEdits,
   isPopulatedSheetValue,
   missingSheetFields,
+  missingSheetLines,
+  sheetFieldEdits,
+  withBlankSheetLines,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/sheets.js";
 import type { LmEntryNode } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 
@@ -205,7 +209,7 @@ async function main() {
         entries: [
           {
             id: syl,
-            description: "A fae knight of the Unseelie Court.",
+            summary: "A fae knight of the Unseelie Court.",
             tag: "Character",
             keys: ["Syl", "syliveera", "Knight of Thorns", "Lady Syl"],
             removeKeys: ["thorns", "Syliveera", "Nonexistent"],
@@ -217,8 +221,8 @@ async function main() {
               { to: target, relation: "related_to" },
             ],
           },
-          { id: court, description: "The night court of the fae.", tag: "faction", keys: [] },
-          { id: "e99", description: "Nobody" },
+          { id: court, summary: "The night court of the fae.", tag: "faction", keys: [] },
+          { id: "e99", summary: "Nobody" },
         ],
       });
     };
@@ -237,7 +241,7 @@ async function main() {
       /targets:\n- t\d+ Unseelie Court \(faction\): \(draft summary\) The night court of the fae\./,
       "the entry's mentions are its link targets, each with its summary (a fresh one from the first call too)",
     );
-    assert.match(links, /\[e1\] Syliveera\ndescription: A fae knight of the Unseelie Court\./, "the new summary");
+    assert.match(links, /\[e1\] Syliveera\nsummary: A fae knight of the Unseelie Court\./, "the new summary");
     assert.ok(!/- t\d+ Thorn Gate/.test(links), "an existing link isn't offered again");
     assert.ok(!links.includes("[e2] Unseelie Court"), "an entry without targets isn't in the links call");
     assert.equal(first.run!.entryCount, 2);
@@ -380,7 +384,7 @@ async function main() {
     // ── A summary written while the suggestion waited stays; the blank tag is filled. ──
     answer = (text) =>
       JSON.stringify({
-        entries: [{ id: shortId(text, "Unseelie Court"), description: "Fae night court.", tag: "faction" }],
+        entries: [{ id: shortId(text, "Unseelie Court"), summary: "Fae night court.", tag: "faction" }],
       });
     await runScribeWeaver(compendium.id);
     const courtAgain = (await listProposals(documents, "pending")).find(
@@ -486,6 +490,33 @@ async function main() {
     for (const value of ["30", "木ノ葉", "Jōnin"]) assert.equal(isPopulatedSheetValue(value), true);
     assert.deepEqual(missingSheetFields(prose, "lore", { lore: ["Role"] }), []);
     assert.deepEqual(missingSheetFields("role: leader", "character", { character: ["Role", "Rank"] }), ["Rank"]);
+
+    // ── The Description lead: the prose an entry opens with is its Description. ──
+    const lead = ["Description", "Role", "Currently"];
+    const opening = "Mira is a ferrywoman.\nShe rows at night.\n\nRole: ferrywoman\nCurrently: rowing";
+    assert.deepEqual(missingSheetLines(opening, lead), [], "opening prose counts as the Description");
+    assert.deepEqual(missingSheetLines("Role: ferrywoman", lead), ["Description", "Currently"]);
+    assert.equal(
+      withBlankSheetLines("Role: ferrywoman\nCurrently: rowing", ["Description", "Role", "Age", "Currently"]),
+      "Description: \nRole: ferrywoman\nAge: \nCurrently: rowing",
+      "Fill sheet puts the Description on top and new lines before Currently",
+    );
+    assert.equal(withBlankSheetLines(opening, lead), opening, "opening prose needs no Description line");
+    const leadEdit = sheetFieldEdits(opening, lead, [{ field: "Description", value: "Mira rows the night ferry." }]);
+    assert.deepEqual(
+      leadEdit,
+      [{ field: "Description", from: "Mira is a ferrywoman. She rows at night.", to: "Mira rows the night ferry." }],
+      "an edit to the Description shows the prose it replaces",
+    );
+    assert.equal(
+      applyFieldEdits(opening, leadEdit),
+      "Description: Mira rows the night ferry.\n\nRole: ferrywoman\nCurrently: rowing",
+      "a new Description replaces the opening paragraph only",
+    );
+    assert.equal(
+      applyFieldEdits("Role: ferrywoman", [{ field: "Description", from: null, to: "Mira rows the night ferry." }]),
+      "Description: Mira rows the night ferry.\nRole: ferrywoman",
+    );
 
     const sheetEntries: Array<Record<string, unknown>> = [
       { id: "kakashi", name: "Kakashi", tag: "character", content: prose },
@@ -705,7 +736,11 @@ ${content}`)
     const stubFill = (await sheetPending()).find((proposal) => proposal.targetEntryId === "stub")!;
     assert.deepEqual(stubFill.patch.fieldEdits, [{ field: "Age", from: null, to: "30" }]);
     await applyProposal(runtime, stubFill.id);
-    assert.match(String(sheetEntry("stub").content), /Age: 30$/);
+    assert.match(
+      String(sheetEntry("stub").content),
+      /Age: 30\nCurrently: resting$/,
+      "a new line goes before Currently",
+    );
     assert.ok(
       !(await untidiedEntryIds(["sheets"])).includes("stub"),
       "a Scribe fill on a linked entry stays tidied after Apply",
@@ -815,7 +850,7 @@ ${content}`)
     answer = (text) => {
       if (text.includes("targets:")) return '{"entries": []}';
       return JSON.stringify({
-        entries: [{ id: shortId(text, "Watcher"), description: "Border observer.", tag: "lore" }],
+        entries: [{ id: shortId(text, "Watcher"), summary: "Border observer.", tag: "lore" }],
       });
     };
     await runScribeWeaver(cardRouteCompendium.id, { entryIds: ["watcher"] });
@@ -1031,7 +1066,7 @@ ${content}`)
     assert.deepEqual(await resetScribeState(resetCompendium.id), { cleared: 0 }, "no stored state is a no-op");
     await saveSettings(documents, { scribe: { batchSize: 10 } });
     answer = (prompt) =>
-      JSON.stringify({ entries: [{ id: shortId(prompt, "Reset Alpha"), description: "Alpha's summary." }] });
+      JSON.stringify({ entries: [{ id: shortId(prompt, "Reset Alpha"), summary: "Alpha's summary." }] });
     await runScribeWeaver(resetCompendium.id);
     const resetProposal = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "reset-a")!;
     await dismissProposal(documents, resetProposal.id);
@@ -1075,7 +1110,7 @@ ${content}`)
       JSON.stringify({
         entries: ["Reset Alpha", "Reset Beta"].map((name) => ({
           id: shortId(prompt, name),
-          description: `${name} summary.`,
+          summary: `${name} summary.`,
         })),
       });
     const fresh = await runScribeWeaver(resetCompendium.id);
@@ -1481,7 +1516,7 @@ ${content}`)
     const stubNode = { ...completeNode, description: stubPlaceholderDescription(completeNode.name, "persona") };
     assert.match(
       scribeUserPrompt([stubNode], (ref) => ref),
-      /description: \(none\)/,
+      /summary: \(none\)/,
     );
     // A field listed twice: edits read and write the first line, so an unchanged first line is not "stale".
     fillTarget.content = "Role: Ferryman\nNote: Owes the Court\nNote: Hates bells";

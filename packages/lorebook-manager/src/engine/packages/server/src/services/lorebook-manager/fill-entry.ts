@@ -35,11 +35,12 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveCompendiumSettings } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import {
-  isPopulatedSheetValue,
   applyFieldEdits,
+  missingSheetLines,
   normalizeFieldEdits,
   parseSheetLines,
   sheetFieldEdits,
+  sheetLineValues,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
 import { CHAT_BINDING_DOC_KIND, CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import { CHAT_SPEAKERS, clipText, formatChatMessages, messageBody } from "./chat-excerpts.js";
@@ -567,16 +568,6 @@ const withoutBlankTemplateLines = (content: string, template: readonly string[])
     .join("\n")
     .trim();
 
-/** Template lines with no value yet (absent, or "Age:" left blank). */
-export function fillMissingFields(content: string, template: readonly string[]): string[] {
-  const present = new Set(
-    parseSheetLines(content)
-      .filter((line) => isPopulatedSheetValue(line.value))
-      .map((line) => line.field.toLowerCase()),
-  );
-  return template.filter((field) => !present.has(field.toLowerCase()));
-}
-
 /**
  * Everything a fill reads, without a model call: the plan step shows it, and the job gathers it again right before
  * its call. A chosen chat must be bound to this Compendium.
@@ -695,7 +686,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
       selected: options.model,
       empty: false,
       detail: options.model
-        ? "The model may add what it already knows about this name, e.g. a canon character or a real place. It can be wrong; the sources above win"
+        ? "The model may add what it knows about this name (a canon character, a real place) and make up details that fit the sources, like an appearance nobody described. The sources above win"
         : "Off",
     },
   ];
@@ -709,7 +700,7 @@ export async function gatherFill(ctx: FillContext, options: LmFillOptions): Prom
         ? "Nothing to fill from: say what it should be in Instructions, add a reference or a draft, pick a chat that mentions it, or let the model add details"
         : `Nothing to fill from: ${selected.map((source) => source.detail).join("; ")}; or write Instructions`
       : null;
-  const missingFields = fillMissingFields(waiting.content, template);
+  const missingFields = missingSheetLines(waiting.content, template);
 
   const usedLabels = [
     ...(instructions ? ["your instructions"] : []),
@@ -769,19 +760,19 @@ export function leftOutText(skipped: ReadonlyArray<{ name: string; why: string }
 /** The user message of a fill call. */
 export function fillUserPrompt(subject: FillSubject, sources: FillSourceTexts, replaceFilled: boolean): string {
   const prose = subject.template.length === 0;
-  const missing = fillMissingFields(subject.content, subject.template);
+  const missing = missingSheetLines(subject.content, subject.template);
   const content =
     subject.content.length > ENTRY_CHARS ? `${subject.content.slice(0, ENTRY_CHARS)}…` : subject.content.trim();
   const entry = [
     `name: ${subject.name}`,
-    `description: ${subject.description || "(none)"}`,
+    `summary: ${subject.description || "(none)"}`,
     `keys: ${subject.keys.join(", ") || "(none)"}`,
     ...(subject.removedKeys?.length ? [`keys waiting to be removed: ${subject.removedKeys.join(", ")}`] : []),
     prose ? "free text: yes" : `sheet lines: ${subject.template.join(", ")}`,
     ...(prose ? [] : [`missing sheet lines: ${missing.join(", ") || "(none)"}`]),
     `replace filled lines: ${replaceFilled ? "yes" : "no"}`,
     ...(subject.isNew ? ["new entry: yes"] : []),
-    subject.isNew ? "text (the user's draft):" : "text:",
+    subject.isNew ? "text (the user's draft: notes to shape, not final wording):" : "text:",
     content || "(empty)",
   ].join("\n");
   return [
@@ -794,7 +785,7 @@ export function fillUserPrompt(subject: FillSubject, sources: FillSourceTexts, r
     ...(sources.world ? [`<world>\n${sources.world}\n</world>`] : []),
     `<outside knowledge>${
       sources.model
-        ? "allowed: prefer the sources above; leave a field out rather than guess"
+        ? "allowed: the sources above come first; for lines they leave open, add what you know and make up details that fit them and the world"
         : "not allowed: use only the entry and the sources above"
     }</outside knowledge>`,
   ].join("\n\n");
@@ -833,15 +824,14 @@ export function fillPatch(input: {
     if (lost.length > 0) skipped.push({ name: "text", why: `the rewrite dropped ${lost.join(", ")}` });
     else if (text && !unchanged(input.storedContent) && !unchanged(subject.content)) patch.content = text;
   } else {
-    const shown = new Map<string, string>();
-    for (const line of parseSheetLines(subject.content)) {
-      if (!shown.has(line.field.toLowerCase())) shown.set(line.field.toLowerCase(), line.value);
-    }
+    const shown = sheetLineValues(subject.content);
     const order = new Map(subject.template.map((field, index) => [field.toLowerCase(), index] as const));
     const rank = (field: string) => order.get(field.toLowerCase()) ?? subject.template.length;
+    // Filled means not missing: the prose an entry opens with is its Description, though it has no "Description:".
+    const missing = new Set(missingSheetLines(input.storedContent, subject.template).map((f) => f.toLowerCase()));
     const fieldEdits = sheetFieldEdits(input.storedContent, subject.template, answer.fields)
       .filter((edit) => {
-        const filled = isPopulatedSheetValue(edit.from);
+        const filled = !missing.has(edit.field.toLowerCase());
         if (filled && !replaceFilled) {
           skipped.push({ name: edit.field, why: "already filled; Replace filled lines is off" });
           return false;
@@ -858,7 +848,7 @@ export function fillPatch(input: {
     if (fieldEdits.length > 0) patch.fieldEdits = fieldEdits;
   }
 
-  const description = cleanText(answer.description, DESCRIPTION_CHARS);
+  const description = cleanText(answer.summary, DESCRIPTION_CHARS);
   const currentDescription = summaryText(input.storedDescription);
   if (
     description &&

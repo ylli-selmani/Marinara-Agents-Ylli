@@ -495,6 +495,8 @@ function trimWindow(
 /** The built-in prompt as sent (its text is in shared prompts.ts; Settings → Prompts can edit the instructions). */
 export const LORESMITH_SYSTEM = composePrompt("loresmith");
 
+const isLeadField = (field: string) => field.toLowerCase() === LM_SHEET_LEAD.toLowerCase();
+
 function entryBlock(id: string, entry: LmEntryNode): string {
   const keys = entry.keys.slice(0, 8).join(", ");
   const content =
@@ -919,12 +921,11 @@ export async function runLoresmith(
       item.fields,
       Boolean(open),
     );
-    const hasLead = populatedSheetFields(entry.content).has(LM_SHEET_LEAD.toLowerCase());
     const fresh = rawEdits
       .filter((edit) => {
-        // The Description is the entry's own voice: chat may write a missing one, never rewrite it.
-        if (hasLead && edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase()) {
-          skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept its Description" });
+        // A Description evolves with lasting facts (Ylli, D3b-6), but an older read never rewrites one, like Currently.
+        if (backfill && isLeadField(edit.field) && isPopulatedSheetValue(edit.from)) {
+          skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a re-read never rewrites it" });
           return false;
         }
         if (
@@ -963,13 +964,13 @@ export async function runLoresmith(
         .map((raw) => (raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}))
         .find((raw) => raw.id === entry.id);
       if (typeof stored?.content === "string") {
-        // Read as the first pass did: leading prose is the Description's value, and chat never rewrites it.
+        // Read as the first pass did: leading prose is the Description's value, which a re-read never rewrites.
         const values = sheetLineValues(stored.content);
         const storedLead = populatedSheetFields(stored.content).has(LM_SHEET_LEAD.toLowerCase());
         edits = fresh
           .filter((edit) => {
-            if (!storedLead || edit.field.toLowerCase() !== LM_SHEET_LEAD.toLowerCase()) return true;
-            skipped.push({ name: `${entry.name} · ${edit.field}`, why: "kept its Description" });
+            if (!backfill || !storedLead || !isLeadField(edit.field)) return true;
+            skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "a re-read never rewrites it" });
             return false;
           })
           .map((edit) => ({ ...edit, from: values.get(edit.field.toLowerCase()) ?? null }))

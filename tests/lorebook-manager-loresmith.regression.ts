@@ -306,7 +306,7 @@ async function main() {
             id: shortId(prompt, "Syliveera"),
             fields: [
               { field: "Rank", value: "Chūnin" },
-              // Its opening prose is its Description: chat may not rewrite it.
+              // Its opening prose is its Description: a lasting change may rewrite it (D3b-6).
               { field: "Description", value: "Syliveera is a cold fae envoy." },
               { field: "Role", value: "Envoy" },
               { field: "Bogus", value: "drop" },
@@ -360,8 +360,13 @@ async function main() {
     assert.equal(update.targetEntryId, "syliveera");
     assert.deepEqual(
       update.patch,
-      { fieldEdits: [{ field: "Rank", from: "Genin", to: "Chūnin" }] },
-      "same-value, empty and unknown fields and a rewritten Description dropped",
+      {
+        fieldEdits: [
+          { field: "Rank", from: "Genin", to: "Chūnin" },
+          { field: "Description", from: "Syliveera greets {{user}} coldly.", to: "Syliveera is a cold fae envoy." },
+        ],
+      },
+      "same-value, empty and unknown fields dropped; the Description may change, from its opening prose",
     );
     assert.equal(call.system, composePrompt("loresmith"));
     assert.match(call.prompt, /<sheets>[\s\S]*character sheet: Description, Rank, Role, Affiliation, Currently/);
@@ -389,7 +394,7 @@ async function main() {
     const run = done.run!;
     assert.deepEqual(
       run.skipped.map((s) => s.why).sort(),
-      ["kept its Description", "locked", "unknown entry", "unknown entry"],
+      ["locked", "unknown entry", "unknown entry"],
       JSON.stringify(run.skipped),
     );
     assert.equal(run.updates, 1);
@@ -446,6 +451,7 @@ async function main() {
     const folded = afterSecond.find((p) => p.id === update.id)!;
     assert.deepEqual(folded.patch.fieldEdits, [
       { field: "Rank", from: "Genin", to: "Jōnin" },
+      { field: "Description", from: "Syliveera greets {{user}} coldly.", to: "Syliveera is a cold fae envoy." },
       { field: "Currently", from: null, to: "Carries a silver knife" },
     ]);
     assert.ok(folded.sourceMessageRefs.some((ref) => ref.messageId === "a8"));
@@ -459,7 +465,17 @@ async function main() {
 
     // ── Apply merges the facts into the entry as it is now; a dismissed create can be suggested again. ──
     books[0]!.entries[1]!.content = "Syliveera greets {{user}} coldly. She hates iron.\r\nRank: Genin";
-    const applied = await applyProposal(runtime, update.id);
+    // The opening prose changed since: its Description edit is stale, so Apply refuses until it is left out.
+    await assert.rejects(applyProposal(runtime, update.id), /“Description” changed since this suggestion was made/u);
+    const beforeApply = (await listProposals(documents, "pending")).find((p) => p.id === update.id)!;
+    const applied = await applyProposal(
+      runtime,
+      update.id,
+      {
+        fieldEdits: normalizeFieldEdits(beforeApply.patch.fieldEdits).filter((edit) => edit.field !== "Description"),
+      },
+      beforeApply.revision,
+    );
     assert.equal(
       books[0]!.entries[1]!.content,
       "Syliveera greets {{user}} coldly. She hates iron.\r\nRank: Jōnin\r\nCurrently: Carries a silver knife",
@@ -1639,7 +1655,7 @@ async function main() {
       name: "Harbor Watcher",
       keys: ["Harbor Watcher"],
       tag: "character",
-      content: "Role: Watcher\nCurrently:   ",
+      content: "Harbor Watcher keeps the lamps lit.\nRole: Watcher\nCurrently:   ",
     });
     let backfillSeenSystem = "";
     let backfillSeenUser = "";
@@ -1648,7 +1664,13 @@ async function main() {
       backfillSeenUser = prompt;
       return JSON.stringify({
         updates: [
-          { id: shortId(prompt, "Harbor Watcher"), fields: [{ field: "Currently", value: "At Dusk Harbor" }] },
+          {
+            id: shortId(prompt, "Harbor Watcher"),
+            fields: [
+              { field: "Currently", value: "At Dusk Harbor" },
+              { field: "Description", value: "Harbor Watcher was a smuggler long ago." },
+            ],
+          },
           {
             id: shortId(prompt, "Syliveera"),
             fields: [
@@ -1689,6 +1711,12 @@ async function main() {
         (item) => item.name.endsWith("'s Currently") && item.why === "a newer one is stored or waiting",
       ),
       "backfill rejects replacing existing Currently, and says it was one line",
+    );
+    assert.ok(
+      backfillRes.run!.skipped.some(
+        (item) => item.name === "Harbor Watcher's Description" && item.why === "a re-read never rewrites it",
+      ),
+      "an older read never rewrites a Description",
     );
     const updatedPending = (await listProposals(documents, "pending")).find((p) => p.id === pendingBackfillProp.id)!;
     const foldedEdits = normalizeFieldEdits(updatedPending.patch.fieldEdits);

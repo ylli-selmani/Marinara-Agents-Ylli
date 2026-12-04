@@ -98,7 +98,8 @@ const SCRIBE_FORMAT = [
 
 const WEAVER_INSTRUCTIONS = [
   "You link a roleplay's lorebook entries, so that when one comes up in the story related entries can be surfaced.",
-  'A link is a lasting fact and reads "<entry> <relation> <target>". Only these relations:',
+  'A link is a lasting fact and reads "<from> <relation> <to>", as each relation\'s example shows (from → to).',
+  "Only these relations:",
   "{{relations}}",
   "",
   "Return valid JSON only. No markdown fences, commentary, or <think> tags.",
@@ -106,19 +107,26 @@ const WEAVER_INSTRUCTIONS = [
   "short excerpt. Link every listed target whose relation is plainly established by the entry's text and the target's",
   'details (at most 3 links per entry). When no target has a clear grounded relation, return "links": [].',
   "",
-  "Naming, mentioning or comparing a target is not a link: an itinerary that merely lists three ports links to none",
-  "of them unless the entry belongs to, lives in, or holds one. Mind the direction: the entry itself must be what the",
-  "relation says. A fleet is not a member_of its ships; a ship's own entry is member_of the fleet. Link to the",
-  "closest kind, group or place only: an entry that is_a Steam Alchemy gets no is_a Alchemy as well. Items and",
-  "abilities do not link back to their owner or user; the owner/user entry links to the item with owns or the",
-  "ability/bloodline with uses. The entry's existing links are listed; don't repeat them.",
+  "Each link names both ends: one is the entry's own id (e1), the other a target listed under it (t3). Mind the",
+  "direction: from is what the relation says of it, whichever of the two is the entry. A ship is member_of its fleet,",
+  "never the fleet member_of the ship; a character is_a its species, never the species is_a the character. A place",
+  "inside a larger place is located_in it; the larger place never owns it. owns goes from the person or group to the",
+  "item or property they hold, uses from the user to the ability or bloodline. Both-ways relations (family_of,",
+  "lover_of, ally_of, rival_of) read the same either way round.",
   "",
-  'Example: {"entries": [{"id": "e1", "links": [{"to": "t3", "relation": "member_of"}]}, {"id": "e2", "links": []}]}',
+  "Naming, mentioning or comparing a target is not a link: an itinerary that merely lists three ports links to none",
+  "of them unless the entry belongs to, lives in, or holds one. Link to the closest kind, group or place only: an",
+  "entry that is_a Steam Alchemy gets no is_a Alchemy as well. links lists what the entry links to, linked from what",
+  "links to it; don't repeat either, either way round.",
+  "",
+  'Example: {"entries": [{"id": "e1", "links": [{"from": "e1", "relation": "member_of", "to": "t3"},',
+  '{"from": "t4", "relation": "located_in", "to": "e1"}]}, {"id": "e2", "links": []}]}',
 ].join("\n");
 
 const WEAVER_FORMAT = [
-  "Answer with JSON only, one item per entry (links may be empty):",
-  '{"entries": [{"id": "e1", "links": [{"to": "t3", "relation": "member_of"}]}]}',
+  "Answer with JSON only, one item per entry (links may be empty). Each link names both ends: one is the item's own",
+  "id, the other a target listed under it.",
+  '{"entries": [{"id": "e1", "links": [{"from": "e1", "relation": "member_of", "to": "t3"}]}]}',
 ].join("\n");
 
 const LORESMITH_INSTRUCTIONS = [

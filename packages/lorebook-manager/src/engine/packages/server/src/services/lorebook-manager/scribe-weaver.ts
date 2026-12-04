@@ -83,6 +83,10 @@ export const SCRIBE_RUN_DOC_KIND = "scribe_run";
 export const SCRIBE_STATE_DOC_KIND = "scribe_state";
 
 const WEAVER_RELATIONS = WEAVER_RELATION_DEFS.map((relation) => relation.value);
+/** Both-ways relations read the same either way round, so the answering entry keeps the link. */
+const SYMMETRIC_WEAVER_RELATIONS = new Set(
+  WEAVER_RELATION_DEFS.filter((relation) => relation.symmetric).map((relation) => relation.value),
+);
 /** Relations that form a ladder: a link goes to the closest rung, never one the entry already reaches through it. */
 const LADDER_RELATIONS = new Set(["is_a", "member_of", "located_in"]);
 /** Tries for a summary before an entry is left as it is, so a model that keeps skipping one can't hold the queue. */
@@ -529,6 +533,8 @@ export function weaverLinksPrompt(
   summaryOf: (node: LmEntryNode | LmEntityNode) => string,
   freshNames?: ReadonlyMap<string, string>,
   draftSummaryIds?: ReadonlySet<string>,
+  /** The entries that link to this one, with their relation, so the model doesn't add the same link backwards. */
+  linkedFrom?: (entry: LmEntryNode) => string,
 ): string {
   const blocks = batch.flatMap((entry, index) => {
     const targets = linkTargets.get(entry.ref) ?? [];
@@ -558,6 +564,7 @@ export function weaverLinksPrompt(
         `summary: ${summaryOf(entry) || "(none)"}`,
         `tag: ${entry.tag.trim() || "(none)"}`,
         `links: ${shownLinks(entry, nameOf) || "(none)"}`,
+        `linked from: ${linkedFrom?.(entry) || "(none)"}`,
         "targets:",
         ...targetLines,
         content.trim(),
@@ -567,11 +574,15 @@ export function weaverLinksPrompt(
   return `<entries>\n${blocks.join("\n\n")}\n</entries>`;
 }
 
-/** A link Weaver suggests; `key` is what `entry.relationships` stores, `name` is for Review. */
+/**
+ * A link Weaver suggests; `key` is what `entry.relationships` stores, `name` is for Review. `direction: "in"`: the target
+ * links to the entry, so Apply saves it on the target (its source).
+ */
 export interface WeaverLink {
   key: string;
   relation: string;
   name: string;
+  direction?: "in";
 }
 
 // ── The run ──
@@ -1037,6 +1048,30 @@ export async function runScribeWeaver(
       if (!linkedRefByEntityRef.has(entityRef.ref)) linkedRefByEntityRef.set(entityRef.ref, node.ref);
     }
   }
+  // A link key as the lore entry it stands for: a card or persona key counts for the entry that represents it.
+  const loreRefOf = (key: string): string | null => {
+    const ref = parseEntityRef(key)?.ref ?? key;
+    if (nodesByRef.get(ref)?.nodeType === "lore") return ref;
+    return linkedRefByEntityRef.get(ref) ?? null;
+  };
+  // What already links to each entry, from the entries' own links (the graph's edges merge a pair into one): the prompt
+  // shows them, and a target linked either way isn't offered again (D3b-5 item 10).
+  const incomingByRef = new Map<string, Array<{ sourceRef: string; relation: string }>>();
+  for (const node of payload.nodes) {
+    if (node.nodeType !== "lore") continue;
+    for (const [key, relation] of Object.entries(node.relationships)) {
+      const ref = loreRefOf(key);
+      if (!ref || ref === node.ref) continue;
+      let list = incomingByRef.get(ref);
+      if (!list) incomingByRef.set(ref, (list = []));
+      list.push({ sourceRef: node.ref, relation: String(relation).trim().toLowerCase() });
+    }
+  }
+  const linkedFrom = (entry: LmEntryNode): string =>
+    (incomingByRef.get(entry.ref) ?? [])
+      .filter((link) => link.relation !== "related_to")
+      .map((link) => `${nameOf(link.sourceRef)} (${link.relation})`)
+      .join(", ");
   const loreByName = new Map<string, LmEntryNode[]>();
   for (const node of payload.nodes) {
     if (node.nodeType !== "lore" || !ownBooks.has(node.lorebookId)) continue;
@@ -1061,10 +1096,17 @@ export async function runScribeWeaver(
     return { shortId, node };
   };
   for (const entry of linkBatch) {
-    const linked = new Set(Object.keys(entry.relationships).map((key) => parseEntityRef(key)?.ref ?? key));
+    // Linked either way: its own links and the entries that link to it.
+    const linked = new Set<string>();
+    for (const key of Object.keys(entry.relationships)) {
+      const ref = loreRefOf(key);
+      if (ref) linked.add(ref);
+    }
+    for (const link of incomingByRef.get(entry.ref) ?? []) linked.add(link.sourceRef);
     const seen = new Set<string>();
     const targets: WeaverLinkTarget[] = [];
-    // Node tools ground a selected entry in every explicit and mention neighbour up to the batch-wide target budget.
+    // Node tools ground a selected entry in every mention neighbour up to the batch-wide target budget (an id-link
+    // neighbour is linked already, either way).
     const targetCap = targeted ? MAX_TARGETS : MAX_LINK_TARGETS;
     const offer = (rawRef: string) => {
       const rawNode = nodesByRef.get(rawRef);
@@ -1084,12 +1126,7 @@ export async function runScribeWeaver(
         entry.ref,
         ...representedEntityRefs(entry.relationships).map((entity) => entity.ref),
       ]);
-      // Node tools: every explicit neighbour either way, then all outgoing and incoming mentions (not only rosters).
-      for (const edge of payload.explicitEdges) {
-        if (seen.size >= targetCap) break;
-        if (sourceRefs.has(edge.sourceRef)) offer(edge.targetRef);
-        if (sourceRefs.has(edge.targetRef)) offer(edge.sourceRef);
-      }
+      // Node tools: all outgoing and incoming mentions (not only rosters).
       for (const edge of payload.mentionEdges) {
         if (seen.size >= targetCap) break;
         if (sourceRefs.has(edge.sourceRef)) offer(edge.targetRef);
@@ -1132,7 +1169,7 @@ export async function runScribeWeaver(
   if ([...linkTargets.values()].some((targets) => targets.length > 0)) {
     const linksAnswer = await ask(
       composePrompt("weaver", settings.prompts),
-      weaverLinksPrompt(batch, linkTargets, nameOf, summaryOf, freshName, draftSummaryIds),
+      weaverLinksPrompt(batch, linkTargets, nameOf, summaryOf, freshName, draftSummaryIds, linkedFrom),
     );
     if (linksAnswer.ok) {
       collectLinks(linksAnswer.parsed.entries as unknown[]);
@@ -1181,45 +1218,91 @@ export async function runScribeWeaver(
       }
       return false;
     };
+    // One link per pair in the batch: two entries that list each other may both answer for it, maybe opposite ways.
+    const pairKeyOf = (a: string, b: string) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+    const suggestedPairs = new Map<string, string>();
     for (const raw of items) {
       const item = asRecord(raw);
-      const entry = byEntryId.get(cleanText(item.id, 12));
+      const ownId = cleanText(item.id, 12);
+      const entry = byEntryId.get(ownId);
       if (!entry || linksAnswered.has(entry.id) || !patches.has(entry.id)) continue;
       if (item.links !== undefined && !Array.isArray(item.links)) continue;
       linksAnswered.add(entry.id);
+      const entryName = freshName.get(entry.id) ?? entry.name;
       const allowed = new Map((linkTargets.get(entry.ref) ?? []).map((target) => [target.shortId, target.node]));
-      const addLinks: Array<WeaverLink & { ref: string }> = [];
+      type Candidate = WeaverLink & { ref: string; incoming: boolean; label: string };
+      const addLinks: Candidate[] = [];
       for (const rawLink of Array.isArray(item.links) ? item.links : []) {
         const link = asRecord(rawLink);
+        const from = cleanText(link.from, 12);
         const to = cleanText(link.to, 12);
         const relation = cleanText(link.relation, 30).toLowerCase();
-        const node = allowed.get(to);
-        if (!node || !byShortId.has(to)) {
-          if (to) skipped.push({ name: `${entry.name} → ${to}`, why: "not a listed target" });
+        // The answer names both ends; one is the entry. Without that there is no direction to trust, so no default.
+        const incoming = to === ownId && from !== ownId;
+        if (!incoming && !(from === ownId && to !== ownId)) {
+          if (from || to) {
+            skipped.push({
+              name: `${entryName}: ${from || "?"} → ${to || "?"}`,
+              why: "doesn't name this entry at one end",
+            });
+          }
           continue;
         }
+        const otherId = incoming ? from : to;
+        const node = allowed.get(otherId);
+        if (!node || !byShortId.has(otherId)) {
+          if (otherId) skipped.push({ name: `${entryName} ↔ ${otherId}`, why: "not a listed target" });
+          continue;
+        }
+        const otherName = displayName(node, freshName.get(node.id));
+        // Both-ways relations read the same either way round: the answering entry keeps them.
+        const savedIncoming = incoming && !SYMMETRIC_WEAVER_RELATIONS.has(relation);
+        const label = savedIncoming ? `${otherName} → ${entryName}` : `${entryName} → ${otherName}`;
         if (!WEAVER_RELATIONS.includes(relation)) {
-          skipped.push({ name: `${entry.name} → ${node.name}`, why: `unknown relation "${relation}"` });
+          skipped.push({ name: label, why: `unknown relation "${relation}"` });
           continue;
         }
-        const key = toRelationshipKey(node.ref);
-        if (addLinks.some((existing) => existing.key === key) || addLinks.length >= MAX_LINKS_ADDED) continue;
-        addLinks.push({ key, relation, name: displayName(node, freshName.get(node.id)), ref: node.ref });
+        if (addLinks.some((existing) => existing.ref === node.ref) || addLinks.length >= MAX_LINKS_ADDED) continue;
+        const earlier = suggestedPairs.get(pairKeyOf(entry.ref, node.ref));
+        if (earlier) {
+          skipped.push({ name: label, why: `already suggested with ${earlier}` });
+          continue;
+        }
+        addLinks.push({
+          key: toRelationshipKey(node.ref),
+          relation,
+          name: otherName,
+          ref: node.ref,
+          incoming: savedIncoming,
+          label,
+        });
       }
       const links = addLinks.filter((link) => {
         if (!LADDER_RELATIONS.has(link.relation)) return true;
+        // From the link's own source: an incoming link climbs from the target to this entry.
+        const [fromRef, toRef] = link.incoming ? [link.ref, entry.ref] : [entry.ref, link.ref];
         const rungs = [
-          ...linksOf(entry.ref)
+          ...linksOf(fromRef)
             .filter((other) => other.relation === link.relation)
             .map((other) => other.ref),
-          ...addLinks.filter((other) => other.relation === link.relation).map((other) => other.ref),
+          ...(link.incoming
+            ? []
+            : addLinks
+                .filter((other) => !other.incoming && other.relation === link.relation)
+                .map((other) => other.ref)),
         ];
-        const lower = rungs.find((ref) => ref !== link.ref && reaches(ref, link.relation, link.ref));
-        if (lower) skipped.push({ name: `${entry.name} → ${link.name}`, why: `already under ${nameOf(lower)}` });
+        const lower = rungs.find((ref) => ref !== toRef && reaches(ref, link.relation, toRef));
+        if (lower) skipped.push({ name: link.label, why: `already under ${nameOf(lower)}` });
         return !lower;
       });
+      for (const link of links) suggestedPairs.set(pairKeyOf(entry.ref, link.ref), entryName);
       if (links.length > 0) {
-        patches.get(entry.id)!.addLinks = links.map(({ key, relation, name }) => ({ key, relation, name }));
+        patches.get(entry.id)!.addLinks = links.map(({ key, relation, name, incoming }): WeaverLink => ({
+          key,
+          relation,
+          name,
+          ...(incoming ? { direction: "in" as const } : {}),
+        }));
       }
     }
   }

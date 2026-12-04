@@ -215,10 +215,10 @@ async function main() {
             removeKeys: ["thorns", "Syliveera", "Nonexistent"],
             constant: false,
             links: [
-              { to: target, relation: "member_of" },
-              { to: "t99", relation: "ally_of" },
-              { to: target, relation: "represents" },
-              { to: target, relation: "related_to" },
+              { from: syl, to: target, relation: "member_of" },
+              { from: syl, to: "t99", relation: "ally_of" },
+              { from: syl, to: target, relation: "represents" },
+              { from: syl, to: target, relation: "related_to" },
             ],
           },
           { id: court, summary: "The night court of the fae.", tag: "faction", keys: [] },
@@ -1245,10 +1245,10 @@ ${content}`)
         entries: [
           ...(placeholderId !== "e?" ? [{ id: placeholderId, links: [] }] : []),
           ...(guardId !== "e?" && gateTarget
-            ? [{ id: guardId, links: [{ to: gateTarget, relation: "located_in" }] }]
+            ? [{ id: guardId, links: [{ from: guardId, to: gateTarget, relation: "located_in" }] }]
             : []),
           ...(visitorId !== "e?" && pierTarget
-            ? [{ id: visitorId, links: [{ to: pierTarget, relation: "located_in" }] }]
+            ? [{ id: visitorId, links: [{ from: visitorId, to: pierTarget, relation: "located_in" }] }]
             : []),
           ...(pierId !== "e?" ? [{ id: pierId, links: [] }] : []),
         ],
@@ -1621,6 +1621,117 @@ ${content}`)
     assert.deepEqual(blankCard.patch.fieldEdits, [{ field: "Age", from: "", to: "30" }]);
     await applyProposal(runtime, blankCard.id);
     assert.match(blankEntry.content, /Age:\s+30$/);
+
+    // ── D3b-5 item 10: the Weaver names both ends; a backwards answer is saved on its source entry. ──
+    const anna: Record<string, unknown> = {
+      id: "lk-anna",
+      name: "Anabelle",
+      keys: ["Anabelle"],
+      tag: "character",
+      description: "A river guide.",
+      content: "Anabelle is a Human who guides boats with Calra.",
+    };
+    books.push({
+      id: "link-book",
+      data: { name: "River lore", category: "world" },
+      entries: [
+        {
+          id: "lk-human",
+          name: "Human",
+          keys: ["Human"],
+          tag: "species",
+          description: "A people of the river towns.",
+          content: "Humans settle the river towns; Anabelle is one of them.",
+        },
+        anna,
+        {
+          id: "lk-calra",
+          name: "Calra",
+          keys: ["Calra"],
+          tag: "character",
+          description: "A fisher.",
+          content: "Calra fishes at dawn.",
+        },
+        {
+          id: "lk-town",
+          name: "Riverford",
+          keys: ["Riverford"],
+          tag: "location",
+          description: "A river town.",
+          content: "Riverford has a Tavern by the docks, and Anabelle rows past it.",
+        },
+        {
+          id: "lk-tavern",
+          name: "Tavern",
+          keys: ["Tavern"],
+          tag: "location",
+          description: "A dockside inn.",
+          content: "The Tavern serves fish.",
+          relationships: { "lk-town": "located_in" },
+        },
+      ],
+    });
+    const linkWorld = await createCompendium(documents, { name: "River lore", lorebookIds: ["link-book"] });
+    answer = (prompt) => {
+      if (!isLinks(prompt)) {
+        return JSON.stringify({ entries: [...prompt.matchAll(/\[(e\d+)\] /g)].map((match) => ({ id: match[1] })) });
+      }
+      const t = (name: string) => new RegExp(`- (t\\d+) ${name} `).exec(prompt)?.[1] ?? "t?";
+      const human = shortId(prompt, "Human");
+      const guide = shortId(prompt, "Anabelle");
+      const town = shortId(prompt, "Riverford");
+      return JSON.stringify({
+        entries: [
+          // Human's own item names Anabelle as the source: Anabelle is_a Human, saved on Anabelle.
+          { id: human, links: [{ from: t("Anabelle"), relation: "is_a", to: human }] },
+          {
+            id: guide,
+            links: [
+              { from: guide, relation: "is_a", to: t("Human") },
+              { from: t("Calra"), relation: "ally_of", to: guide },
+            ],
+          },
+          { id: town, links: [{ to: t("Anabelle"), relation: "located_in" }] },
+        ],
+      });
+    };
+    const linkRun = await runScribeWeaver(linkWorld.id);
+    assert.equal(linkRun.status, "done");
+    const riverLinks = linksPrompt();
+    assert.match(
+      riverLinks,
+      /\] Riverford\n[^[]*linked from: Tavern \(located_in\)\n/,
+      "the prompt shows incoming links",
+    );
+    assert.ok(!/\] Riverford\n[^[]*- t\d+ Tavern /.test(riverLinks), "an entry linked to it isn't offered again");
+    assert.match(riverLinks, /\] Human\n[^[]*linked from: \(none\)\n/);
+    assert.deepEqual(
+      linkRun.run!.skipped.map(({ name, why }) => `${name}: ${why}`).sort(),
+      [
+        "Anabelle → Human: already suggested with Human",
+        `Riverford: ? → ${/- (t\d+) Anabelle /.exec(riverLinks)?.[1]}: doesn't name this entry at one end`,
+      ].sort(),
+      "one link per pair in a batch; an answer naming one end has no direction to trust",
+    );
+    const riverCards = (await listProposals(documents, "pending")).filter((p) => p.lorebookId === "link-book");
+    const humanCard = riverCards.find((p) => p.targetEntryId === "lk-human")!;
+    assert.deepEqual(humanCard.patch.addLinks, [
+      { key: "lk-anna", relation: "is_a", name: "Anabelle", direction: "in" },
+    ]);
+    assert.deepEqual(
+      riverCards.find((p) => p.targetEntryId === "lk-anna")!.patch.addLinks,
+      [{ key: "lk-calra", relation: "ally_of", name: "Calra" }],
+      "a both-ways relation answered backwards stays on the answering entry",
+    );
+    assert.ok(!riverCards.some((p) => p.targetEntryId === "lk-town"), "Riverford's one-ended answer made no card");
+    const appliedHuman = await applyProposal(runtime, humanCard.id);
+    assert.deepEqual(anna.relationships, { "lk-human": "is_a" }, "Apply saves the link on its source, Anabelle");
+    const callsBeforeRecheck = prompts.length;
+    const recheck = await runScribeWeaver(linkWorld.id, { entryIds: ["lk-human"], targeted: true, mode: "weaver" });
+    assert.equal(recheck.status, "done");
+    assert.equal(prompts.length, callsBeforeRecheck, "Anabelle now links to Human: not offered to it again");
+    await undoProposal(runtime, appliedHuman.id);
+    assert.deepEqual(anna.relationships ?? {}, {}, "Undo takes the link off Anabelle again");
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

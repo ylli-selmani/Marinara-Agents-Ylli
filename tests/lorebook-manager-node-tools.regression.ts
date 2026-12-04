@@ -185,7 +185,7 @@ const linkAnswer = (prompt: string) =>
       const id = /\[(e\d+)\]/.exec(block)?.[1];
       if (!id) return [];
       const target = /- (t\d+) /.exec(block)?.[1];
-      return [{ id, links: target ? [{ to: target, relation: "ally_of" }] : [] }];
+      return [{ id, links: target ? [{ from: id, to: target, relation: "ally_of" }] : [] }];
     }),
   });
 
@@ -471,7 +471,8 @@ async function main() {
     books[0]!.entries.pop();
     delete (entry("root").relationships as Record<string, string>)["late-neighbour"];
     assert.equal(done.completedEntries, 8);
-    assert.equal(done.proposalCount, 7, "links suggestions for the entries that had an unlinked target");
+    // The root links to its four owned neighbours and the Ledger links to it: linked either way, never offered (D3b-5).
+    assert.equal(done.proposalCount, 3, "links suggestions only for root, Chronicler and Hollow Knight (mentions)");
     assert.equal(done.currentEntryNames.length, 0);
     assert.ok(done.finishedAt);
     assert.equal(
@@ -487,7 +488,7 @@ async function main() {
 
     const jobPrompts = prompts.slice(promptStart).filter(isLinksPrompt);
     const jobSystems = systems.slice(promptStart);
-    assert.equal(jobPrompts.length, 3, "Weaver-only makes one call per batch, no Scribe call");
+    assert.equal(jobPrompts.length, 2, "Weaver-only makes one call per batch with a target, no Scribe call");
     assert.ok(
       jobSystems.every((system) => system === WEAVER_SYSTEM),
       "only the Weaver prompt is sent",
@@ -499,8 +500,13 @@ async function main() {
       /- t\d+ Chronicler: \(excerpt\) The Chronicler writes about the Ashen Crown/,
       "an incoming mention with no summary gets a bounded content excerpt",
     );
-    assert.match(jobPrompts[0]!, /- t\d+ Ledger: A record of debts\./, "an existing summary is reused");
-    assert.match(jobPrompts[1]!, /\[e1\] Vault Keeper/, "the first neighbour batch follows the root");
+    assert.match(jobPrompts[0]!, /- t\d+ Hollow Knight: A silent knight\./, "an existing summary is reused");
+    assert.ok(!/- t\d+ (Ledger|Vault Keeper)/.test(jobPrompts[0]!), "an entry linked either way isn't offered (D3b-5)");
+    assert.match(jobPrompts[1]!, /\] Chronicler\n[\s\S]*\] Hollow Knight\n/, "the neighbours with a target follow");
+    assert.ok(
+      !jobPrompts.some((prompt) => /\] Vault Keeper\n/.test(prompt)),
+      "Vault Keeper has no target: the root links to it",
+    );
 
     assert.deepEqual(
       structuredClone((await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, stateDocId))!.data),
@@ -527,7 +533,12 @@ async function main() {
     );
     const weaverRuns = (await listScribeRuns()).filter((run) => run.tool === "weaver");
     assert.equal(weaverRuns.length, 3);
-    assert.ok(weaverRuns.every((run) => run.status === "done" && run.model === "fake-model"));
+    assert.ok(weaverRuns.every((run) => run.status === "done"));
+    assert.equal(
+      weaverRuns.filter((run) => run.model === "fake-model").length,
+      2,
+      "the batch with no target asks no model",
+    );
 
     // A failed Weaver call leaves every waiting suggestion untouched and records the tool mode.
     answer = () => {
@@ -867,6 +878,9 @@ async function main() {
     beforeAnswer = () => saveSettings(documents, { scribe: { batchSize: 3 } }).then(() => undefined);
     const frozenStart = prompts.length;
     answer = linkAnswer;
+    // The root links to Witness, so the root is no target of it; a mention gives the last neighbour one of its own.
+    const witnessContent = entry("witness").content;
+    entry("witness").content = "The Witness saw the Distant Star fall.";
     const frozenBatch = await startNodeToolJob({
       compendiumId: compendium.id,
       rootRef: "lore:root",
@@ -875,12 +889,13 @@ async function main() {
       neighboursPerCall: 20,
     });
     await waitForJob(frozenBatch.id, (job) => job.status === "done");
+    entry("witness").content = witnessContent;
     const frozenPrompts = prompts.slice(frozenStart).filter(isLinksPrompt);
     assert.equal(frozenPrompts.length, 2);
-    assert.equal(
-      [...frozenPrompts[1]!.matchAll(/\[e\d+\]/gu)].length,
-      6,
-      "the job's neighbours per call is frozen at start; Tidy's batch size never changes it",
+    assert.deepEqual(
+      [...frozenPrompts[1]!.matchAll(/\[(e\d+)\] ([^\n]+)/gu)].map((match) => `${match[1]} ${match[2]}`),
+      ["e2 Chronicler", "e4 Hollow Knight", "e7 Witness"],
+      "the job's neighbours per call is frozen at start (all seven in one call); Tidy's batch size never changes it",
     );
     assert.match(
       frozenPrompts[1]!,

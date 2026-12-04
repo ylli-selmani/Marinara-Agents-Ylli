@@ -43,14 +43,14 @@ export const LM_RELATIONS: readonly LmRelationDefinition[] = [
   {
     value: "located_in",
     weight: 0.85,
-    hint: "Lives, sits, or happens inside a place: Lighthouse → North Harbor",
+    hint: "Lives, sits, or happens inside a place, also a smaller place in a larger one: Lighthouse → North Harbor",
     symmetric: false,
   },
   {
     value: "owns",
     weight: 0.7,
     possessive: true,
-    hint: "Physical item, property or place held by someone: Captain → Brass Compass, Keeper → Lighthouse",
+    hint: "Physical item, property or place held by someone: Captain → Brass Compass, Keeper → Lighthouse (a place inside a place is located_in)",
     symmetric: false,
   },
   {

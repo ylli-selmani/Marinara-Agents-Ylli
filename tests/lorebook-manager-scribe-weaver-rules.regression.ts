@@ -260,8 +260,8 @@ async function main() {
             removeKeys: ["Shadow"],
             addKeys: ["Shadow Clone Technique"],
             links: [
-              { to: target(prompt, "Jutsu"), relation: "is_a" },
-              { to: target(prompt, "Sharingan"), relation: "part_of" },
+              { from: shortId(prompt, "Shadow Clone Technique"), to: target(prompt, "Jutsu"), relation: "is_a" },
+              { from: shortId(prompt, "Shadow Clone Technique"), to: target(prompt, "Sharingan"), relation: "part_of" },
             ],
           },
           { id: shortId(prompt, "Sharingan"), removeKeys: ["Sharingan"] },

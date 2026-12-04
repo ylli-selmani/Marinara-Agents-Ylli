@@ -627,6 +627,8 @@ function fillReferences(
   for (const item of stage1.activated)
     if (item.tier !== "constant") consider(item.entry.ref, matchReason(item, nameOf));
   for (const parent of stage1.relatedSummaries?.parents ?? []) {
+    // A removed parent takes its lines along: they are only here "under" it.
+    if (skip.has(parent.parentRef)) continue;
     for (const line of parent.lines) consider(line.childRef, `summary under ${nameOf(parent.parentRef)}`);
   }
 

@@ -77,7 +77,7 @@ function displayValue(key: RecallKey, settings: LmRecallSettings): string {
   if (key === "relatedSummariesBudgetMode") {
     return BUDGET_MODE_LABELS[value as LmRecallSettings["relatedSummariesBudgetMode"]];
   }
-  if (key === "relatedSummariesRelations") {
+  if (key === "relatedSummariesOptionalRelations") {
     const relations = value as string[];
     if (relations.length === 0) return "none";
     return relations
@@ -150,6 +150,7 @@ function NumberField({
     | "semanticThreshold"
     | "relatedSummariesBudgetPercent"
     | "relatedSummariesMaxPerParent"
+    | "relatedSummariesMaxPerPulledParent"
     | "relatedSummariesMaxChars";
   label: string;
   help?: string;
@@ -270,7 +271,7 @@ export function RecallFields(props: RecallFieldsProps) {
         <NumberField
           field="maxOneHop"
           label="Extra linked entries"
-          help="Maximum linked neighbor entries pulled in past direct hits (0 disables link pulls)."
+          help="Maximum linked neighbor entries pulled in past direct hits (0 disables link pulls). A pinned Part of section never takes a slot, so a split entry stays whole."
           min={0}
           max={20}
           props={props}
@@ -346,28 +347,14 @@ export function RecallFields(props: RecallFieldsProps) {
       </div>
 
       <div data-lm-related-summaries className="space-y-1.5 border-t border-[var(--border)] pt-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="flex min-h-11 items-center gap-2 text-[var(--muted-foreground)] sm:min-h-0">
-            <input
-              type="checkbox"
-              disabled={disabled}
-              checked={value.relatedSummariesEnabled}
-              onChange={(event) => onChange("relatedSummariesEnabled", event.target.checked)}
-            />
-            <span>Add related summaries to parent entries</span>
-          </label>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[var(--muted-foreground)]">Related summaries</span>
           <LmHelp
             wide
             label="related summaries"
-            text="When a place, group or other parent comes in by keyword, current location or as a constant entry, its related entries ride along as one line each: their saved Description, not the whole entry. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
+            text="Entries in the prompt bring their related entries along as one line each: the saved Description, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). Lines the turn's text mentions come first; the rest change from turn to turn. Loose matches don't start lines, empty descriptions are skipped, and no extra model call is made. Set the share to 0% to turn them off."
           />
-          <InheritMark field="relatedSummariesEnabled" inherit={inherit} disabled={disabled} />
         </div>
-        {value.relatedSummariesEnabled ? null : (
-          <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
-            Off: these settings are kept for when you turn related summaries on.
-          </p>
-        )}
 
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex flex-col gap-1" data-lm-summary-budget>
@@ -398,7 +385,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesBudgetPercent"
             label="Up to (% of budget)"
-            help="The most of the token budget related summaries may use (0–50%). With Keep room for them, this much is set aside first."
+            help="The most of the token budget related summaries may use (0–50%; 0 turns them off, an active character's family lines too). With Keep room for them, this much is set aside first."
             min={0}
             max={50}
             props={props}
@@ -406,8 +393,16 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesMaxPerParent"
             label="Max per parent"
-            help="Most child summaries shown under one parent entry (1–30)."
+            help="Most lines under a place, a keyword hit or an active character's linked entry (1–30)."
             min={1}
+            max={30}
+            props={props}
+          />
+          <NumberField
+            field="relatedSummariesMaxPerPulledParent"
+            label="Max per pulled parent"
+            help="Most lines under an entry a link pulled in (0–30; 0 = none). It never lists the entry that pulled it."
+            min={0}
             max={30}
             props={props}
           />
@@ -440,19 +435,19 @@ export function RecallFields(props: RecallFieldsProps) {
                 <input
                   type="checkbox"
                   disabled={disabled}
-                  checked={value.relatedSummariesRelations.includes(relation)}
+                  checked={value.relatedSummariesOptionalRelations.includes(relation)}
                   onChange={(event) => {
                     const next = event.target.checked
-                      ? [...value.relatedSummariesRelations, relation]
-                      : value.relatedSummariesRelations.filter((item) => item !== relation);
-                    onChange("relatedSummariesRelations", next);
+                      ? [...value.relatedSummariesOptionalRelations, relation]
+                      : value.relatedSummariesOptionalRelations.filter((item) => item !== relation);
+                    onChange("relatedSummariesOptionalRelations", next);
                   }}
                 />
                 <span>{RELATION_LABELS[relation]}</span>
               </label>
             ))}
           </div>
-          <InheritMark field="relatedSummariesRelations" inherit={inherit} disabled={disabled} />
+          <InheritMark field="relatedSummariesOptionalRelations" inherit={inherit} disabled={disabled} />
         </fieldset>
       </div>
 

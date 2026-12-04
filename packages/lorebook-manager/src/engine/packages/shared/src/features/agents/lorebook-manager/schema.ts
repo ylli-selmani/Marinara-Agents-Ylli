@@ -209,12 +209,16 @@ export interface LmRetrievalInput {
 }
 
 export interface LmRelatedSummarySettings {
-  enabled: boolean;
   budgetMode: "reserved" | "leftover";
+  /** The most of the token budget summary lines may use; 0 switches them off. */
   budgetPercent: number;
+  /** Lines under a location, a keyword hit or an active card's linked entry. */
   maxPerParent: number;
+  /** Lines under an entry a link pulled in (1-hop, card-inherited, 2-hop); 0 = none. */
+  maxPerPulledParent: number;
   maxChars: number;
-  relations: string[];
+  /** Optional relations that add lines (`OPTIONAL_SUMMARY_RELATIONS`); the always-listed ones don't need ticking. */
+  optionalRelations: string[];
 }
 
 export interface LmRelatedSummaryLine {
@@ -289,12 +293,14 @@ export interface LmRecallSettings {
   extraStopwords: string[];
   /** How far a shared-word hit must stand out from the best one to count. */
   bm25Strictness: LmBm25Strictness;
-  relatedSummariesEnabled: boolean;
+  /** Summary lines always run (R1); a share of 0% switches them off. */
   relatedSummariesBudgetMode: "reserved" | "leftover";
   relatedSummariesBudgetPercent: number;
   relatedSummariesMaxPerParent: number;
+  relatedSummariesMaxPerPulledParent: number;
   relatedSummariesMaxChars: number;
-  relatedSummariesRelations: string[];
+  /** The ticked optional relations (Leads, Is a, Uses); the always-listed ones aren't in it. */
+  relatedSummariesOptionalRelations: string[];
 }
 
 export type LmBm25Strictness = "loose" | "normal" | "strict";

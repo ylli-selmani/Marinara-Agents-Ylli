@@ -864,8 +864,78 @@ async function summaryRefundFallbackCase() {
   }
 }
 
+/** A parent a loose pick pulled in reads lines now; when the gate turns that pick down, the lines leave with it. */
+async function pulledParentLinesCase() {
+  resetGateVerdicts();
+  const release = configureLorebookManagerRuntime(
+    baseRuntime({
+      decisions: {
+        async evaluate() {
+          return { model: "fake", answers: { e1: 0 }, choices: {}, threshold: 0.6 };
+        },
+      },
+    }),
+  );
+  try {
+    const seed = item("seed", "Seed", ["semantic"], 20);
+    const hall = {
+      ...item("hall", "Hall", [], 40),
+      tier: "graph_1hop" as const,
+      reasons: [
+        {
+          kind: "graph_1hop" as const,
+          detail: "1-hop part_of → Seed",
+          fromRef: seed.entry.ref,
+          pull: "default" as const,
+        },
+      ],
+      viaRefs: [seed.entry.ref],
+    };
+    hall.injectedContent = `${hall.entry.content}\nRelated entries: Guard`;
+    const harbor = item("harbor", "Harbor", ["keyword"], 10);
+    const guard = entry("guard", "Guard", "Guard");
+    const result = stage1([harbor, seed, hall]);
+    result.relatedSummaries = {
+      allocatedTokens: 30,
+      usedTokens: 10,
+      parents: [
+        {
+          parentRef: hall.entry.ref,
+          baseTokens: 30,
+          tokens: 40,
+          lines: [
+            { childRef: guard.ref, name: guard.name, categoryId: "lore", categoryLabel: "Lore", description: "Guard" },
+          ],
+        },
+      ],
+    };
+    const payload = {
+      nodes: [harbor.entry, seed.entry, hall.entry, guard],
+      lorebooks: [],
+      explicitEdges: [],
+      mentionEdges: [],
+      danglingRelationshipCount: 0,
+    };
+    const outcome = await runStage2Gate(decision, result, context({ chatId: "pulled-parent-lines" }), (value) =>
+      finalizeRelatedSummaries(value, payload),
+    );
+    assert.deepEqual(
+      outcome.result.activated.map((row) => row.entry.id),
+      ["harbor"],
+      "a pulled parent leaves with the loose pick that pulled it",
+    );
+    assert.equal(outcome.result.relatedSummaries?.parents.length, 0, "its lines leave with it");
+    assert.equal(outcome.result.relatedSummaries?.usedTokens, 0);
+    assert.equal(outcome.result.totalTokens, 10, "and so do its tokens");
+  } finally {
+    release();
+    resetGateVerdicts();
+  }
+}
+
 async function main() {
   await summaryRefundFallbackCase();
+  await pulledParentLinesCase();
   await unitCases();
   await liveCase();
   console.log("lorebook-manager gate regression passed");

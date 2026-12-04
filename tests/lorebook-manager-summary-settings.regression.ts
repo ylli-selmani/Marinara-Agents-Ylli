@@ -19,12 +19,12 @@ import type {
 
 function relatedOf(recall: Readonly<LmRecallSettings>): LmRelatedSummarySettings {
   return {
-    enabled: recall.relatedSummariesEnabled,
     budgetMode: recall.relatedSummariesBudgetMode,
     budgetPercent: recall.relatedSummariesBudgetPercent,
     maxPerParent: recall.relatedSummariesMaxPerParent,
+    maxPerPulledParent: recall.relatedSummariesMaxPerPulledParent,
     maxChars: recall.relatedSummariesMaxChars,
-    relations: [...recall.relatedSummariesRelations],
+    optionalRelations: [...recall.relatedSummariesOptionalRelations],
   };
 }
 
@@ -40,8 +40,10 @@ function defaultsAndNormalization() {
   const clamped = normalizeRecallSettings({
     relatedSummariesBudgetPercent: 99,
     relatedSummariesMaxPerParent: 0,
+    relatedSummariesMaxPerPulledParent: 0,
     relatedSummariesMaxChars: 5000,
   });
+  assert.equal(clamped.relatedSummariesMaxPerPulledParent, 0, "0 lines under pulled parents is a real choice");
   assert.equal(clamped.relatedSummariesBudgetPercent, 50, "budget share stops at 50%");
   assert.equal(clamped.relatedSummariesMaxPerParent, 1, "at least one summary per parent");
   assert.equal(clamped.relatedSummariesMaxChars, 1000, "descriptions stop at 1000 characters");
@@ -49,8 +51,10 @@ function defaultsAndNormalization() {
   const floored = normalizeRecallSettings({
     relatedSummariesBudgetPercent: -5,
     relatedSummariesMaxPerParent: 99,
+    relatedSummariesMaxPerPulledParent: 99,
     relatedSummariesMaxChars: 10,
   });
+  assert.equal(floored.relatedSummariesMaxPerPulledParent, 30);
   assert.equal(floored.relatedSummariesBudgetPercent, 0);
   assert.equal(floored.relatedSummariesMaxPerParent, 30);
   assert.equal(floored.relatedSummariesMaxChars, 40);
@@ -60,9 +64,11 @@ function defaultsAndNormalization() {
     relatedSummariesBudgetMode: "sometimes",
     relatedSummariesBudgetPercent: "12",
     relatedSummariesMaxPerParent: null,
+    relatedSummariesMaxPerPulledParent: "lots",
     relatedSummariesMaxChars: Number.NaN,
   });
-  assert.equal(invalid.relatedSummariesEnabled, false, "a non-boolean toggle follows the default");
+  assert.equal("relatedSummariesEnabled" in invalid, false, "the pre-R1 toggle drops on read");
+  assert.equal(invalid.relatedSummariesMaxPerPulledParent, 3, "Max per pulled parent defaults to 3");
   assert.equal(invalid.relatedSummariesBudgetMode, "reserved", "an unknown mode follows the default");
   assert.equal(invalid.relatedSummariesBudgetPercent, 15);
   assert.equal(invalid.relatedSummariesMaxPerParent, 6);
@@ -72,59 +78,67 @@ function defaultsAndNormalization() {
   assert.equal(rounded.relatedSummariesBudgetPercent, 13, "whole percentages");
 
   const unknownRelations = normalizeRecallSettings({
-    relatedSummariesRelations: ["leads", "leads", "bogus", 7, "is_a", "owns", "located_in"],
+    relatedSummariesOptionalRelations: ["leads", "leads", "bogus", 7, "is_a", "owns", "located_in"],
   });
   assert.deepEqual(
-    unknownRelations.relatedSummariesRelations,
+    unknownRelations.relatedSummariesOptionalRelations,
     ["leads", "is_a"],
     "relations are deduplicated and limited to the optional ones (R1: containment always lists, owns is gone)",
   );
   assert.deepEqual(
-    normalizeRecallSettings({ relatedSummariesRelations: "located_in" }).relatedSummariesRelations,
-    DEFAULT_RELATED_SUMMARIES.relations,
+    normalizeRecallSettings({ relatedSummariesOptionalRelations: "located_in" }).relatedSummariesOptionalRelations,
+    DEFAULT_RELATED_SUMMARIES.optionalRelations,
     "a non-array follows the default",
   );
   assert.deepEqual(
-    normalizeRecallSettings({ relatedSummariesRelations: [] }).relatedSummariesRelations,
+    normalizeRecallSettings({ relatedSummariesOptionalRelations: [] }).relatedSummariesOptionalRelations,
     [],
     "an explicit empty list is a real choice",
   );
+  const preR1 = normalizeRecallSettings({ relatedSummariesRelations: ["is_a"] });
+  assert.deepEqual(preR1.relatedSummariesOptionalRelations, ["leads"], "the pre-R1 list drops on read: Leads again");
+  assert.equal("relatedSummariesRelations" in preR1, false);
 }
 
 function fallbackAndOverrides() {
   const customFallback = normalizeRecallSettings({
     ...DEFAULT_RECALL_SETTINGS,
-    relatedSummariesEnabled: true,
     relatedSummariesBudgetMode: "leftover",
     relatedSummariesBudgetPercent: 25,
     relatedSummariesMaxPerParent: 4,
+    relatedSummariesMaxPerPulledParent: 1,
     relatedSummariesMaxChars: 120,
-    relatedSummariesRelations: ["is_a", "uses"],
+    relatedSummariesOptionalRelations: ["is_a", "uses"],
   });
   const inherited = normalizeRecallSettings({ tokenBudget: 3000 }, customFallback);
-  assert.equal(inherited.relatedSummariesEnabled, true, "missing fields follow the passed fallback");
+  assert.equal(inherited.relatedSummariesMaxPerPulledParent, 1, "missing fields follow the passed fallback");
   assert.equal(inherited.relatedSummariesBudgetMode, "leftover");
   assert.equal(inherited.relatedSummariesBudgetPercent, 25);
   assert.equal(inherited.relatedSummariesMaxPerParent, 4);
   assert.equal(inherited.relatedSummariesMaxChars, 120);
-  assert.deepEqual(inherited.relatedSummariesRelations, ["is_a", "uses"]);
+  assert.deepEqual(inherited.relatedSummariesOptionalRelations, ["is_a", "uses"]);
   assert.equal(inherited.tokenBudget, 3000);
 
   assert.deepEqual(
-    normalizeRecallOverrides({ relatedSummariesEnabled: true, relatedSummariesRelations: [] }),
-    { relatedSummariesEnabled: true, relatedSummariesRelations: [] },
+    normalizeRecallOverrides({ relatedSummariesOptionalRelations: [] }),
+    { relatedSummariesOptionalRelations: [] },
     "only given fields become overrides, and an empty relation list survives",
+  );
+  assert.deepEqual(
+    normalizeRecallOverrides({ relatedSummariesEnabled: false, relatedSummariesRelations: ["is_a"] }),
+    {},
+    "a Compendium's pre-R1 toggle and list overrides drop on read",
   );
   assert.deepEqual(normalizeRecallOverrides({}), {});
 
   const changed = normalizeRecallSettings({
     ...DEFAULT_RECALL_SETTINGS,
     relatedSummariesBudgetMode: "leftover",
-    relatedSummariesRelations: ["uses"],
+    relatedSummariesOptionalRelations: ["uses"],
   });
   assert.deepEqual(
     diffRecallSettings(DEFAULT_RECALL_SETTINGS, changed),
-    { relatedSummariesBudgetMode: "leftover", relatedSummariesRelations: ["uses"] },
+    { relatedSummariesBudgetMode: "leftover", relatedSummariesOptionalRelations: ["uses"] },
     "the diff sees each flat field",
   );
 
@@ -132,14 +146,14 @@ function fallbackAndOverrides() {
     ...defaultSettings(),
     recall: normalizeRecallSettings({
       ...DEFAULT_RECALL_SETTINGS,
-      relatedSummariesEnabled: true,
+      relatedSummariesMaxPerPulledParent: 5,
       relatedSummariesMaxPerParent: 3,
     }),
   };
-  const resolved = resolveCompendiumSettings(defaults, { recall: { relatedSummariesRelations: ["is_a"] } });
-  assert.equal(resolved.recall.relatedSummariesEnabled, true, "unset fields inherit");
+  const resolved = resolveCompendiumSettings(defaults, { recall: { relatedSummariesOptionalRelations: ["is_a"] } });
+  assert.equal(resolved.recall.relatedSummariesMaxPerPulledParent, 5, "unset fields inherit");
   assert.equal(resolved.recall.relatedSummariesMaxPerParent, 3);
-  assert.deepEqual(resolved.recall.relatedSummariesRelations, ["is_a"], "a set field wins");
+  assert.deepEqual(resolved.recall.relatedSummariesOptionalRelations, ["is_a"], "a set field wins");
 }
 
 function legacyInheritance() {
@@ -169,11 +183,13 @@ function legacyInheritance() {
     stage2Gate: "instant",
     librarianConnectionId: null,
     relatedSummariesEnabled: false,
+    relatedSummariesRelations: ["is_a"],
     relatedSummariesBudgetMode: "reserved",
     relatedSummariesBudgetPercent: 15,
     relatedSummariesMaxPerParent: 6,
+    relatedSummariesMaxPerPulledParent: 3,
     relatedSummariesMaxChars: 200,
-    relatedSummariesRelations: ["leads"],
+    relatedSummariesOptionalRelations: ["leads"],
   });
   assert.deepEqual(withFlatDefaults.overrides, {}, "new fields at their defaults inherit instead of pinning");
 }
@@ -181,16 +197,19 @@ function legacyInheritance() {
 function copyIsolation() {
   const first = normalizeRecallSettings({});
   const second = normalizeRecallSettings({});
-  first.relatedSummariesRelations.push("owns");
-  assert.deepEqual(second.relatedSummariesRelations, DEFAULT_RELATED_SUMMARIES.relations);
-  assert.deepEqual(DEFAULT_RECALL_SETTINGS.relatedSummariesRelations, DEFAULT_RELATED_SUMMARIES.relations);
+  first.relatedSummariesOptionalRelations.push("owns");
+  assert.deepEqual(second.relatedSummariesOptionalRelations, DEFAULT_RELATED_SUMMARIES.optionalRelations);
+  assert.deepEqual(
+    DEFAULT_RECALL_SETTINGS.relatedSummariesOptionalRelations,
+    DEFAULT_RELATED_SUMMARIES.optionalRelations,
+  );
 
   const defaults = defaultSettings();
   const resolved = resolveCompendiumSettings(defaults, {});
-  resolved.recall.relatedSummariesRelations.push("uses");
+  resolved.recall.relatedSummariesOptionalRelations.push("uses");
   assert.deepEqual(
-    defaults.recall.relatedSummariesRelations,
-    DEFAULT_RELATED_SUMMARIES.relations,
+    defaults.recall.relatedSummariesOptionalRelations,
+    DEFAULT_RELATED_SUMMARIES.optionalRelations,
     "editing a resolved copy leaves the saved defaults alone",
   );
 }

@@ -621,7 +621,6 @@ async function storeAndLivePath() {
           maxTextHits: 0,
           maxOneHop: 0,
           stage2Gate: "instant",
-          relatedSummariesEnabled: true,
         },
       },
     });
@@ -639,7 +638,8 @@ async function storeAndLivePath() {
     assert.ok(summaryRun.totalTokens <= summaryRun.tokenBudget);
     assert.ok(!summaryRun.activated.some((item) => item.ref === "lore:syliveera"));
     await updateCompendium(documents, plain.id, {
-      overrides: { recall: { ...summaryWorld.overrides.recall, relatedSummariesEnabled: false } },
+      // A 0% share is the only off switch since R1 took the toggle away.
+      overrides: { recall: { ...summaryWorld.overrides.recall, relatedSummariesBudgetPercent: 0 } },
     });
     await refreshLiveClaims();
     assert.doesNotMatch(

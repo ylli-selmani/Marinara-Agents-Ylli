@@ -538,7 +538,14 @@ async function main() {
     assert.equal(wrenCard.source, "scribe_weaver");
     assert.equal(wrenCard.status, "pending", "a fill is never applied by itself");
     assert.equal(wrenCard.chatId, null);
-    assert.equal(wrenCard.reason, "Fill entry, from Wren's card, the chat “Harvest chat”, 1 linked entry");
+    // R1: summary lines always run, and Old Mill (pulled in by Wren's located_in) lists who else is there; Fill reads
+    // what the narrator would get.
+    assert.equal(
+      wrenCard.reason,
+      "Fill entry, from 2 references, Wren's card, the chat “Harvest chat”, 1 linked entry",
+    );
+    assert.match(fillPrompt, /Brannoc/u);
+    assert.match(fillPrompt, /River Oath/u);
     assert.deepEqual(wrenCard.patch.fieldEdits, [
       { field: "Age", from: null, to: "19" },
       { field: "Appearance", from: null, to: "Auburn hair, freckles" },
@@ -606,7 +613,7 @@ async function main() {
       { field: "Age", from: "40", to: "41" },
     ]);
     assert.equal(replacing.patch.description, "Master smith of Lowvale.");
-    assert.equal(replacing.reason, "Fill entry, from 1 linked entry, what the model knows");
+    assert.equal(replacing.reason, "Fill entry, from 2 references, 1 linked entry, what the model knows");
 
     // Re-tidy all replaces ordinary Scribe cards, never a fill card: an entry with one waiting stays out of the batch
     // like any entry with a Scribe card waiting.
@@ -1020,22 +1027,26 @@ async function main() {
     });
     const tommy = (await createPlan(tommyOptions)).fill!;
     assert.equal(tommy.blocked, null, "instructions alone are enough");
+    // R1: summary lines always run, so Old Mill (a keyword hit) brings who and what is there, as the narrator gets them.
     assert.deepEqual(tommy.references.map((reference) => [reference.ref, reference.name, reference.auto]).sort(), [
       ["lore:brannoc", "Brannoc", true],
       ["lore:mill", "Old Mill", true],
+      ["lore:oath", "River Oath", true],
+      ["lore:wren", "Wren", true],
     ]);
     assert.deepEqual(tommy.similar, []);
     const sheet = tommy.missingFields;
     assert.ok(sheet.length >= 3, "a character gets its sheet");
-    // A removed auto reference stays out; a picked one joins; one outside the Compendium is ignored.
+    // A removed auto reference stays out, and its summary lines with it; a picked one joins; one outside the
+    // Compendium is ignored.
     const repicked = (
-      await createPlan({ ...tommyOptions, skipReferences: ["lore:mill"], references: ["lore:oath", "lore:nowhere"] })
+      await createPlan({ ...tommyOptions, skipReferences: ["lore:mill"], references: ["lore:hermit", "lore:nowhere"] })
     ).fill!;
     assert.deepEqual(
       repicked.references.map((reference) => [reference.name, reference.auto]),
       [
         ["Brannoc", true],
-        ["River Oath", false],
+        ["Lonely Hermit", false],
       ],
     );
 
@@ -1064,7 +1075,7 @@ async function main() {
     assert.match(tommyPrompt, /<world>\n- Vale Law: Lowvale is ruled by a council of millers\.\n<\/world>/u);
     const tommyCard = (await pendingCreates()).find((proposal) => proposal.entryName === "Tommy")!;
     assert.equal(tommyCard.patch.content, `${sheet[0]}: Apprentice\n${sheet[1]}: 12`);
-    assert.equal(tommyCard.reason, "Create & fill, from your instructions, 2 references");
+    assert.equal(tommyCard.reason, "Create & fill, from your instructions, 4 references");
 
     // A draft's sheet lines are kept as typed (never "left out"); the model fills the rest.
     const drafted = await createJob(
@@ -1156,6 +1167,9 @@ async function main() {
       [
         ["Brannoc", "mentions", ""],
         ["Old Mill", "matched", "1-hop from Brannoc"],
+        // R1: the pulled mill lists who and what is there (Max per pulled parent), never Brannoc who pulled it.
+        ["Wren", "matched", "summary under Old Mill"],
+        ["River Oath", "matched", "summary under Old Mill"],
       ],
       "what the narrator would get for the instructions is its own group: Brannoc pulls his mill",
     );

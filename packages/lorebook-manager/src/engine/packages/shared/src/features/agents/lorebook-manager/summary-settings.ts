@@ -1,13 +1,17 @@
 import { OPTIONAL_SUMMARY_RELATIONS } from "./relations.js";
 import type { LmRecallSettings, LmRelatedSummarySettings } from "./schema.js";
 
+/**
+ * Summary lines are always on since R1 (2026-12-04): laterals stopped pulling full entries, and the lines carry them
+ * instead. A share of 0% is the off switch.
+ */
 export const DEFAULT_RELATED_SUMMARIES: Readonly<LmRelatedSummarySettings> = Object.freeze({
-  enabled: false,
   budgetMode: "reserved",
   budgetPercent: 15,
   maxPerParent: 6,
+  maxPerPulledParent: 3,
   maxChars: 200,
-  relations: ["leads"],
+  optionalRelations: ["leads"],
 });
 
 function bounded(value: unknown, fallback: number, min: number, max: number): number {
@@ -27,32 +31,32 @@ export function normalizeRelatedSummarySettings(
 ): LmRelatedSummarySettings {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    enabled: typeof record.enabled === "boolean" ? record.enabled : fallback.enabled,
     budgetMode:
       record.budgetMode === "reserved" || record.budgetMode === "leftover" ? record.budgetMode : fallback.budgetMode,
     budgetPercent: bounded(record.budgetPercent, fallback.budgetPercent, 0, 50),
     maxPerParent: bounded(record.maxPerParent, fallback.maxPerParent, 1, 30),
+    maxPerPulledParent: bounded(record.maxPerPulledParent, fallback.maxPerPulledParent, 0, 30),
     maxChars: bounded(record.maxChars, fallback.maxChars, 40, 1000),
-    relations: Array.isArray(record.relations)
+    optionalRelations: Array.isArray(record.optionalRelations)
       ? [
           ...new Set(
-            record.relations.filter(
+            record.optionalRelations.filter(
               (value): value is string =>
                 typeof value === "string" && SUMMARY_RELATIONS.includes(value as (typeof SUMMARY_RELATIONS)[number]),
             ),
           ),
         ]
-      : [...fallback.relations],
+      : [...fallback.optionalRelations],
   };
 }
 
 export function relatedSummarySettingsFromRecall(recall: Readonly<LmRecallSettings>): LmRelatedSummarySettings {
   return normalizeRelatedSummarySettings({
-    enabled: recall.relatedSummariesEnabled,
     budgetMode: recall.relatedSummariesBudgetMode,
     budgetPercent: recall.relatedSummariesBudgetPercent,
     maxPerParent: recall.relatedSummariesMaxPerParent,
+    maxPerPulledParent: recall.relatedSummariesMaxPerPulledParent,
     maxChars: recall.relatedSummariesMaxChars,
-    relations: recall.relatedSummariesRelations,
+    optionalRelations: recall.relatedSummariesOptionalRelations,
   });
 }

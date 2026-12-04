@@ -24,24 +24,27 @@ import type {
 } from "./schema.js";
 
 type RelatedSummaryRecallKey =
-  | "relatedSummariesEnabled"
   | "relatedSummariesBudgetMode"
   | "relatedSummariesBudgetPercent"
   | "relatedSummariesMaxPerParent"
+  | "relatedSummariesMaxPerPulledParent"
   | "relatedSummariesMaxChars"
-  | "relatedSummariesRelations";
+  | "relatedSummariesOptionalRelations";
 
-/** The six flat Recall fields that carry one related-summary configuration. */
+/**
+ * The six flat Recall fields that carry one related-summary configuration. The pre-R1 `relatedSummariesEnabled` and
+ * `relatedSummariesRelations` are not among them, so a saved value of either drops on read.
+ */
 function flatRelatedSummarySettings(
   settings: Readonly<LmRelatedSummarySettings>,
 ): Pick<LmRecallSettings, RelatedSummaryRecallKey> {
   return {
-    relatedSummariesEnabled: settings.enabled,
     relatedSummariesBudgetMode: settings.budgetMode,
     relatedSummariesBudgetPercent: settings.budgetPercent,
     relatedSummariesMaxPerParent: settings.maxPerParent,
+    relatedSummariesMaxPerPulledParent: settings.maxPerPulledParent,
     relatedSummariesMaxChars: settings.maxChars,
-    relatedSummariesRelations: [...settings.relations],
+    relatedSummariesOptionalRelations: [...settings.optionalRelations],
   };
 }
 
@@ -172,12 +175,12 @@ export function normalizeRecallSettings(
   const record = asRecord(raw);
   const related = normalizeRelatedSummarySettings(
     {
-      enabled: record.relatedSummariesEnabled,
       budgetMode: record.relatedSummariesBudgetMode,
       budgetPercent: record.relatedSummariesBudgetPercent,
       maxPerParent: record.relatedSummariesMaxPerParent,
+      maxPerPulledParent: record.relatedSummariesMaxPerPulledParent,
       maxChars: record.relatedSummariesMaxChars,
-      relations: record.relatedSummariesRelations,
+      optionalRelations: record.relatedSummariesOptionalRelations,
     },
     relatedSummarySettingsFromRecall(fallback),
   );

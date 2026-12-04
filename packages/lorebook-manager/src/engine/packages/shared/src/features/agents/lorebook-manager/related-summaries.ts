@@ -1,5 +1,5 @@
 /**
- * Description-only context for the children of strong entries. A parent keeps its own content and gets a short,
+ * Description-only context for the children of parent entries. A parent keeps its own content and gets a short,
  * grouped list of related names and descriptions appended to the copied injected content. Nothing here mutates the
  * payload: summaries live on the activated item and in `result.relatedSummaries`, and the Stage 2 finalizer can only
  * take lines away (a late drop must never add lore after the gate).
@@ -59,7 +59,13 @@ export interface RelatedSummaryPlanInput {
   activeRefs: ReadonlySet<string>;
   /** NOT-logic selective entries whose exclusion words are in the chat: they stay out of the summaries too. */
   selectiveExcludedRefs: ReadonlySet<string>;
-  relevanceOf: (ref: string) => number;
+  /**
+   * How strongly this turn's text found the child: a key, a shared-word hit over the bar or a meaning match. 0 = none.
+   * Never a link's score: a line under a parent is there for the link already.
+   */
+  textEvidenceOf: (ref: string) => number;
+  /** The turn's text: it seeds the per-turn shuffle, so the same text always shows the same lines. */
+  queryText: string;
   settings: LmRelatedSummarySettings;
   /** Entries linked to an active Character Card or Persona (`represents`), with the card names: summary parents. */
   cardParents?: ReadonlyMap<string, string>;
@@ -136,11 +142,95 @@ function appendedSuffix(baseText: string, block: string): string {
   return baseText.length > 0 ? `\n\n${block}` : block;
 }
 
-function parentPriority(item: LmRetrievalActivatedItem, cardParents: ReadonlyMap<string, string>): number {
-  if (item.reasons.some((reason) => reason.kind === "location")) return 3;
-  if (item.reasons.some((reason) => reason.kind === "keyword")) return 2;
-  if (cardParents.has(item.entry.ref)) return 1;
-  return 0;
+/** FNV-1a: a small, stable hash for the per-turn shuffle (no crypto in shared code, which also runs in the client). */
+function hashText(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/** Parent classes, strongest first. Location, keyword and card parents take Max per parent; pulled ones the smaller cap. */
+const PRIORITY = { location: 4, keyword: 3, card: 2, confirmedPull: 1, loosePull: 0 } as const;
+
+function parentPriority(
+  item: LmRetrievalActivatedItem,
+  cardParents: ReadonlyMap<string, string>,
+  confirmedPull: (item: LmRetrievalActivatedItem) => boolean,
+): number | null {
+  if (item.reasons.some((reason) => reason.kind === "location")) return PRIORITY.location;
+  if (item.reasons.some((reason) => reason.kind === "keyword")) return PRIORITY.keyword;
+  if (cardParents.has(item.entry.ref)) return PRIORITY.card;
+  if (item.tier === "graph_1hop") return confirmedPull(item) ? PRIORITY.confirmedPull : PRIORITY.loosePull;
+  return null;
+}
+
+interface ChildCandidate {
+  entry: LmEntryNode;
+  relation: string;
+  relationWeight: number;
+  description: string;
+  evidence: number;
+}
+
+/** One line per relation kind in turn, so six items can't crowd out family. */
+function takeTurns(queues: ReadonlyMap<string, ChildCandidate[]>, kinds: readonly string[]): ChildCandidate[] {
+  const out: ChildCandidate[] = [];
+  for (let round = 0; ; round += 1) {
+    let added = false;
+    for (const kind of kinds) {
+      const candidate = queues.get(kind)?.[round];
+      if (!candidate) continue;
+      out.push(candidate);
+      added = true;
+    }
+    if (!added) return out;
+  }
+}
+
+/**
+ * A parent's children in line order. Children the turn's text found come first (strongest first); the rest are
+ * shuffled per turn by the text, the parent and the child, so Simulate, Peek, the send and every swipe with the same
+ * text show the same lines and the next turn shows others. Both groups take turns across relation kinds, heavier
+ * kinds first from a per-turn starting point; `related_to` (the link for when nothing specific fits) only after every
+ * other kind in its group.
+ */
+function rankChildren(candidates: readonly ChildCandidate[], queryText: string, parentRef: string): ChildCandidate[] {
+  const relations = [...new Set(candidates.map((candidate) => candidate.relation))];
+  const weighted = relations
+    .filter((relation) => relation !== "related_to")
+    .sort((a, b) => relationWeight(b) - relationWeight(a) || a.localeCompare(b));
+  const offset = weighted.length > 0 ? hashText(`${queryText}\u0000${parentRef}`) % weighted.length : 0;
+  const kinds = [...weighted.slice(offset), ...weighted.slice(0, offset)];
+  const shuffleKey = new Map(
+    candidates.map((candidate) => [
+      candidate.entry.ref,
+      hashText(`${queryText}\u0000${parentRef}\u0000${candidate.entry.ref}`),
+    ]),
+  );
+  const queuesOf = (group: readonly ChildCandidate[], compare: (a: ChildCandidate, b: ChildCandidate) => number) => {
+    const queues = new Map<string, ChildCandidate[]>();
+    for (const candidate of group)
+      queues.set(candidate.relation, [...(queues.get(candidate.relation) ?? []), candidate]);
+    for (const queue of queues.values()) queue.sort(compare);
+    return queues;
+  };
+  const byRef = (a: ChildCandidate, b: ChildCandidate) => a.entry.ref.localeCompare(b.entry.ref);
+  const found = queuesOf(
+    candidates.filter((candidate) => candidate.evidence > 0),
+    (a, b) => b.evidence - a.evidence || (a.entry.order ?? 100) - (b.entry.order ?? 100) || byRef(a, b),
+  );
+  const rest = queuesOf(
+    candidates.filter((candidate) => candidate.evidence <= 0),
+    (a, b) => shuffleKey.get(a.entry.ref)! - shuffleKey.get(b.entry.ref)! || byRef(a, b),
+  );
+  const inTurn = (queues: ReadonlyMap<string, ChildCandidate[]>) => [
+    ...takeTurns(queues, kinds),
+    ...(queues.get("related_to") ?? []),
+  ];
+  return [...inTurn(found), ...inTurn(rest)];
 }
 
 /** Drop a summary-only item that has no lines left: it would be an empty entry in the prompt. */
@@ -151,9 +241,9 @@ function dropEmptySummaryOnly(parent: ParentPlanState, state: SummaryPlanState):
   state.parents.delete(parent.ref);
 }
 
-function childRelevance(input: RelatedSummaryPlanInput, ref: string): number {
-  const value = input.relevanceOf(ref);
-  return Number.isFinite(value) ? value : 0;
+function childEvidence(input: RelatedSummaryPlanInput, ref: string): number {
+  const value = input.textEvidenceOf(ref);
+  return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 function restoreParentContent(parent: ParentPlanState, state: SummaryPlanState): void {
@@ -195,7 +285,7 @@ function refreshInfo(info: LmRelatedSummaryInfo, state: SummaryPlanState): void 
 }
 
 /**
- * Add summaries to retained strong parents, once, within the reserve and the parent's remaining book budget. The
+ * Add summaries to retained parents, once, within the reserve and the parent's remaining book budget. The
  * caller owns the append-only full-entry refill; this pass never re-runs candidate selection or calls a model.
  */
 export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedSummaryInfo {
@@ -210,11 +300,11 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     activated: input.activated,
   };
   PLAN_STATES.set(info, state);
-  if (!input.settings.enabled || input.allocatedTokens <= 0) return info;
+  if (input.allocatedTokens <= 0) return info;
 
   // Optional relations add to the always-listed ones (`summarizesLink`); an empty list leaves those.
   const optionalRelations = new Set(
-    input.settings.relations.map((relation) => relation.trim().toLowerCase()).filter(Boolean),
+    input.settings.optionalRelations.map((relation) => relation.trim().toLowerCase()).filter(Boolean),
   );
   const cardParents = input.cardParents ?? new Map<string, string>();
 
@@ -222,6 +312,10 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     Number.isFinite(input.settings.maxPerParent) && input.settings.maxPerParent > 0
       ? Math.max(1, Math.round(input.settings.maxPerParent))
       : 6;
+  // 0 is a real value here (no lines under pulled parents), not a missing one.
+  const maxPerPulledParent = Number.isFinite(input.settings.maxPerPulledParent)
+    ? Math.max(0, Math.round(input.settings.maxPerPulledParent))
+    : 3;
   const maxChars =
     Number.isFinite(input.settings.maxChars) && input.settings.maxChars > 0
       ? Math.max(1, Math.round(input.settings.maxChars))
@@ -229,15 +323,37 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
   const usedChildren = new Set<string>();
   let usedSummaryTokens = 0;
 
-  // Locations, keyword hits and an active card's linked entry are the parents. Constants alone and graph/loose-only
-  // picks never anchor a description, so Stage 2 can't turn a summary into a paid-call rewrite.
-  const activatedRefs = new Set(input.activated.map((item) => item.entry.ref));
+  // Parents: locations, keyword hits, an active card's linked entry, and (R1) entries a link pulled in, which take the
+  // smaller cap. Constants alone and loose picks (shared words, meaning, primed) never anchor lines: Stage 2 may still
+  // turn a loose pick down, and a line must not outlive its reason.
+  const activatedByRef = new Map(input.activated.map((item) => [item.entry.ref, item]));
+  const activatedRefs = new Set(activatedByRef.keys());
+  const confirmedMemo = new Map<string, boolean>();
+  // A pull is confirmed when a seed it came through is a card's linked entry or a keyword/location hit; a 2-hop
+  // section inherits its 1-hop parent's class.
+  const confirmedPull = (item: LmRetrievalActivatedItem, seen = new Set<string>()): boolean => {
+    const memo = confirmedMemo.get(item.entry.ref);
+    if (memo !== undefined) return memo;
+    seen.add(item.entry.ref);
+    const confirmed = item.viaRefs.some((via) => {
+      if (cardParents.has(via)) return true;
+      const seed = activatedByRef.get(via);
+      if (!seed || seen.has(via)) return false;
+      if (seed.reasons.some((reason) => STRONG_PARENT_REASONS.has(reason.kind))) return true;
+      return seed.tier === "graph_1hop" && confirmedPull(seed, seen);
+    });
+    confirmedMemo.set(item.entry.ref, confirmed);
+    return confirmed;
+  };
+  const priorityOf = new Map<LmRetrievalActivatedItem, number>();
   const summaryOnly = new Set<LmRetrievalActivatedItem>();
   const parents = [
-    ...input.activated.filter(
-      (item) =>
-        cardParents.has(item.entry.ref) || item.reasons.some((reason) => STRONG_PARENT_REASONS.has(reason.kind)),
-    ),
+    ...input.activated.filter((item) => {
+      const priority = parentPriority(item, cardParents, confirmedPull);
+      if (priority === null || (priority < PRIORITY.card && maxPerPulledParent === 0)) return false;
+      priorityOf.set(item, priority);
+      return true;
+    }),
     ...[...(input.summaryOnlyRefs ?? [])].flatMap((ref) => {
       const entry = input.entriesByRef.get(ref);
       const names = cardParents.get(ref);
@@ -253,27 +369,25 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
         viaRefs: [],
       };
       summaryOnly.add(item);
+      priorityOf.set(item, PRIORITY.card);
       return [item];
     }),
   ].sort(
-    (a, b) =>
-      parentPriority(b, cardParents) - parentPriority(a, cardParents) ||
-      b.score - a.score ||
-      a.entry.ref.localeCompare(b.entry.ref),
+    (a, b) => priorityOf.get(b)! - priorityOf.get(a)! || b.score - a.score || a.entry.ref.localeCompare(b.entry.ref),
   );
 
   for (const parent of parents) {
     if (usedSummaryTokens >= input.allocatedTokens) break;
-    const candidates = new Map<
-      string,
-      { entry: LmEntryNode; relationWeight: number; description: string; relevance: number }
-    >();
+    const lineCap = priorityOf.get(parent)! >= PRIORITY.card ? maxPerParent : maxPerPulledParent;
+    // An entry never lists what pulled it in, whether or not that made it into the prompt.
+    const pulledBy = new Set(parent.viaRefs);
+    const candidates = new Map<string, ChildCandidate>();
     for (const link of input.adjacency.get(parent.entry.ref) ?? []) {
       const relation = link.relation.trim().toLowerCase();
       if (!summarizesLink(relation, link.direction, link.pull, optionalRelations)) continue;
       if (!input.eligibleRefs.has(link.neighborRef)) continue;
       const child = input.entriesByRef.get(link.neighborRef);
-      if (!child || child.ref === parent.entry.ref) continue;
+      if (!child || child.ref === parent.entry.ref || pulledBy.has(child.ref)) continue;
       // Full entries are already in the prompt; grouped children would spoil a mutex alternative.
       if (input.activeRefs.has(child.ref) || child.group?.trim()) continue;
       // Secondary keys gate the full entry, not this one-line pointer (Ylli, 2026-12-04: Aprida's selective
@@ -288,19 +402,14 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
       if (previous && previous.relationWeight >= weight) continue;
       candidates.set(child.ref, {
         entry: child,
+        relation,
         relationWeight: weight,
         description,
-        relevance: childRelevance(input, child.ref),
+        evidence: childEvidence(input, child.ref),
       });
     }
 
-    const children = [...candidates.values()].sort(
-      (a, b) =>
-        b.relationWeight - a.relationWeight ||
-        b.relevance - a.relevance ||
-        (a.entry.order ?? 100) - (b.entry.order ?? 100) ||
-        a.entry.ref.localeCompare(b.entry.ref),
-    );
+    const children = rankChildren([...candidates.values()], input.queryText, parent.entry.ref);
     if (children.length === 0) continue;
 
     const fragment = summaryOnly.has(parent);
@@ -318,7 +427,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     };
 
     for (const child of children) {
-      if (parentState.lines.length >= maxPerParent) break;
+      if (parentState.lines.length >= lineCap) break;
       if (usedSummaryTokens >= input.allocatedTokens) break;
       if (usedChildren.has(child.entry.ref)) continue;
       const placementGroup = resolveEntryPlacementGroup(child.entry, state.placement);

@@ -1321,8 +1321,8 @@ export function simulateLorebookRetrieval(
   const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
   const summarySettings = input.relatedSummaries ? normalizeRelatedSummarySettings(input.relatedSummaries) : null;
-  // Containment, ownership, laterals, Weak links and the card's own links always list; the ticked list only adds to them.
-  const summariesEnabled = summarySettings?.enabled === true;
+  // Summary lines always run when the caller passes their settings (R1); a share of 0% is the off switch.
+  const summariesEnabled = summarySettings !== null && summarySettings.budgetPercent > 0;
   const summaryShare =
     summariesEnabled && summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
   const baseBudget =
@@ -1455,12 +1455,15 @@ export function simulateLorebookRetrieval(
       selectiveExcludedRefs: new Set(
         eligibleEntries.filter((entry) => selectiveExclusionHit(entry, queryText)).map((entry) => entry.ref),
       ),
-      relevanceOf: (ref) =>
-        directCandidates.get(ref)?.score ??
-        oneHopByRef.get(ref)?.score ??
-        bm25Scores.get(ref)?.score ??
-        semanticHit(ref) ??
-        0,
+      // The turn's own evidence for a child: a direct match (a constant's +100 says nothing about this turn), a
+      // shared-word score over the hit bar, or a meaning match. A link's hop score is not evidence.
+      textEvidenceOf: (ref) => {
+        const direct = directCandidates.get(ref);
+        if (direct) return Math.max(0, turnScore(direct));
+        const bm25 = bm25Scores.get(ref)?.score ?? 0;
+        return bm25 >= bm25Floor ? bm25 : (semanticHit(ref) ?? 0);
+      },
+      queryText,
       settings: summarySettings,
       cardParents: cardInheritedSeeds,
       // A card's linked entry with no item in the pool (excluded by its card with no state lines, or unmatched) lists

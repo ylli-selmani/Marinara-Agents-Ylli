@@ -66,7 +66,6 @@ const input = (overrides: Partial<LmRetrievalInput> = {}): LmRetrievalInput => (
 
 const summarySettings = (patch: Partial<LmRelatedSummarySettings> = {}): LmRelatedSummarySettings => ({
   ...DEFAULT_RELATED_SUMMARIES,
-  enabled: true,
   ...patch,
 });
 
@@ -97,9 +96,9 @@ function offIsExact() {
   const off = run(entries, { queryText: "anchor" });
   const disabled = run(entries, {
     queryText: "anchor",
-    relatedSummaries: summarySettings({ enabled: false }),
+    relatedSummaries: summarySettings({ budgetPercent: 0 }),
   });
-  assert.deepEqual(withoutDuration(disabled), withoutDuration(off), "the disabled setting is the previous run");
+  assert.deepEqual(withoutDuration(disabled), withoutDuration(off), "a 0% share is the run without summaries");
   assert.equal("relatedSummaries" in off, false, "off adds no result field");
   assert.equal(finalizeRelatedSummaries(off, payloadOf(entries)), off, "the finalizer is identity when off");
   assert.ok(off.activated.some((item) => item.entry.ref === "lore:anchor"));
@@ -305,7 +304,7 @@ function basicGroupingAndMaxChars() {
       budgetPercent: 50,
       maxChars: 40,
       // Containment, membership and ownership always list; the ticked list only adds leads, is_a, uses.
-      relations: [],
+      optionalRelations: [],
     }),
     summaryPlacement: placement,
   });
@@ -366,7 +365,7 @@ function stubPlaceholderIsNoSummary() {
   const result = run(entries, {
     queryText: "anchor",
     tokenBudget: 300,
-    relatedSummaries: summarySettings({ budgetPercent: 50, relations: ["part_of", "member_of"] }),
+    relatedSummaries: summarySettings({ budgetPercent: 50, optionalRelations: ["part_of", "member_of"] }),
     summaryPlacement: placement,
   });
   const content = result.activated.find((item) => item.entry.ref === "lore:anchor")?.injectedContent ?? "";
@@ -599,23 +598,122 @@ function summaryRefsDoNotOpenNeedsGates() {
   assert.ok(!(result.needsActiveRefs ?? []).includes("lore:lighthouse"));
 }
 
-function weakGraphParentsStayOut() {
-  const entries = [
-    entry("seed", { keys: ["seed"], relationships: { weak: "part_of" } }),
-    entry("weak", { description: "Only graph-found." }),
-    entry("echo", { description: "A child of a weak parent.", relationships: { weak: "located_in" } }),
-  ];
-  const result = run(entries, {
+// R1 S4: an entry a link pulled in lists its own children, with Max per pulled parent (default 3), and never the entry
+// that pulled it, packed or not.
+const hallEntries = (memberCount: number, seedPatch: Partial<LmEntryNode> = {}) => [
+  entry("seed", {
+    keys: ["seed"],
+    description: "The seed member.",
+    relationships: { hall: "member_of" },
+    ...seedPatch,
+  }),
+  entry("hall", { keys: ["guildhall"], description: "A guild hall." }),
+  ...Array.from({ length: memberCount }, (_, index) =>
+    entry(`m${index}`, { keys: [], description: `Member ${index}.`, relationships: { hall: "member_of" } }),
+  ),
+];
+const linesOf = (result: ReturnType<typeof run>, parentRef: string) =>
+  result.relatedSummaries?.parents
+    .find((parent) => parent.parentRef === parentRef)
+    ?.lines.map((line) => line.childRef) ?? [];
+
+function pulledParents() {
+  const settings = summarySettings({ budgetPercent: 50 });
+  const pulled = run(hallEntries(4), { queryText: "seed", tokenBudget: 400, relatedSummaries: settings });
+  const hall = pulled.activated.find((item) => item.entry.ref === "lore:hall");
+  assert.equal(hall?.tier, "graph_1hop", "the hall comes in by the seed's member_of");
+  assert.equal(linesOf(pulled, "lore:hall").length, 3, "a pulled parent takes Max per pulled parent (3)");
+  assert.ok(!linesOf(pulled, "lore:hall").includes("lore:seed"), "it never lists the entry that pulled it");
+
+  const strong = run(hallEntries(4), { queryText: "seed guildhall", tokenBudget: 400, relatedSummaries: settings });
+  assert.equal(linesOf(strong, "lore:hall").length, 4, "the same hall as a keyword hit takes Max per parent (6)");
+
+  const none = run(hallEntries(4), {
+    queryText: "seed",
+    tokenBudget: 400,
+    relatedSummaries: summarySettings({ budgetPercent: 50, maxPerPulledParent: 0 }),
+  });
+  assert.deepEqual(linesOf(none, "lore:hall"), [], "0 lines under pulled parents");
+  assert.ok(
+    none.activated.some((item) => item.entry.ref === "lore:hall"),
+    "the pull itself still happens",
+  );
+
+  // The seed is too big for the budget, so the hall comes in without it; the seed still isn't a line under the hall.
+  const dropped = run(hallEntries(2, { content: "x".repeat(2000) }), {
     queryText: "seed",
     tokenBudget: 200,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: settings,
   });
-  assert.ok(
-    result.activated.some((item) => item.entry.ref === "lore:weak"),
-    "the weak parent is a graph 1-hop",
-  );
-  assert.deepEqual(result.relatedSummaries?.parents, [], "only keyword/location/constant parents are summarized");
-  assert.equal(result.relatedSummaries?.usedTokens, 0);
+  assert.ok(dropped.suppressed.some((item) => item.entry.ref === "lore:seed" && item.reason === "over_budget"));
+  assert.ok(dropped.activated.some((item) => item.entry.ref === "lore:hall"));
+  assert.deepEqual(linesOf(dropped, "lore:hall").sort(), ["lore:m0", "lore:m1"], "a budget-dropped seed isn't listed");
+
+  // A child shared by a keyword parent and a pulled one goes under the keyword parent.
+  const shared = [
+    ...hallEntries(0),
+    entry("plaza", { keys: ["plaza"], description: "A plaza." }),
+    entry("statue", { keys: [], description: "A statue.", relationships: { hall: "located_in", plaza: "located_in" } }),
+  ];
+  const sharedRun = run(shared, { queryText: "seed plaza", tokenBudget: 400, relatedSummaries: settings });
+  assert.deepEqual(linesOf(sharedRun, "lore:plaza"), ["lore:statue"]);
+  assert.deepEqual(linesOf(sharedRun, "lore:hall"), [], "a keyword parent outranks a pulled one");
+}
+
+function linesRotatePerTurn() {
+  const settings = summarySettings({ budgetPercent: 50 });
+  const entries = hallEntries(8);
+  const pick = (queryText: string, extra: Partial<LmRetrievalInput> = {}) =>
+    linesOf(run(entries, { queryText, tokenBudget: 600, relatedSummaries: settings, ...extra }), "lore:hall");
+  assert.deepEqual(pick("seed waves at the door"), pick("seed waves at the door"), "the same text, the same lines");
+  const texts = ["seed one", "seed two", "seed three", "seed four", "seed five", "seed six"];
+  const picks = new Set(texts.map((text) => pick(text).join(",")));
+  assert.ok(picks.size > 1, `different turns show different lines: ${[...picks].join(" | ")}`);
+  for (const text of texts) assert.equal(pick(text).length, 3);
+
+  // A child the turn's text found comes first, every turn (here by meaning; a link score is no evidence).
+  for (const text of texts) {
+    assert.equal(
+      pick(text, { semanticScores: { "lore:m5": 0.9 }, semanticThreshold: 0.3 })[0],
+      "lore:m5",
+      "text evidence first",
+    );
+  }
+}
+
+function linesTakeTurnsAcrossKinds() {
+  const settings = summarySettings({ budgetPercent: 50, maxPerParent: 3 });
+  // Four items (belongs_to 0.70) can't crowd out family (family_of 0.60) under a 3-line parent.
+  const owner = [
+    entry("owner", { keys: ["owner"], description: "The owner." }),
+    ...["a", "b", "c", "d"].map((id) =>
+      entry(`item-${id}`, { keys: [], description: `Item ${id}.`, relationships: { owner: "belongs_to" } }),
+    ),
+    entry("sister", { keys: [], description: "The sister.", relationships: { owner: "family_of" } }),
+  ];
+  for (const text of ["owner one", "owner two", "owner three", "owner four"]) {
+    const lines = linesOf(run(owner, { queryText: text, tokenBudget: 600, relatedSummaries: settings }), "lore:owner");
+    assert.equal(lines.length, 3);
+    assert.ok(lines.includes("lore:sister"), `family keeps its line (${text}): ${lines.join(", ")}`);
+  }
+  // related_to only after every other kind.
+  const town = [
+    entry("town", { keys: ["town"], description: "A town." }),
+    ...["a", "b", "c"].map((id) =>
+      entry(`shop-${id}`, { keys: [], description: `Shop ${id}.`, relationships: { town: "located_in" } }),
+    ),
+    ...["x", "y"].map((id) =>
+      entry(`rumor-${id}`, { keys: [], description: `Rumor ${id}.`, relationships: { town: "related_to" } }),
+    ),
+  ];
+  for (const text of ["town one", "town two", "town three"]) {
+    const lines = linesOf(run(town, { queryText: text, tokenBudget: 600, relatedSummaries: settings }), "lore:town");
+    assert.deepEqual(
+      lines.filter((ref) => ref.startsWith("lore:rumor")),
+      [],
+      `related_to waits (${text})`,
+    );
+  }
 }
 
 function reviewEdgeCases() {
@@ -630,7 +728,7 @@ function reviewEdgeCases() {
   assert.deepEqual(
     run(entries, {
       queryText: "anchor",
-      relatedSummaries: summarySettings({ relations: [], budgetPercent: 50 }),
+      relatedSummaries: summarySettings({ optionalRelations: [], budgetPercent: 50 }),
     }).relatedSummaries?.parents[0]?.lines.map((line) => line.childRef),
     ["lore:child"],
     "an empty optional list still lists a located_in child",
@@ -835,8 +933,8 @@ function activeCardFamily() {
   assert.match(sheetContent, /- Mother: Mina's mother\./u);
   assert.equal(sheet.relatedSummaries?.parents.find((p) => p.parentRef === "lore:stub")?.summaryOnly, undefined);
 
-  // Summaries off (the toggle goes in slice 4): today's behaviour, the stub stays suppressed and the family is gone.
-  const off = runCard(variants[1]!.entries, { relatedSummaries: summarySettings({ enabled: false }) });
+  // A 0% share (the only off switch since the toggle went): the stub stays suppressed and the family is gone.
+  const off = runCard(variants[1]!.entries, { relatedSummaries: summarySettings({ budgetPercent: 0 }) });
   assert.ok(!fragmentOf(off));
   assert.equal(off.suppressed.find((item) => item.entry.ref === "lore:stub")?.reason, "excluded_by_card");
 
@@ -893,7 +991,9 @@ function main() {
   constantsAloneDoNotSeed();
   deterministicMultiParentDedup();
   summaryRefsDoNotOpenNeedsGates();
-  weakGraphParentsStayOut();
+  pulledParents();
+  linesRotatePerTurn();
+  linesTakeTurnsAcrossKinds();
   console.log("lorebook-manager-related-summaries regression passed");
 }
 

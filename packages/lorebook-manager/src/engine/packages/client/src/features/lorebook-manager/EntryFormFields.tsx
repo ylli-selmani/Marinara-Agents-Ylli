@@ -129,12 +129,17 @@ export function SheetTemplateButton({
   template,
   disabled,
   setContent,
+  untagged = false,
 }: {
   template: ReturnType<typeof sheetTemplate> | null;
   disabled: boolean;
   setContent: Dispatch<SetStateAction<string>>;
+  /** No tag yet: say how to get a sheet, so the missing button doesn't look broken (Gate 3, Alya). */
+  untagged?: boolean;
 }) {
-  if (!template || template.fields.length === 0) return null;
+  if (!template || template.fields.length === 0) {
+    return untagged ? <span className="text-[var(--muted-foreground)]">Pick a tag to get its sheet</span> : null;
+  }
   return (
     <button
       type="button"

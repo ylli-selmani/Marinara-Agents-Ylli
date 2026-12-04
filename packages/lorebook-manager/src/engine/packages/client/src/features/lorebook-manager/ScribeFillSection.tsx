@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { ChevronRight, Trash2 } from "lucide-react";
 import { LmSelect } from "./LmSelect";
 import { getHostComponents, type HostPickerListItem } from "./host-components";
 import { compareGroups, tagGroupLabel } from "./tag-options";
@@ -126,6 +126,52 @@ function relationText(reference: LmFillReference): string {
   return reference.kind === "lore" ? how : `${how} · ${reference.kind === "persona" ? "persona" : "card"}`;
 }
 
+/** A reference group with more entries than this starts folded (Gate 3: Edit had become an endless scroll). */
+const OPEN_UP_TO = 6;
+
+/** One reference group, folded like the Scribe fold: a drawn chevron, since a flex `<summary>` loses the marker. */
+function ReferenceGroup({
+  heading,
+  count,
+  amber = false,
+  action,
+  children,
+}: {
+  heading: string;
+  count: number;
+  amber?: boolean;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(count <= OPEN_UP_TO);
+  return (
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary
+        className={`flex min-h-8 cursor-pointer items-center gap-1.5 pt-1 text-[0.6875rem] font-medium max-md:min-h-11 ${amber ? "text-amber-500" : "text-[var(--muted-foreground)]"}`}
+      >
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className="shrink-0"
+          style={{ transform: open ? "rotate(90deg)" : undefined, transition: "transform 150ms ease" }}
+        />
+        <span className="min-w-0 flex-1">
+          {heading} · {count}
+        </span>
+        {action}
+      </summary>
+      <div className="space-y-1">{children}</div>
+    </details>
+  );
+}
+
+/** The run button as the form's footer shows it while the Scribe fold is open (D3b-5: Write it leads there). */
+export interface ScribeRunner {
+  label: string;
+  canRun: boolean;
+  run: () => void;
+}
+
 const CARDS_GROUP = "Cards & personas";
 const byReferenceGroup = compareGroups([], [CARDS_GROUP]);
 const byPickerGroup = compareGroups(["Character cards", "Personas"]);
@@ -137,6 +183,7 @@ export function ScribeFillSection({
   onBusyChange,
   onResult,
   beforeRun,
+  onRunnerChange,
 }: {
   compendiumId: string;
   target: SectionTarget;
@@ -147,6 +194,8 @@ export function ScribeFillSection({
   onResult: (result: ScribeResult | null) => void;
   /** Edit entry: save the form before a run, since the Scribe fills the saved entry. False stops the run. */
   beforeRun?: () => Promise<boolean>;
+  /** The run button for the form's footer, or null while a job runs or a result shows. */
+  onRunnerChange?: (runner: ScribeRunner | null) => void;
 }) {
   const queryClient = useQueryClient();
   const PickerListField = getHostComponents().PickerListField;
@@ -440,7 +489,7 @@ export function ScribeFillSection({
         <div className="flex items-baseline justify-between gap-2">
           <span className="min-w-0 truncate text-xs">{reference.name}</span>
           <span
-            className={`shrink-0 text-[0.625rem] ${reference.relation === "always_on" ? "text-amber-300" : "text-[var(--muted-foreground)]"}`}
+            className={`shrink-0 text-[0.625rem] ${reference.relation === "always_on" ? "text-amber-500" : "text-[var(--muted-foreground)]"}`}
           >
             {relationText(reference)}
           </span>
@@ -463,9 +512,20 @@ export function ScribeFillSection({
       )}
     </div>
   );
-  const groupHeading = "pt-1 text-[0.6875rem] font-medium text-[var(--muted-foreground)]";
 
   const canRun = ready && !busy && Boolean(plan) && !awaitingChat && !plan?.blocked && !planQuery.isFetching;
+  const runLabel = changing ? "Starting…" : target.mode === "create" ? "Write it" : "Rewrite it";
+  const showsRun = !jobRunning && !showingResult;
+
+  // The footer's main button runs the same start, with what the section holds when it is pressed.
+  const startRef = useRef(start);
+  startRef.current = start;
+  const onRunnerRef = useRef(onRunnerChange);
+  onRunnerRef.current = onRunnerChange;
+  useEffect(() => {
+    onRunnerRef.current?.(showsRun ? { label: runLabel, canRun, run: () => void startRef.current() } : null);
+  }, [showsRun, runLabel, canRun]);
+  useEffect(() => () => onRunnerRef.current?.(null), []);
 
   return (
     <div className="space-y-2 rounded border border-[var(--border)] p-3">
@@ -490,60 +550,6 @@ export function ScribeFillSection({
             className={FIELD}
           />
         </label>
-        <div className="space-y-1">
-          <span className="block font-medium text-[var(--muted-foreground)]">References</span>
-          {PickerListField ? (
-            // The field's own flat list is hidden: the grouped list below shows the same picks with more to read.
-            <div data-lm-refs-picker>
-              <style>{`[data-lm-refs-picker] > div > div.flex-col { display: none; }`}</style>
-              <PickerListField
-                items={pickerItems}
-                selectedIds={selectedRefs}
-                onToggle={toggleReference}
-                onAdd={addReferences}
-                title="References"
-                triggerLabel="Add entries the Scribe should use"
-                triggerClassName="mari-chrome-field min-h-11 w-full rounded px-2 text-xs"
-                removeLabel={(name) => `Remove ${name}`}
-                searchLabel="Search entries, cards and personas"
-                emptyLabel="No entries in this Compendium"
-                noMatchesLabel="No match"
-                disabled={busy || showingResult}
-              />
-            </div>
-          ) : null}
-          {alwaysOn.length > 0 ? (
-            <div className="space-y-1">
-              <p className="pt-1 text-[0.6875rem] font-medium text-amber-300">Always on · {alwaysOn.length}</p>
-              {alwaysOn.map(referenceRow)}
-            </div>
-          ) : null}
-          {matched.length > 0 ? (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <p className={groupHeading}>Would come up in play · {matched.length}</p>
-                <button
-                  type="button"
-                  disabled={busy || showingResult}
-                  onClick={removeMatched}
-                  className="mari-chrome-control mari-chrome-control--small"
-                >
-                  Remove all
-                </button>
-              </div>
-              {matched.map(referenceRow)}
-            </div>
-          ) : null}
-          {groups.map((group) => (
-            <div key={group.group} className="space-y-1">
-              <p className={groupHeading}>
-                {group.group} · {group.items.length}
-              </p>
-              {group.items.map(referenceRow)}
-            </div>
-          ))}
-          <p className="text-[var(--muted-foreground)]">{REFERENCES_HINT[target.mode]}</p>
-        </div>
         <label className="flex min-h-11 items-center gap-2">
           <input
             type="checkbox"
@@ -584,6 +590,7 @@ export function ScribeFillSection({
         </p>
       </fieldset>
 
+      {/* Gate 3: the run sits right under the boxes, above References, so Edit doesn't scroll to it. */}
       {plan && !awaitingChat && !busy && !showingResult ? (
         plan.blocked ? (
           <p role="alert">{plan.blocked}</p>
@@ -650,9 +657,9 @@ export function ScribeFillSection({
             Stop
           </button>
         </div>
-      ) : !showingResult ? (
+      ) : showsRun ? (
         <button type="button" className={CONTROL} style={CONTROL_STYLE} disabled={!canRun} onClick={() => void start()}>
-          {changing ? "Starting…" : target.mode === "create" ? "Write it" : "Rewrite it"}
+          {runLabel}
         </button>
       ) : null}
       {job && !running(job) && !jobQuery.isError && !showingResult ? (
@@ -662,6 +669,65 @@ export function ScribeFillSection({
           {job.detail && job.detail !== "Stopped" ? `. ${job.detail}` : ""}
         </p>
       ) : null}
+
+      <fieldset className="min-w-0 space-y-2" disabled={busy || showingResult}>
+        <div className="space-y-1">
+          <span className="block font-medium text-[var(--muted-foreground)]">References</span>
+          {PickerListField ? (
+            // The field's own flat list is hidden: the grouped list below shows the same picks with more to read.
+            <div data-lm-refs-picker>
+              <style>{`[data-lm-refs-picker] > div > div.flex-col { display: none; }`}</style>
+              <PickerListField
+                items={pickerItems}
+                selectedIds={selectedRefs}
+                onToggle={toggleReference}
+                onAdd={addReferences}
+                title="References"
+                triggerLabel="Add entries the Scribe should use"
+                triggerClassName="mari-chrome-field min-h-11 w-full rounded px-2 text-xs"
+                removeLabel={(name) => `Remove ${name}`}
+                searchLabel="Search entries, cards and personas"
+                emptyLabel="No entries in this Compendium"
+                noMatchesLabel="No match"
+                disabled={busy || showingResult}
+              />
+            </div>
+          ) : null}
+          {alwaysOn.length > 0 ? (
+            <ReferenceGroup heading="Always on" count={alwaysOn.length} amber>
+              {alwaysOn.map(referenceRow)}
+            </ReferenceGroup>
+          ) : null}
+          {matched.length > 0 ? (
+            <ReferenceGroup
+              heading="Would come up in play"
+              count={matched.length}
+              action={
+                <button
+                  type="button"
+                  disabled={busy || showingResult}
+                  onClick={(event) => {
+                    // Inside the summary: removing must not fold the group too.
+                    event.preventDefault();
+                    removeMatched();
+                  }}
+                  className="mari-chrome-control mari-chrome-control--small"
+                >
+                  Remove all
+                </button>
+              }
+            >
+              {matched.map(referenceRow)}
+            </ReferenceGroup>
+          ) : null}
+          {groups.map((group) => (
+            <ReferenceGroup key={group.group} heading={group.group} count={group.items.length}>
+              {group.items.map(referenceRow)}
+            </ReferenceGroup>
+          ))}
+          <p className="text-[var(--muted-foreground)]">{REFERENCES_HINT[target.mode]}</p>
+        </div>
+      </fieldset>
     </div>
   );
 }

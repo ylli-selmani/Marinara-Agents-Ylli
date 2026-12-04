@@ -13,7 +13,7 @@ import { parseCommaSeparatedList } from "./entry-utils";
 import { LmSelect } from "./LmSelect";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, ExternalLink, Pencil, Save, X } from "lucide-react";
+import { AlertTriangle, ChevronRight, ExternalLink, Pencil, Save, X } from "lucide-react";
 import type {
   LmEntryNode,
   LmGraphNode,
@@ -32,7 +32,7 @@ import {
 import { parseRelationshipValue } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { toast } from "sonner";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
-import { ScribeFillSection, scribeFormValues, type ScribeResult } from "./ScribeFillSection";
+import { ScribeFillSection, scribeFormValues, type ScribeResult, type ScribeRunner } from "./ScribeFillSection";
 
 export interface EntryReaderModalProps {
   node: LmGraphNode | null;
@@ -164,15 +164,26 @@ function useGuardedClose(onClose: () => void, blocked: boolean, dirty: boolean):
  * mounted, so a running job or a result survives closing the fold; closed before that, it asks the server for nothing.
  * The chevron is drawn here: a flex `<summary>` loses the browser's own marker.
  */
-function ScribeFold({ children }: { children: ReactNode }) {
+function ScribeFold({
+  children,
+  onOpenChange,
+}: {
+  children: ReactNode;
+  /** Open, the form's footer leads with the Scribe's button; unmounted counts as closed. */
+  onOpenChange?: (open: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => () => onOpenChangeRef.current?.(false), []);
   return (
     <details
       className="rounded border border-[var(--border)]"
       onToggle={(event) => {
         const next = event.currentTarget.open;
         setOpen(next);
+        onOpenChangeRef.current?.(next);
         if (next) setMounted(true);
       }}
     >
@@ -191,10 +202,42 @@ function ScribeFold({ children }: { children: ReactNode }) {
 }
 
 /** Accept / Redo / Discard for a Scribe result, right under the Content it wrote. */
+/** The footer's main button while the Scribe section is open: the section's own run, same label, same guard. */
+function ScribeFooterButton({
+  runner,
+  busy,
+  working,
+  idleLabel,
+}: {
+  runner: ScribeRunner | null;
+  busy: boolean;
+  /** A run is going: the section hides its button, so the footer says so instead. */
+  working: boolean;
+  idleLabel: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={busy || !runner?.canRun}
+      className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
+      onClick={() => runner?.run()}
+    >
+      {runner?.label ?? (working ? "Writing…" : idleLabel)}
+    </button>
+  );
+}
+
+/** The entry a Scribe create may duplicate, by name; Review's card says the same with a link to it. */
+function duplicateName(entryId: string | null | undefined, graphNodes: readonly LmGraphNode[]): string | null {
+  if (!entryId) return null;
+  return graphNodes.find((graphNode) => graphNode.ref === `lore:${entryId}`)?.name ?? "an existing entry";
+}
+
 function ScribeResultBar({
   acceptLabel,
   disabled,
   detail,
+  duplicate = null,
   onAccept,
   onRedo,
   onDiscard,
@@ -202,6 +245,8 @@ function ScribeResultBar({
   acceptLabel: string;
   disabled: boolean;
   detail: string | null;
+  /** New entry: the entry a create may duplicate, as Review's card warns. */
+  duplicate?: string | null;
   onAccept: () => void;
   onRedo: () => void;
   onDiscard: () => void;
@@ -214,6 +259,13 @@ function ScribeResultBar({
     >
       <p className="font-medium">The Scribe wrote Content, the summary and the keys above. Edit them if you like.</p>
       {detail ? <p className="text-[var(--muted-foreground)]">{detail}.</p> : null}
+      {duplicate ? (
+        // Review's "Possible duplicate" box (ReviewPanel), without "Show it": the graph is behind this dialog.
+        <div className="flex flex-wrap items-center gap-1.5 rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5">
+          <AlertTriangle size="0.8rem" className="shrink-0 text-amber-400" />
+          <span>Possible duplicate of “{duplicate}”. Accepting creates a second entry.</span>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -267,6 +319,8 @@ export function EntryReaderModal({
   const [transferTargetLorebookId, setTransferTargetLorebookId] = useState("");
   const [transferring, setTransferring] = useState(false);
   const [scribeBusy, setScribeBusy] = useState(false);
+  const [scribeOpen, setScribeOpen] = useState(false);
+  const [runner, setRunner] = useState<ScribeRunner | null>(null);
   const destinationBooks = [...(lorebooks ?? [])].sort(
     (a, b) =>
       Number(compendiumLorebookIds?.includes(b.id) ?? false) - Number(compendiumLorebookIds?.includes(a.id) ?? false) ||
@@ -578,7 +632,12 @@ export function EntryReaderModal({
             />
           </label>
           <TagField tag={form.tag} setTag={form.setTag} disabled={busy} placementGroups={placementGroups}>
-            <SheetTemplateButton template={editTemplate} disabled={busy} setContent={form.setContent} />
+            <SheetTemplateButton
+              template={editTemplate}
+              disabled={busy}
+              setContent={form.setContent}
+              untagged={!form.tag.trim()}
+            />
           </TagField>
         </div>
 
@@ -595,12 +654,13 @@ export function EntryReaderModal({
         ) : null}
 
         {compendiumId && compendiumLorebookIds?.includes(node.lorebookId) ? (
-          <ScribeFold key={node.ref}>
+          <ScribeFold key={node.ref} onOpenChange={setScribeOpen}>
             <ScribeFillSection
               compendiumId={compendiumId}
               target={{ mode: "edit", rootRef: node.ref }}
               graphNodes={graphNodes}
               onBusyChange={setScribeBusy}
+              onRunnerChange={setRunner}
               onResult={scribe.handleResult}
               beforeRun={() => (hasUnsavedChanges ? handleSave(true) : Promise.resolve(true))}
             />
@@ -738,6 +798,8 @@ export function EntryReaderModal({
     );
 
   // Pinned under the scrolling form, so Save is always in reach. Cancel drops unsaved edits and goes back to reading.
+  // While the Scribe section is open and has nothing to accept, its run is the main button and Save steps aside.
+  const scribeLeads = scribeOpen && !scribe.result;
   const editFooter =
     isLore && mode === "edit" ? (
       <div className="flex items-center justify-end gap-2">
@@ -753,15 +815,19 @@ export function EntryReaderModal({
         >
           {hasUnsavedChanges ? "Cancel" : "Done"}
         </button>
-        <button
-          type="button"
-          disabled={busy || (!hasUnsavedChanges && !scribe.result)}
-          className="mari-chrome-control mari-chrome-control--small font-medium"
-          onClick={() => void handleSave()}
-        >
-          <Save size="0.75rem" />
-          {scribe.result ? "Accept and save" : "Save changes"}
-        </button>
+        {scribeLeads ? (
+          <ScribeFooterButton runner={runner} busy={busy} working={scribeBusy} idleLabel="Rewrite it" />
+        ) : (
+          <button
+            type="button"
+            disabled={busy || (!hasUnsavedChanges && !scribe.result)}
+            className="mari-chrome-control mari-chrome-control--small font-medium"
+            onClick={() => void handleSave()}
+          >
+            <Save size="0.75rem" />
+            {scribe.result ? "Accept and save" : "Save changes"}
+          </button>
+        )}
       </div>
     ) : null;
 
@@ -854,6 +920,8 @@ export function CreateEntryModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fillBusy, setFillBusy] = useState(false);
+  const [scribeOpen, setScribeOpen] = useState(false);
+  const [runner, setRunner] = useState<ScribeRunner | null>(null);
   const scribe = useScribeForm(form);
   const blocked = saving || fillBusy || scribe.deciding;
 
@@ -969,7 +1037,12 @@ export function CreateEntryModal({
 
       <div className="grid gap-3 sm:grid-cols-2">
         <TagField tag={form.tag} setTag={form.setTag} disabled={blocked} placementGroups={placementGroups}>
-          <SheetTemplateButton template={template} disabled={blocked} setContent={form.setContent} />
+          <SheetTemplateButton
+            template={template}
+            disabled={blocked}
+            setContent={form.setContent}
+            untagged={!form.tag.trim()}
+          />
         </TagField>
       </div>
 
@@ -979,6 +1052,7 @@ export function CreateEntryModal({
           acceptLabel="Accept and create"
           disabled={blocked || !lorebookId || !form.name.trim()}
           detail={scribe.result.detail}
+          duplicate={duplicateName(scribe.result.proposal.duplicateOfEntryId, graphNodes)}
           onAccept={() => void handleCreate()}
           onRedo={() => void scribe.decide("redo")}
           onDiscard={() => void scribe.decide("discard")}
@@ -988,7 +1062,7 @@ export function CreateEntryModal({
       {compendiumId ? (
         // Folded like Edit's: closed, it asks the server for nothing (a plan per typing pause cost ~1 s at 1,000
         // entries before H2-1).
-        <ScribeFold key={compendiumId}>
+        <ScribeFold key={compendiumId} onOpenChange={setScribeOpen}>
           <ScribeFillSection
             compendiumId={compendiumId}
             target={{
@@ -1004,6 +1078,7 @@ export function CreateEntryModal({
             }}
             graphNodes={graphNodes}
             onBusyChange={setFillBusy}
+            onRunnerChange={setRunner}
             onResult={scribe.handleResult}
           />
         </ScribeFold>
@@ -1014,7 +1089,9 @@ export function CreateEntryModal({
       </div>
     </div>
   );
-  // Pinned under the scrolling form, so Create is always in reach.
+  // Pinned under the scrolling form, so Create is always in reach. While the Scribe section is open and has nothing to
+  // accept, its run is the main button and Create entry steps aside (one main action per state).
+  const scribeLeads = scribeOpen && !scribe.result;
   const footer = (
     <div className="flex items-center justify-end gap-2">
       <button
@@ -1025,14 +1102,18 @@ export function CreateEntryModal({
       >
         Cancel
       </button>
-      <button
-        type="button"
-        disabled={blocked || !lorebookId || !form.name.trim()}
-        className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
-        onClick={() => void handleCreate()}
-      >
-        {saving ? "Creating…" : scribe.result ? "Accept and create" : "Create entry"}
-      </button>
+      {scribeLeads ? (
+        <ScribeFooterButton runner={runner} busy={blocked} working={fillBusy} idleLabel="Write it" />
+      ) : (
+        <button
+          type="button"
+          disabled={blocked || !lorebookId || !form.name.trim()}
+          className="mari-chrome-control mari-chrome-control--small font-medium disabled:opacity-45"
+          onClick={() => void handleCreate()}
+        >
+          {saving ? "Creating…" : scribe.result ? "Accept and create" : "Create entry"}
+        </button>
+      )}
     </div>
   );
 

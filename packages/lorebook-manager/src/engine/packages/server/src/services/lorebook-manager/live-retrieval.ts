@@ -21,6 +21,7 @@ import type {
   LmGateRunInfo,
   LmGraphPayload,
   LmLiveRunRecord,
+  LmLiveRunSkip,
   LmLocationRunInfo,
   LmRetrievalResult,
   LmSemanticRunInfo,
@@ -40,6 +41,8 @@ import { runStage2Gate, type GateQueryMessage } from "./stage2-gate.js";
 
 export const LIVE_RUN_DOC_KIND = "live_run";
 const MAX_RECORDED_RUNS = 20;
+/** Budget skips kept per run: 20 runs per chat, so the list stays small; the rest is a count. */
+const MAX_RECORDED_SKIPS = 30;
 
 // ── Turn reuse: a swipe (or the send after a Peek) of the same moment gets the same lore. ──
 // Like the Engine's own memory recall, retrieval runs again only when something it reads changed: the messages it
@@ -328,6 +331,14 @@ export function toLiveRunRecord(
   totalMs?: number,
   plannedItems?: readonly LmPlannedPlacementItem[],
 ): LmLiveRunRecord {
+  const summaryLines = new Map(
+    (result.relatedSummaries?.parents ?? []).map((parent) => [parent.parentRef, parent.lines.length] as const),
+  );
+  // What room left out, as Simulate lists it: the budgets and the linked-entry cap, not filters or gates.
+  const skips = result.suppressed.filter(
+    (item): item is typeof item & { reason: LmLiveRunSkip["reason"] } =>
+      item.reason === "over_budget" || item.reason === "hop_limit",
+  );
   return {
     at,
     compendiumId: compendium.id,
@@ -360,10 +371,24 @@ export function toLiveRunRecord(
           ...(item.injectedContent === undefined ? {} : { injectedContent: item.injectedContent }),
           tokens: item.tokens,
           reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
+          ...(summaryLines.get(item.entry.ref) ? { relatedSummaryLines: summaryLines.get(item.entry.ref) } : {}),
         };
       },
     ),
     suppressedCount: result.suppressed.length,
+    ...(skips.length > 0
+      ? {
+          skipped: skips.slice(0, MAX_RECORDED_SKIPS).map((item): LmLiveRunSkip => ({
+            ref: item.entry.ref,
+            name: item.entry.name,
+            lorebookName: item.entry.lorebookName,
+            tokens: item.tokens,
+            reason: item.reason,
+            detail: item.detail.slice(0, 120),
+          })),
+          ...(skips.length > MAX_RECORDED_SKIPS ? { skippedMore: skips.length - MAX_RECORDED_SKIPS } : {}),
+        }
+      : {}),
     ...(semantic ? { semantic } : {}),
     ...(location ? { location } : {}),
     ...(gate ? { gate } : {}),

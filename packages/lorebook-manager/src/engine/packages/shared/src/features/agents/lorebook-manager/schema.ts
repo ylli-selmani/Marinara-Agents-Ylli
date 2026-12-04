@@ -488,8 +488,14 @@ export interface LmLiveRunRecord {
     groupTag?: string | null;
     tokens: number;
     reasons: Array<{ kind: LmRetrievalReasonKind; detail: string }>;
+    /** Related-summary lines appended to this entry's text this turn (its `injectedContent` carries them). */
+    relatedSummaryLines?: number;
   }>;
   suppressedCount: number;
+  /** What the token budgets or the linked-entry cap left out this turn, as Simulate lists it; capped. */
+  skipped?: LmLiveRunSkip[];
+  /** Left out beyond the `skipped` list. */
+  skippedMore?: number;
   /** Absent on runs recorded before the semantic lane. */
   semantic?: LmSemanticRunInfo;
   /** Where the chat was this turn, when known. Absent on older runs and when no location source answered. */
@@ -500,6 +506,16 @@ export interface LmLiveRunRecord {
   totalMs?: number;
   /** A swipe (or the send after a Peek) of an unchanged moment: the earlier run's lore, nothing ran again. */
   reused?: boolean;
+}
+
+/** An entry a live run left out for room: a token budget (`over_budget`) or the linked-entry cap (`hop_limit`). */
+export interface LmLiveRunSkip {
+  ref: string;
+  name: string;
+  lorebookName: string;
+  tokens: number;
+  reason: Extract<LmRetrievalSuppressedReason, "over_budget" | "hop_limit">;
+  detail: string;
 }
 
 /** The location a live run used: World Maps (linked entries + boost) or the World State tracker (boost only). */

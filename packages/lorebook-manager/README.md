@@ -69,6 +69,8 @@ Strong parents come from the initial selection: keyword or current-location hits
 
 **Re-tidy all** in Review marks every entry in the selected Compendium as untidied and, after confirmation, tidies a fresh first batch. That batch replaces its entries' waiting suggestions; later batches skip an entry while a suggestion for it waits in Review. Applied edits stay intact. **Stop** ends a running Tidy entries, Redo or Re-tidy batch; a batch stopped before the model answered saves nothing.
 
+Review's **Forbidden** tab, beside **Dismissed**, lists the names Loresmith never suggests again in this Compendium (a new-entry card's **Forbid**); **×** allows a name again. Dismiss never blocks a name.
+
 Conditional entries with secondary keys show a lock badge in the graph. Shared-word and meaning matches cannot activate conditional entries. Keyword, location and constant hits can seed graph links, as can inherited card links. Shared-word or meaning hits need a combined score of at least `3.5` to seed links.
 
 To require another entry or a card/persona's linked lore entry to be active, choose `needs` under **Add ID link**, or edit a link and choose which entry needs the other under **Needs gate**. Choose **None** to remove a combined gate. Standalone `needs` requires a direction; to remove it, delete the link. If an existing link has gates in both directions, the editor warns of a deadlock and requires you to choose one side before saving. A standalone `needs` link only gates activation; it never pulls its target. A combined link such as `part_of, needs` keeps its ordinary relation but can activate only while its prerequisite is active. Under **ID links → Needs gate**, choose whether all targets (AND) or any target (OR) must be active. Gates apply to constants too and are checked again if token budgets or the decision gate remove a prerequisite. The graph shows gates as amber dashed lines, parallel to combined links, and marks gated entries with a lock badge. Scribe & Weaver and Loresmith suggestions leave needs gates to you.
@@ -110,7 +112,7 @@ To group several entries, turn on **Select** in Graph and click entries or drag 
 
 Use **Edit entry → Placement & Exclusive Groups** to set position, order, depth or outlet, and exclusive group and weight. Within an exclusive group, higher weight wins (blank means 100). At equal weight, a non-constant entry beats a constant, followed by retrieval score, lower order and name. If the preferred entry cannot activate or Stage 2 rejects it, an eligible fallback can take its place within the token budget.
 
-**Settings → Simulate** shows resolved slots and heading previews. Enter comma-separated **Active preset outlets** to test a preset, and use **Sort by placement** to compare ordering. **Activity** shows where entries from live runs landed.
+**Settings → Simulate** shows resolved slots and heading previews. Enter comma-separated **Active preset outlets** to test a preset, and use **Sort by placement** to compare ordering. **Activity** shows where entries from live runs landed. Every entry row opens to the text the turn sent (the entry as the open graph has it, or with its related summaries, which the row counts). **Skipped by budget** lists what the token budgets or the linked-entry cap left out, as Simulate does. Loresmith's runs open to the model, the time and what they left out.
 
 ## When something goes wrong
 

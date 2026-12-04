@@ -355,6 +355,14 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.runs });
     void queryClient.invalidateQueries({ queryKey: lmQueryKeys.proposalsRoot });
   };
+  // Activity's rows open to an entry's text; the graph already holds it.
+  const loreTextByRef = useMemo(
+    () =>
+      new Map(
+        (payload?.nodes ?? []).flatMap((node) => (node.nodeType === "lore" ? [[node.ref, node.content] as const] : [])),
+      ),
+    [payload],
+  );
   const lorebooksById = useMemo(
     () => new Map((payload?.lorebooks ?? []).map((book) => [book.id, book])),
     [payload?.lorebooks],
@@ -1227,6 +1235,7 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
                     setSelectedNodeRef(ref);
                     setView("graph");
                   }}
+                  entryText={(ref) => loreTextByRef.get(ref) ?? null}
                 />
               ) : view === "settings" ? (
                 <div className="space-y-3">

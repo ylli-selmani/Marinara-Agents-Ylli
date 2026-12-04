@@ -456,26 +456,34 @@ export function LoresmithActivity({
           No Loresmith runs for this chat yet. It reads the chat after every few replies once its mode is on.
         </p>
       ) : (
+        // Each run opens to its model, time and what it left out (a hover title before: out of reach on a phone).
+        // Precedent: RunCard's "Details" fold in ActivityPanel.
         runs.map((run) => (
-          <p
-            key={run.at}
-            className="text-[0.6875rem] text-[var(--muted-foreground)]"
-            title={
-              [run.model, `${run.ms} ms`, ...run.skipped.map((item) => `${item.name}: ${item.why}`)]
-                .filter(Boolean)
-                .join("\n") || undefined
-            }
-          >
-            <span className="tabular-nums">{new Date(run.at).toLocaleTimeString()}</span>
-            {run.trigger === "manual"
-              ? " · Run now"
-              : run.trigger === "backfill"
-                ? " · Backfill"
-                : run.trigger === "range"
-                  ? " · Read again"
-                  : ""}{" "}
-            · {runLine(run, proposals)}
-          </p>
+          <details key={run.at} className="text-[0.6875rem] text-[var(--muted-foreground)]">
+            <summary className="cursor-pointer">
+              <span className="tabular-nums">{new Date(run.at).toLocaleTimeString()}</span>
+              {run.trigger === "manual"
+                ? " · Run now"
+                : run.trigger === "backfill"
+                  ? " · Backfill"
+                  : run.trigger === "range"
+                    ? " · Read again"
+                    : ""}{" "}
+              · {runLine(run, proposals)}
+            </summary>
+            <div className="mt-1 space-y-0.5 pl-3">
+              <p className="tabular-nums">{[run.model, `${run.ms} ms`].filter(Boolean).join(" · ")}</p>
+              {run.skipped.length > 0 ? (
+                run.skipped.map((item, index) => (
+                  <p key={`${run.at}-s-${index}`}>
+                    Left out {item.name}: {item.why}
+                  </p>
+                ))
+              ) : run.status === "done" ? (
+                <p>Nothing left out.</p>
+              ) : null}
+            </div>
+          </details>
         ))
       )}
       {backfillQuery.isError ? (

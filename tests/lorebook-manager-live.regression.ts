@@ -29,6 +29,7 @@ import {
   meaningReplyText,
   recentQueryText,
   resolveLiveLocation,
+  toLiveRunRecord,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/live-retrieval.js";
 import {
   applyProposal,
@@ -326,6 +327,55 @@ async function main() {
     assert.equal(activity[0]!.chatName, "Fae night");
     const unseelie = activity[0]!.runs[2]!.activated.find((item) => item.ref === "lore:unseelie");
     assert.ok(unseelie?.reasons.some((reason) => reason.kind === "keyword" && reason.detail.length > 0));
+
+    // D3b-5 item 13: a run says which rows carried related summaries, and what budget or the 1-hop cap left out (capped).
+    const entryOf = (id: string) => ({ ref: `lore:${id}`, name: id, lorebookName: "Court" });
+    const skipOf = (id: string, reason: string) => ({
+      entry: entryOf(id),
+      tokens: 40,
+      reason,
+      detail: `${reason} ${id}`,
+    });
+    const record = toLiveRunRecord(
+      compendium,
+      {
+        durationMs: 3,
+        totalTokens: 100,
+        tokenBudget: 120,
+        activated: [
+          {
+            entry: entryOf("hall"),
+            tier: "direct",
+            tokens: 60,
+            reasons: [],
+            injectedContent: "Hall.\n- Guard: a guard.",
+          },
+          { entry: entryOf("gate"), tier: "direct", tokens: 40, reasons: [] },
+        ],
+        suppressed: [
+          skipOf("cellar", "over_budget"),
+          skipOf("tower", "hop_limit"),
+          skipOf("crypt", "disabled"),
+          ...Array.from({ length: 31 }, (_, index) => skipOf(`room-${index}`, "over_budget")),
+        ],
+        relatedSummaries: {
+          allocatedTokens: 20,
+          usedTokens: 10,
+          parents: [{ parentRef: "lore:hall", baseTokens: 50, tokens: 60, lines: [{}, {}] }],
+        },
+      } as unknown as Parameters<typeof toLiveRunRecord>[1],
+      new Date().toISOString(),
+    );
+    assert.equal(record.activated.find((item) => item.ref === "lore:hall")?.relatedSummaryLines, 2);
+    assert.equal(record.activated.find((item) => item.ref === "lore:gate")?.relatedSummaryLines, undefined);
+    assert.deepEqual(
+      record.skipped?.slice(0, 2).map((item) => `${item.name} ${item.reason}`),
+      ["cellar over_budget", "tower hop_limit"],
+      "budget and the linked-entry cap; a disabled entry isn't a budget skip",
+    );
+    assert.equal(record.skipped?.length, 30, "the list is capped");
+    assert.equal(record.skippedMore, 3, "the rest is a count");
+    assert.equal(record.suppressedCount, 34);
 
     // Review: dismiss, apply an update (with an Undo snapshot), apply a create, refuse a locked entry.
     const toDismiss = await createProposal(documents, {

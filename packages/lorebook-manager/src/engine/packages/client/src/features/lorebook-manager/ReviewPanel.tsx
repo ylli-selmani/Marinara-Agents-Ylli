@@ -33,6 +33,7 @@ import {
   runScribeApi,
 } from "./api";
 import { confirmWithHostOrBrowser } from "./host-components";
+import { ForbiddenNames } from "./ForbiddenNames";
 import { LinkTargetPicker, type LinkTargetOption } from "./pickers";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
@@ -45,10 +46,14 @@ export interface ReviewPanelProps {
   onInspectNode: (ref: string) => void;
 }
 
-const STATUS_LABEL: Record<LmProposalStatus, string> = {
+/** Review's tabs: the suggestion lists by status, and the Compendium's forbidden names beside Dismissed. */
+type ReviewTab = LmProposalStatus | "forbidden";
+
+const TAB_LABEL: Record<ReviewTab, string> = {
   pending: "Pending",
   applied: "Applied",
   dismissed: "Dismissed",
+  forbidden: "Forbidden",
   undone: "Undone",
 };
 
@@ -877,7 +882,12 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
   const compact = useCompactViewport();
   const fillRef = useFillHeight<HTMLDivElement>({ enabled: !compact });
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<LmProposalStatus>("pending");
+  const [chosenTab, setTab] = useState<ReviewTab>("pending");
+  // Forbidden names belong to a Compendium; the library view has none.
+  const tabs = (Object.keys(TAB_LABEL) as ReviewTab[]).filter((value) => value !== "forbidden" || compendium);
+  const tab: ReviewTab = tabs.includes(chosenTab) ? chosenTab : "pending";
+  // Forbidden lists names, not suggestions: no suggestion list is fetched on it.
+  const status: LmProposalStatus = tab === "forbidden" ? "dismissed" : tab;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [applyingAll, setApplyingAll] = useState(false);
   const [dismissingAll, setDismissingAll] = useState(false);
@@ -886,6 +896,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
     queryKey: lmQueryKeys.proposals(status),
     queryFn: () => fetchProposals(status),
     refetchInterval: 15_000,
+    enabled: tab !== "forbidden",
   });
 
   const entriesById = useMemo(() => {
@@ -1052,19 +1063,19 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex w-fit items-center gap-1 rounded-lg border border-[var(--border)] p-0.5">
-          {(Object.keys(STATUS_LABEL) as LmProposalStatus[]).map((value) => (
+          {tabs.map((value) => (
             <button
               key={value}
               type="button"
               className="mari-chrome-control mari-chrome-control--small"
-              aria-pressed={status === value}
-              onClick={() => setStatus(value)}
+              aria-pressed={tab === value}
+              onClick={() => setTab(value)}
             >
-              {STATUS_LABEL[value]}
+              {TAB_LABEL[value]}
             </button>
           ))}
         </div>
-        {status === "pending" && proposals.length > 1 ? (
+        {tab === "pending" && proposals.length > 1 ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -1088,7 +1099,9 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
         ) : null}
       </div>
 
-      {proposalsQuery.error ? (
+      {tab === "forbidden" && compendium ? (
+        <ForbiddenNames compendiumId={compendium.id} />
+      ) : proposalsQuery.error ? (
         <div role="alert" className="rounded-lg border border-[var(--destructive)]/40 p-4 text-sm">
           {proposalsQuery.error instanceof Error ? proposalsQuery.error.message : "Could not load suggestions"}
         </div>

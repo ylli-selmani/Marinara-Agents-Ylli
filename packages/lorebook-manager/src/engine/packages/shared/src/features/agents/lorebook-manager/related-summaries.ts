@@ -59,8 +59,6 @@ interface ParentPlanState {
 
 interface SummaryPlanState {
   parents: Map<string, ParentPlanState>;
-  /** The caller's selection: summary-only items are added to it. */
-  activated: LmRetrievalActivatedItem[];
 }
 
 export interface RelatedSummaryPlanInput {
@@ -71,7 +69,10 @@ export interface RelatedSummaryPlanInput {
    * `persona:<id>`): the card is named while it is active.
    */
   entityLinks?: ReadonlyMap<string, readonly RelatedSummaryAdjacencyLink[]>;
-  /** Active cards' and personas' names by ref (`char:<id>`, `persona:<id>`). */
+  /**
+   * Names of what is in the scene without an entry of its own in the prompt: the active cards and persona
+   * (`char:<id>`, `persona:<id>`), and a card's linked entry its `needs` held back (under the card's name).
+   */
   entityNames?: ReadonlyMap<string, string>;
   eligibleRefs: ReadonlySet<string>;
   entriesByRef: ReadonlyMap<string, LmEntryNode>;
@@ -160,10 +161,33 @@ export function renderLinksBlock(parent: Pick<LmRelatedSummaryInfo["parents"][nu
   return renderBlock(parent.lines, parent.header);
 }
 
-/** Names and summaries counted apart: Simulate and Activity show both, also on a turn with names only. */
+/**
+ * One block's names and summaries, counted apart as the prompt shows them: a name on a line twice (two entries with
+ * one name) counts once.
+ */
 export function countLinkLines(lines: readonly LmRelatedSummaryLine[]): { names: number; summaries: number } {
-  const summaries = lines.filter((line) => line.kind === "summary").length;
-  return { names: lines.length - summaries, summaries };
+  const names = new Set<string>();
+  let summaries = 0;
+  for (const line of lines) {
+    if (line.kind === "summary") summaries += 1;
+    else names.add(`${linkLineKey(line.relation, line.direction)}\u0000${line.name}`);
+  }
+  return { names: names.size, summaries };
+}
+
+/** Several blocks, counted block by block: Simulate and Activity show both counts, also on a turn with names only. */
+export function countBlockLinks(blocks: ReadonlyArray<{ lines: readonly LmRelatedSummaryLine[] }>): {
+  names: number;
+  summaries: number;
+} {
+  let names = 0;
+  let summaries = 0;
+  for (const block of blocks) {
+    const count = countLinkLines(block.lines);
+    names += count.names;
+    summaries += count.summaries;
+  }
+  return { names, summaries };
 }
 
 function appendedSuffix(baseText: string, block: string): string {
@@ -215,7 +239,6 @@ interface ChildCandidate {
   entry: LmEntryNode;
   relation: string;
   direction: LmLinkDirection;
-  relationWeight: number;
   description: string;
   evidence: number;
 }
@@ -278,35 +301,17 @@ function rankChildren(candidates: readonly ChildCandidate[], queryText: string, 
   return [...inTurn(found), ...inTurn(rest)];
 }
 
-/** Drop a summary-only item that has no lines left: it would be an empty entry in the prompt. */
-function dropEmptySummaryOnly(parent: ParentPlanState, state: SummaryPlanState): void {
-  if (!parent.summaryOnly || parent.lines.length > 0) return;
-  const index = state.activated.indexOf(parent.item);
-  if (index >= 0) state.activated.splice(index, 1);
-  state.parents.delete(parent.ref);
-}
-
 function childEvidence(input: RelatedSummaryPlanInput, ref: string): number {
   const value = input.textEvidenceOf(ref);
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function restoreParentContent(parent: ParentPlanState, state: SummaryPlanState): void {
-  parent.item.tokens = parent.baseTokens;
-  if (parent.baseInjectedContent !== undefined) parent.item.injectedContent = parent.baseInjectedContent;
-  else delete parent.item.injectedContent;
-  parent.lines = [];
-  parent.appendedTokens = 0;
-  state.parents.delete(parent.ref);
-}
-
-function applyParentContent(parent: ParentPlanState, state: SummaryPlanState): void {
-  const block = renderBlock(parent.lines, parent.header);
-  const suffix = appendedSuffix(parent.baseText, block);
+/** Every line has a label, so a holder with lines always gets a block. */
+function applyParentContent(parent: ParentPlanState): void {
+  const suffix = appendedSuffix(parent.baseText, renderBlock(parent.lines, parent.header));
   parent.appendedTokens = textTokenCost(suffix);
   parent.item.tokens = parent.baseTokens + parent.appendedTokens;
-  if (block) parent.item.injectedContent = parent.baseText + suffix;
-  else restoreParentContent(parent, state);
+  parent.item.injectedContent = parent.baseText + suffix;
 }
 
 function refreshInfo(info: LmRelatedSummaryInfo, state: SummaryPlanState): void {
@@ -341,6 +346,31 @@ function asName(line: LmRelatedSummaryLine): LmRelatedSummaryLine {
 }
 
 /**
+ * Turn the summaries `shrink` picks into names: the link is still true, only the description goes. A line that already
+ * names 8 entries drops the summary instead, so a shrink never breaks the cap; a name already on the line takes no slot.
+ */
+function summariesToNames(
+  lines: readonly LmRelatedSummaryLine[],
+  shrink: (line: LmRelatedSummaryLine) => boolean,
+): LmRelatedSummaryLine[] {
+  const named = new Map<string, Set<string>>();
+  const namesOn = (line: LmRelatedSummaryLine) => {
+    const key = linkLineKey(line.relation, line.direction);
+    let names = named.get(key);
+    if (!names) named.set(key, (names = new Set()));
+    return names;
+  };
+  for (const line of lines) if (line.kind !== "summary") namesOn(line).add(line.name);
+  return lines.flatMap((line) => {
+    if (line.kind !== "summary" || !shrink(line)) return [line];
+    const names = namesOn(line);
+    if (!names.has(line.name) && names.size >= MAX_NAMES_PER_LINE) return [];
+    names.add(line.name);
+    return [asName(line)];
+  });
+}
+
+/**
  * Plan every entry's links block, once, within the reserve and each entry's remaining book budget. Entries go
  * strongest first (location, keyword, card, confirmed pull, loose pull), each with its names, then its summaries;
  * constants alone and loose picks come last, names only. The caller owns the append-only full-entry refill; this pass
@@ -352,7 +382,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     usedTokens: 0,
     parents: [],
   };
-  const state: SummaryPlanState = { parents: new Map(), activated: input.activated };
+  const state: SummaryPlanState = { parents: new Map() };
   PLAN_STATES.set(info, state);
   if (input.allocatedTokens <= 0) return info;
 
@@ -380,15 +410,16 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
 
   const activatedByRef = new Map(input.activated.map((item) => [item.entry.ref, item]));
   const activatedRefs = new Set(activatedByRef.keys());
-  // In the prompt: a selected entry, an active card's linked entry, or an active card or persona itself.
-  const inPrompt = (ref: string) =>
-    activatedRefs.has(ref) || cardParents.has(ref) || (entityNames.has(ref) && input.activeRefs.has(ref));
+  // In the prompt or the scene: a selected entry, an active card's linked entry (also one its needs held back: the card
+  // is still there), or an active card or persona itself.
+  const inPrompt = (ref: string) => activatedRefs.has(ref) || cardParents.has(ref) || entityNames.has(ref);
   // A card's linked entry and the card itself go by the card's name.
   const displayName = (ref: string) =>
     cleanName(cardParents.get(ref) ?? entityNames.get(ref) ?? input.entriesByRef.get(ref)?.name ?? "");
   const nameOrder = (a: RelatedSummaryAdjacencyLink, b: RelatedSummaryAdjacencyLink) =>
     (input.entriesByRef.get(a.neighborRef)?.order ?? 100) - (input.entriesByRef.get(b.neighborRef)?.order ?? 100) ||
-    displayName(a.neighborRef).localeCompare(displayName(b.neighborRef)) ||
+    // A fixed locale: the client and the server must sort names the same way.
+    displayName(a.neighborRef).localeCompare(displayName(b.neighborRef), "en") ||
     a.neighborRef.localeCompare(b.neighborRef);
   // The same gates as a summary: an upward name must not leak what a summary couldn't.
   const nameable = (ref: string) => {
@@ -466,7 +497,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
       baseText: holder.injectedContent ?? holder.entry.content,
       lines: [],
       appendedTokens: 0,
-      ...(fragment ? { summaryOnly: true, header: `${cardParents.get(ref)}'s links:` } : {}),
+      ...(fragment ? { summaryOnly: true, header: `${cleanName(cardParents.get(ref) ?? "")}'s links:` } : {}),
     };
     const bookId = holder.entry.lorebookId;
     const tryAdd = (line: LmRelatedSummaryLine): boolean => {
@@ -485,14 +516,15 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
       input.bookUsed.set(bookId, bookUsed + delta);
       return true;
     };
-    const namesOnLine = new Map<string, number>();
+    const namesOnLine = new Map<string, Set<string>>();
     const addName = (link: RelatedSummaryAdjacencyLink, kind: LmRelatedLineKind) => {
       const key = linkLineKey(link.relation, link.direction);
-      const count = namesOnLine.get(key) ?? 0;
+      const names = namesOnLine.get(key) ?? new Set<string>();
       const name = displayName(link.neighborRef);
-      if (count >= MAX_NAMES_PER_LINE || !name) return;
+      // Two entries with one name show it once, so the second takes no slot.
+      if (!name || (!names.has(name) && names.size >= MAX_NAMES_PER_LINE)) return;
       const line = { childRef: link.neighborRef, name, kind, relation: link.relation, direction: link.direction };
-      if (tryAdd(line)) namesOnLine.set(key, count + 1);
+      if (tryAdd(line)) namesOnLine.set(key, names.add(name));
     };
 
     // One line per neighbour: an old pair that stores two links shows the heavier relation.
@@ -514,8 +546,8 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
         if (!input.eligibleRefs.has(raw.neighborRef)) continue;
         const child = input.entriesByRef.get(raw.neighborRef);
         if (!child || child.ref === ref || pulledBy.has(child.ref)) continue;
-        // Full entries are already in the prompt; grouped children would spoil a mutex alternative.
-        if (input.activeRefs.has(child.ref) || child.group?.trim()) continue;
+        // Full entries and cards are already in the prompt; grouped children would spoil a mutex alternative.
+        if (input.activeRefs.has(child.ref) || inPrompt(child.ref) || child.group?.trim()) continue;
         // Secondary keys gate the full entry, not this one-line pointer (Ylli, 2026-12-04: Aprida's selective
         // sublocations got no line). An entry whose NOT-logic exclusion words are in the chat still stays out.
         if (input.selectiveExcludedRefs.has(child.ref)) continue;
@@ -527,7 +559,6 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
           entry: child,
           relation,
           direction: raw.direction,
-          relationWeight: relationWeight(relation),
           description,
           evidence: childEvidence(input, child.ref),
         };
@@ -575,7 +606,7 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     }
 
     if (parentState.lines.length === 0) continue;
-    applyParentContent(parentState, state);
+    applyParentContent(parentState);
     state.parents.set(ref, parentState);
     if (fragment) input.activated.push(holder);
   }
@@ -598,9 +629,7 @@ function childShrinks(state: SummaryPlanState, childRef: string): ParentShrink[]
   const shrinks: ParentShrink[] = [];
   for (const parent of state.parents.values()) {
     if (!parent.lines.some((line) => line.childRef === childRef && line.kind === "summary")) continue;
-    const lines = parent.lines.map((line) =>
-      line.childRef === childRef && line.kind === "summary" ? asName(line) : line,
-    );
+    const lines = summariesToNames(parent.lines, (line) => line.childRef === childRef);
     const block = renderBlock(lines, parent.header);
     const suffix = appendedSuffix(parent.baseText, block);
     const appendedTokens = textTokenCost(suffix);
@@ -645,10 +674,8 @@ export function shrinkRelatedSummaryChild(info: LmRelatedSummaryInfo, childRef: 
     parent.lines = shrink.lines;
     parent.appendedTokens = shrink.appendedTokens;
     parent.item.tokens = parent.baseTokens + shrink.appendedTokens;
-    if (shrink.block) parent.item.injectedContent = parent.baseText + shrink.suffix;
-    else if (parent.baseInjectedContent !== undefined) parent.item.injectedContent = parent.baseInjectedContent;
-    else delete parent.item.injectedContent;
-    dropEmptySummaryOnly(parent, state);
+    // Never empty: a summary becomes a name, or goes only from a line that already names 8.
+    parent.item.injectedContent = parent.baseText + shrink.suffix;
   }
   refreshInfo(info, state);
   return refundOf(shrinks);
@@ -716,14 +743,19 @@ export function finalizeRelatedSummaries(result: LmRetrievalResult, payload: LmG
   const activatedByRef = new Map(result.activated.map((item) => [item.entry.ref, item]));
   const active = activeRefsAfterStage2(result, payload);
   const rejected = new Set(result.summaryRejectedRefs ?? []);
-  const finalLine = (line: LmRelatedSummaryLine): LmRelatedSummaryLine | null => {
-    if (rejected.has(line.childRef)) return null;
-    if (line.kind === "in_prompt") return active.has(line.childRef) ? line : null;
-    const child = entriesByRef.get(line.childRef);
-    if (!child || child.group?.trim() || !needsSatisfied(child, active)) return null;
-    if (line.kind === "summary" && activatedByRef.has(child.ref)) return asName(line);
-    return line;
+  // A card's linked entry goes by the card's name, and the card stays in the scene when the gate turns its entry down.
+  const cardInScene = (ref: string) => {
+    const stub = entriesByRef.get(ref);
+    return Boolean(stub && representedEntityRefs(stub.relationships).some((entity) => active.has(entity.ref)));
   };
+  const keepLine = (line: LmRelatedSummaryLine): boolean => {
+    if (line.kind === "in_prompt") return active.has(line.childRef) || cardInScene(line.childRef);
+    const child = entriesByRef.get(line.childRef);
+    return Boolean(child && !rejected.has(child.ref) && !child.group?.trim() && needsSatisfied(child, active));
+  };
+  // A summary whose child is now in the prompt becomes a name.
+  const finalLines = (lines: readonly LmRelatedSummaryLine[]) =>
+    summariesToNames(lines.filter(keepLine), (line) => active.has(line.childRef));
 
   const replacements = new Map<string, LmRetrievalActivatedItem>();
   const removed = new Set<string>();
@@ -735,13 +767,8 @@ export function finalizeRelatedSummaries(result: LmRetrievalResult, payload: LmG
       changed = true;
       continue;
     }
-    let parentChanged = false;
-    const lines = parent.lines.flatMap((line) => {
-      const kept = finalLine(line);
-      if (kept !== line) parentChanged = true;
-      return kept ? [kept] : [];
-    });
-    if (!parentChanged) {
+    const lines = finalLines(parent.lines);
+    if (lines.length === parent.lines.length && lines.every((line, index) => line === parent.lines[index])) {
       nextParents.push({ ...parent, tokens: current.tokens });
       continue;
     }

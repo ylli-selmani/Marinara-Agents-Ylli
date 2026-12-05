@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import * as settingsHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { relatedSummarySettingsFromRecall } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/summary-settings.js";
-import { countLinkLines } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
+import { countBlockLinks } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
 import {
   cardStateFields,
   normalizeSheetOverrides,
@@ -1252,7 +1252,7 @@ async function settingsNavigationCases() {
     "./useFillHeight": { useFillHeight: ({ enabled }: { enabled: boolean }) => heightEnabled.push(enabled) },
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/retrieval.js": { simulateLorebookRetrieval },
-    "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js": { countLinkLines },
+    "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js": { countBlockLinks },
     "../../../../shared/src/features/agents/lorebook-manager/sheets.js": { cardStateFields },
   });
   const simulationProps = {

@@ -13,7 +13,7 @@ import type {
   LmRetrievalInput,
   LmCompendium,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { countLinkLines } from "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js";
+import { countBlockLinks } from "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js";
 import { fetchSettings, fetchSemanticScores, lmQueryKeys, type LmEntryPatch } from "./api";
 import { LmSelect } from "./LmSelect";
 import { useCompactViewport } from "./useCompactViewport";
@@ -249,7 +249,7 @@ export function SimulatePanel({
   };
 
   const budgetPercent = Math.min(100, Math.round((result.totalTokens / Math.max(1, result.tokenBudget)) * 100));
-  const linkLines = countLinkLines((result.relatedSummaries?.parents ?? []).flatMap((parent) => parent.lines));
+  const linkLines = countBlockLinks(result.relatedSummaries?.parents ?? []);
   const simulatedLinks = linksCountLabel(
     linkLines.names,
     linkLines.summaries,
@@ -544,9 +544,10 @@ export function SimulatePanel({
             {displayItems.map((plannedItem) => {
               const item = plannedItem.item;
               // An active card's linked entry with no current-state lines sends only its links (R1, R2).
-              const summaryOnly = result.relatedSummaries?.parents.some(
-                (parent) => parent.parentRef === item.entry.ref && parent.summaryOnly,
-              );
+              const block = result.relatedSummaries?.parents.find((parent) => parent.parentRef === item.entry.ref);
+              const summaryOnly = block?.summaryOnly;
+              // What goes before the links block: the entry text, or a card's state that replaces it.
+              const sentBase = block ? block.baseInjectedContent : item.injectedContent;
               return (
                 <div
                   key={item.entry.ref}
@@ -607,12 +608,10 @@ export function SimulatePanel({
                     </summary>
                     <pre className="whitespace-pre-wrap break-words text-xs">{plannedItem.content}</pre>
                   </details>
-                  {/* Card/persona state replaces the entry text: show it without opening the preview. Related summaries
-                      only append to the entry, and the preview above already holds them. */}
-                  {!summaryOnly &&
-                  item.injectedContent !== undefined &&
-                  (!item.entry.content || !item.injectedContent.startsWith(item.entry.content)) ? (
-                    <p className="whitespace-pre-wrap">Sends: {item.injectedContent}</p>
+                  {/* Card/persona state replaces the entry text: show it without opening the preview. The links block
+                      only follows it, and the preview above already holds it. */}
+                  {!summaryOnly && sentBase !== undefined && sentBase !== item.entry.content ? (
+                    <p className="whitespace-pre-wrap">Sends: {sentBase}</p>
                   ) : null}
                   <div className="flex flex-wrap gap-1">
                     {item.reasons.map((reason, idx) => {

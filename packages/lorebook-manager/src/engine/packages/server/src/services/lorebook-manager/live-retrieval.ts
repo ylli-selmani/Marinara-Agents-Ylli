@@ -15,6 +15,7 @@ import {
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import { relatedSummarySettingsFromRecall } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
 import {
+  countBlockLinks,
   countLinkLines,
   finalizeRelatedSummaries,
   renderLinksBlock,
@@ -335,8 +336,16 @@ export function toLiveRunRecord(
   totalMs?: number,
   plannedItems?: readonly LmPlannedPlacementItem[],
 ): LmLiveRunRecord {
-  const blocks = new Map((result.relatedSummaries?.parents ?? []).map((parent) => [parent.parentRef, parent] as const));
-  const turnLines = countLinkLines([...blocks.values()].flatMap((parent) => parent.lines));
+  // The items the run records: an outlet-only entry the placement left out sent no links either.
+  const recorded = plannedItems ? plannedItems.filter((p) => !p.omitted).map((p) => p.item) : result.activated;
+  const recordedRefs = new Set(recorded.map((item) => item.entry.ref));
+  const blocks = new Map(
+    (result.relatedSummaries?.parents ?? [])
+      .filter((parent) => recordedRefs.has(parent.parentRef))
+      .map((parent) => [parent.parentRef, parent] as const),
+  );
+  const turnLines = countBlockLinks([...blocks.values()]);
+  const turnLinkTokens = [...blocks.values()].reduce((sum, parent) => sum + parent.tokens - parent.baseTokens, 0);
   // The links block goes in apart from the text it follows: with names on nearly every entry, storing whole texts
   // again would multiply the run documents. A base that isn't the entry's content (a card's state) is kept.
   const sentText = (item: LmRetrievalResult["activated"][number]) => {
@@ -367,30 +376,28 @@ export function toLiveRunRecord(
       ? {
           linkNameCount: turnLines.names,
           relatedSummaryCount: turnLines.summaries,
-          relatedSummaryTokens: result.relatedSummaries.usedTokens,
+          relatedSummaryTokens: turnLinkTokens,
         }
       : {}),
-    activated: (plannedItems ? plannedItems.filter((p) => !p.omitted).map((p) => p.item) : result.activated).map(
-      (item) => {
-        const planned = plannedItems?.find((p) => p.item === item);
-        return {
-          ...(planned
-            ? {
-                slotLabel: planned.slotLabel,
-                outletName: planned.contribution.outletName,
-                groupTag: planned.contribution.groupTag,
-              }
-            : {}),
-          ref: item.entry.ref,
-          name: item.entry.name,
-          lorebookName: item.entry.lorebookName,
-          tier: item.tier,
-          ...sentText(item),
-          tokens: item.tokens,
-          reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
-        };
-      },
-    ),
+    activated: recorded.map((item) => {
+      const planned = plannedItems?.find((p) => p.item === item);
+      return {
+        ...(planned
+          ? {
+              slotLabel: planned.slotLabel,
+              outletName: planned.contribution.outletName,
+              groupTag: planned.contribution.groupTag,
+            }
+          : {}),
+        ref: item.entry.ref,
+        name: item.entry.name,
+        lorebookName: item.entry.lorebookName,
+        tier: item.tier,
+        ...sentText(item),
+        tokens: item.tokens,
+        reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
+      };
+    }),
     suppressedCount: result.suppressed.length,
     ...(skips.length > 0
       ? {

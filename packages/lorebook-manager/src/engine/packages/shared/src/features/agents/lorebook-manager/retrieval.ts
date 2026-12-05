@@ -1457,13 +1457,15 @@ export function simulateLorebookRetrieval(
       summarySettings.budgetMode === "reserved"
         ? summaryShare
         : Math.min(summaryShare, Math.max(0, budget - baseSelectedTokens));
-    // The active cards and persona by name: a link straight to one names it (R2).
+    // The active cards and persona by name: a link straight to one names it (R2). A card's linked entry its needs
+    // held back goes by the card's name too: the card is still in the scene.
     const entityNames = new Map<string, string>(
       [...activeCharSet].map((id): [string, string] => [`char:${id}`, cardNamesById.get(id) ?? id]),
     );
     if (activePersonaId) {
       entityNames.set(`persona:${activePersonaId}`, personaNamesById.get(activePersonaId) ?? activePersonaId);
     }
+    for (const [ref, cardName] of deferredCardSeeds) entityNames.set(ref, cardName);
     const plannedSummaries = planRelatedSummaries({
       activated,
       adjacency,

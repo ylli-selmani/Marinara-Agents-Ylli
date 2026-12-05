@@ -336,72 +336,97 @@ async function main() {
       reason,
       detail: `${reason} ${id}`,
     });
-    const record = toLiveRunRecord(
-      compendium,
-      {
-        durationMs: 3,
-        totalTokens: 100,
-        tokenBudget: 120,
-        activated: [
-          {
-            entry: { ...entryOf("hall"), content: "Hall." },
-            tier: "direct",
-            tokens: 60,
-            reasons: [],
-            injectedContent: "Hall.\n\nLinks:\n- Members: gate\n  - Guard: a guard.",
-          },
-          { entry: entryOf("gate"), tier: "direct", tokens: 40, reasons: [] },
-          {
-            entry: { ...entryOf("stub"), content: "STUB BODY." },
-            tier: "card",
-            tokens: 20,
-            reasons: [],
-            injectedContent: "Mina, current state:\nRole: Hero\n\nLinks:\n- Family: gate",
-          },
-        ],
-        suppressed: [
-          skipOf("cellar", "over_budget"),
-          skipOf("tower", "hop_limit"),
-          skipOf("crypt", "disabled"),
-          ...Array.from({ length: 31 }, (_, index) => skipOf(`room-${index}`, "over_budget")),
-        ],
-        relatedSummaries: {
-          allocatedTokens: 20,
-          usedTokens: 10,
-          parents: [
-            {
-              parentRef: "lore:hall",
-              baseTokens: 50,
-              tokens: 60,
-              lines: [
-                { childRef: "lore:gate", name: "gate", kind: "in_prompt", relation: "member_of", direction: "in" },
-                {
-                  childRef: "lore:guard",
-                  name: "Guard",
-                  kind: "summary",
-                  relation: "member_of",
-                  direction: "in",
-                  description: "a guard.",
-                },
-              ],
-            },
-            {
-              parentRef: "lore:stub",
-              baseTokens: 15,
-              baseInjectedContent: "Mina, current state:\nRole: Hero",
-              tokens: 20,
-              lines: [
-                { childRef: "lore:gate", name: "gate", kind: "in_prompt", relation: "family_of", direction: "both" },
-              ],
-            },
-          ],
+    const recordInput = {
+      durationMs: 3,
+      totalTokens: 100,
+      tokenBudget: 120,
+      activated: [
+        {
+          entry: { ...entryOf("hall"), content: "Hall." },
+          tier: "direct",
+          tokens: 60,
+          reasons: [],
+          injectedContent: "Hall.\n\nLinks:\n- Members: gate\n  - Guard: a guard.",
         },
-      } as unknown as Parameters<typeof toLiveRunRecord>[1],
-      new Date().toISOString(),
-    );
+        { entry: entryOf("gate"), tier: "direct", tokens: 40, reasons: [] },
+        {
+          entry: { ...entryOf("stub"), content: "STUB BODY." },
+          tier: "card",
+          tokens: 20,
+          reasons: [],
+          injectedContent: "Mina, current state:\nRole: Hero\n\nLinks:\n- Family: gate",
+        },
+      ],
+      suppressed: [
+        skipOf("cellar", "over_budget"),
+        skipOf("tower", "hop_limit"),
+        skipOf("crypt", "disabled"),
+        ...Array.from({ length: 31 }, (_, index) => skipOf(`room-${index}`, "over_budget")),
+      ],
+      relatedSummaries: {
+        allocatedTokens: 20,
+        usedTokens: 15,
+        parents: [
+          {
+            parentRef: "lore:hall",
+            baseTokens: 50,
+            tokens: 60,
+            lines: [
+              { childRef: "lore:gate", name: "gate", kind: "in_prompt", relation: "member_of", direction: "in" },
+              {
+                childRef: "lore:guard",
+                name: "Guard",
+                kind: "summary",
+                relation: "member_of",
+                direction: "in",
+                description: "a guard.",
+              },
+            ],
+          },
+          {
+            parentRef: "lore:stub",
+            baseTokens: 15,
+            baseInjectedContent: "Mina, current state:\nRole: Hero",
+            tokens: 20,
+            lines: [
+              { childRef: "lore:gate", name: "gate", kind: "in_prompt", relation: "family_of", direction: "both" },
+            ],
+          },
+        ],
+      },
+    } as unknown as Parameters<typeof toLiveRunRecord>[1];
+    const record = toLiveRunRecord(compendium, recordInput, new Date().toISOString());
     // R2: the links block is stored apart, counted as names and summaries; the entry's own text isn't stored again.
     const recordOf = (ref: string) => record.activated.find((item) => item.ref === ref);
-    assert.deepEqual([record.linkNameCount, record.relatedSummaryCount, record.relatedSummaryTokens], [2, 1, 10]);
+    assert.deepEqual([record.linkNameCount, record.relatedSummaryCount, record.relatedSummaryTokens], [2, 1, 15]);
+    // Neon R2 review: an outlet-only item the placement left out sent no links, so the run doesn't count its block.
+    const placed = toLiveRunRecord(
+      compendium,
+      recordInput,
+      new Date().toISOString(),
+      undefined,
+      null,
+      null,
+      undefined,
+      recordInput.activated.map(
+        (item) =>
+          ({
+            item,
+            omitted: item.entry.ref === "lore:stub",
+            slotLabel: "Lore",
+            contribution: { outletName: "Lore", groupTag: "" },
+          }) as unknown as NonNullable<Parameters<typeof toLiveRunRecord>[7]>[number],
+      ),
+    );
+    assert.deepEqual(
+      [placed.linkNameCount, placed.relatedSummaryCount, placed.relatedSummaryTokens],
+      [1, 1, 10],
+      "the stub's block isn't counted",
+    );
+    assert.deepEqual(
+      placed.activated.map((item) => item.ref),
+      ["lore:hall", "lore:gate"],
+    );
     assert.deepEqual(
       recordOf("lore:hall"),
       {

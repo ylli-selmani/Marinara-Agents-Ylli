@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import {
+  countLinkLines,
   finalizeRelatedSummaries,
   shrinkRelatedSummaryChild,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
@@ -1189,6 +1190,110 @@ function cardAndPersonaNames() {
   }
 }
 
+// Neon R2 review: a shrink never breaks the 8-name cap, and two entries with one name take one slot.
+function namesCapHoldsThroughShrinks() {
+  const rooms = Array.from({ length: 8 }, (_, index) =>
+    entry(`room${index}`, { name: `Room ${index}`, keys: [`room${index}`], relationships: { hub: "located_in" } }),
+  );
+  const cellar = entry("cellar", {
+    name: "Cellar",
+    keys: ["cellar"],
+    description: "A damp cellar.",
+    relationships: { hub: "located_in" },
+  });
+  const hub = entry("hub", { name: "Hub", keys: ["hub"] });
+  const entries = [hub, ...rooms, cellar];
+  const names = rooms.map((room) => room.name).join("; ");
+  const options = {
+    queryText: ["hub", ...rooms.map((room) => room.id)].join(" "),
+    tokenBudget: 2000,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  };
+  const base = run(entries, options);
+  assert.equal(
+    contentOf(base, "hub"),
+    `Body.\n\nLinks:\n- In it: ${names}\n  - Cellar: A damp cellar.`,
+    "precondition",
+  );
+
+  // The refill takes the cellar as a full entry: the line already names 8, so the summary goes instead.
+  const refilled = run(entries, options);
+  const refund = shrinkRelatedSummaryChild(refilled.relatedSummaries!, "lore:cellar");
+  assert.ok((refund?.tokens ?? 0) > 0, "the dropped summary is refunded");
+  assert.equal(contentOf(refilled, "hub"), `Body.\n\nLinks:\n- In it: ${names}`);
+  assert.equal(linesOf(refilled, "lore:hub").length, 8);
+
+  // Stage 2 the same way.
+  const cellarItem: LmRetrievalActivatedItem = {
+    entry: cellar,
+    tokens: estimateEntryTokens(cellar),
+    score: 1,
+    tier: "direct",
+    reasons: [],
+    viaRefs: [],
+  };
+  const after = finalizeRelatedSummaries({ ...base, activated: [...base.activated, cellarItem] }, payloadOf(entries));
+  assert.equal(contentOf(after, "hub"), `Body.\n\nLinks:\n- In it: ${names}`);
+  assert.equal(linesOf(after, "lore:hub").length, 8);
+  tokensAddUp(after, "tokens after the dropped summary");
+
+  // A second "Room 1" shows once and takes no slot, so Room 7 still fits; both entries stay on the line.
+  const twin = entry("twin", { name: "Room 1", keys: ["twin"], relationships: { hub: "located_in" } });
+  const twins = run([hub, ...rooms, twin], { ...options, queryText: `${options.queryText} twin` });
+  assert.equal(contentOf(twins, "hub"), `Body.\n\nLinks:\n- In it: ${names}`);
+  assert.equal(linesOf(twins, "lore:hub", "in_prompt").length, 9);
+  const twinLines = twins.relatedSummaries?.parents.find((parent) => parent.parentRef === "lore:hub")?.lines ?? [];
+  assert.deepEqual(countLinkLines(twinLines), { names: 8, summaries: 0 }, "names count as the prompt shows them");
+}
+
+// Neon R2 review: a card stays in the scene when Stage 2 turns its linked entry down or its needs hold the entry back,
+// so links to it keep the card's name.
+function cardNameOutlivesItsEntry() {
+  const rival = entry("rival", { name: "Rival", keys: ["rival"], relationships: { "char:ochaco": "rival_of" } });
+  const stub = (relationships: Record<string, string> = {}) =>
+    entry("stub", {
+      name: "Ochaco entry",
+      keys: [],
+      content: "STUB",
+      relationships: { "char:ochaco": "represents", ...relationships },
+    });
+  const ochaco = castNode("character", "ochaco", "Ochaco");
+  const options = {
+    queryText: "rival",
+    tokenBudget: 400,
+    activeCharacterIds: ["ochaco"],
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  };
+  const entries = [rival, stub(), ochaco];
+  const base = run(entries, options);
+  assert.equal(contentOf(base, "rival"), "Body.\n\nLinks:\n- Rivals: Ochaco", "precondition");
+  const gated = finalizeRelatedSummaries(
+    {
+      ...base,
+      activated: base.activated.filter((item) => item.entry.ref !== "lore:stub"),
+      summaryRejectedRefs: ["lore:stub"],
+    },
+    payloadOf(entries),
+  );
+  assert.equal(
+    contentOf(gated, "rival"),
+    "Body.\n\nLinks:\n- Rivals: Ochaco",
+    "the gate turned the entry down, not the card",
+  );
+  tokensAddUp(gated, "tokens after the rejected linked entry");
+
+  const heldEntries = [rival, stub({ guard: "needs" }), entry("guard"), ochaco];
+  const held = run(heldEntries, options);
+  assert.ok(!held.activated.some((item) => item.entry.ref === "lore:stub"), "precondition: needs held the entry back");
+  assert.equal(contentOf(held, "rival"), "Body.\n\nLinks:\n- Rivals: Ochaco");
+  assert.equal(finalizeRelatedSummaries(held, payloadOf(heldEntries)), held, "and Stage 2 keeps the name");
+
+  // A fragment's header is a name like any other: collapsed and cut.
+  const spaced = run([rival, stub(), castNode("character", "ochaco", "Ochaco\n  Uraraka")], options);
+  assert.equal(contentOf(spaced, "stub"), "Ochaco Uraraka's links:\n- Rivals: Rival");
+}
+
 function main() {
   activeCardFamily();
   reviewEdgeCases();
@@ -1215,6 +1320,8 @@ function main() {
   eightNamesPerLine();
   upwardNames();
   cardAndPersonaNames();
+  namesCapHoldsThroughShrinks();
+  cardNameOutlivesItsEntry();
   console.log("lorebook-manager-related-summaries regression passed");
 }
 

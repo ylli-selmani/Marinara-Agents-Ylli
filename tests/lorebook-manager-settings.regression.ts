@@ -248,6 +248,9 @@ function pureHelpers() {
   assert.equal(pinned.recall.maxTextHits, 4, "Recall overrides remain independent of the world snapshot");
   // Include character context is on by default, and a Compendium from before it follows the default (round 5).
   assert.equal(DEFAULT_RECALL_SETTINGS.meaningIncludeReplies, true);
+  // A lorebook's own budget is off by default (Ylli, 2026-12-05); a Compendium that set it keeps its value.
+  assert.equal(DEFAULT_RECALL_SETTINGS.respectBookBudgets, false);
+  assert.equal(normalizeRecallSettings({ respectBookBudgets: true }).respectBookBudgets, true);
   assert.equal(
     migrateLegacyRetrievalSettings({ tokenBudget: 4000, semanticEnabled: true }).overrides.recall
       ?.meaningIncludeReplies,

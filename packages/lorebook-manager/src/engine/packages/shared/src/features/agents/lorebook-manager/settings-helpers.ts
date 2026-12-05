@@ -54,7 +54,9 @@ export const DEFAULT_RECALL_SETTINGS: Readonly<LmRecallSettings> = Object.freeze
   queryMessageCount: 2,
   maxOneHop: 6,
   maxTextHits: 5,
-  respectBookBudgets: true,
+  // Off (Ylli, 2026-12-05): lorebooks imported with cards often carry small budgets (500, 1,500) that starve recall,
+  // and the Compendium has its own budget.
+  respectBookBudgets: false,
   semanticEnabled: false,
   semanticThreshold: 0.15,
   meaningIncludeReplies: true,

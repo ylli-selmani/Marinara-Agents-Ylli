@@ -87,8 +87,11 @@ const WEAVER_RELATIONS = WEAVER_RELATION_DEFS.map((relation) => relation.value);
 const SYMMETRIC_WEAVER_RELATIONS = new Set(
   WEAVER_RELATION_DEFS.filter((relation) => relation.bucket === "lateral").map((relation) => relation.value),
 );
-/** Relations that form a ladder: a link goes to the closest rung, never one the entry already reaches through it. */
-const LADDER_RELATIONS = new Set(["is_a", "member_of", "located_in"]);
+/**
+ * Relations that form a ladder: a link goes to the closest rung, never one the entry already reaches through it. Not
+ * `member_of`: a guard may be a member of the Watch and of the Order it answers to (R1 slice 6).
+ */
+const LADDER_RELATIONS = new Set(["is_a", "located_in"]);
 /** Tries for a summary before an entry is left as it is, so a model that keeps skipping one can't hold the queue. */
 const MAX_SUMMARY_TRIES = 2;
 const FIELD_STOPWORDS = new Set("a an the of and or in on at to for with by from is was".split(" "));
@@ -1202,7 +1205,7 @@ export async function runScribeWeaver(
   }
 
   function collectLinks(items: unknown[]) {
-    // Ladders (is_a, member_of, located_in): a target the entry already reaches through a lower rung is dropped.
+    // Ladders (is_a, located_in): a target the entry already reaches through a lower rung is dropped.
     // Stored links, plus this item's own suggestions while its ladder is checked (`pending`), so a shortcut beside a
     // rung suggested in the same answer is caught either way round.
     let pending: Array<{ fromRef: string; ref: string; relation: string }> = [];
@@ -1218,8 +1221,9 @@ export async function runScribeWeaver(
           : [];
       return [...stored, ...pending.filter((link) => link.fromRef === ref)];
     };
-    const reaches = (fromRef: string, relation: string, targetRef: string): boolean => {
-      const seen = new Set([fromRef]);
+    /** Whether `fromRef` climbs to `targetRef` along `relation` without passing through `avoidRef`. */
+    const reaches = (fromRef: string, relation: string, targetRef: string, avoidRef: string): boolean => {
+      const seen = new Set([fromRef, avoidRef]);
       const queue = [fromRef];
       while (queue.length > 0) {
         for (const link of linksOf(queue.shift()!)) {
@@ -1310,7 +1314,8 @@ export async function runScribeWeaver(
         const rungs = linksOf(fromRef!)
           .filter((other) => other.relation === link.relation)
           .map((other) => other.ref);
-        const lower = rungs.find((ref) => ref !== toRef && reaches(ref, link.relation, toRef!));
+        // Judged without the link in question: a rung that only reaches the target back through this entry isn't one.
+        const lower = rungs.find((ref) => ref !== toRef && reaches(ref, link.relation, toRef!, fromRef!));
         if (lower) skipped.push({ name: link.label, why: `already under ${nameOf(lower)}` });
         return !lower;
       });

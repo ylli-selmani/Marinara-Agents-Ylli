@@ -554,6 +554,11 @@ async function storeAndLivePath() {
     );
     assert.match(composePrompt("weaver", { weaver: "Use:\n{{relations}}" }), /Use:\n- is_a: /, "variables filled");
     assert.ok(!composePrompt("loresmith").includes("{{"), "the built-in prompts have no unfilled variables");
+    // R1 slice 6: the Weaver hears the one-link-per-pair rule and where leads and places point.
+    const weaverPrompt = composePrompt("weaver");
+    for (const hint of ["Two entries hold one link", "pick the main one", "leads goes from the person", "is near"]) {
+      assert.ok(weaverPrompt.includes(hint), `the Weaver prompt says "${hint}"`);
+    }
 
     const withSheets = await saveSettings(documents, {
       sheets: { character: [" Rank ", "rank", "", "Role"], location: ["Region"], cardState: ["Status", "Mood"] },

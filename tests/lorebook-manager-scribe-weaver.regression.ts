@@ -1908,6 +1908,61 @@ ${content}`)
       { key: "rk-district", relation: "located_in", name: "District", direction: "in" },
     ]);
 
+    // R1 slice 6: member_of is no ladder (a guard serves the Watch and is sworn to the Order above it too), and a
+    // shortcut is never judged through the link in question: in a located_in loop, the Quarter reaches the City only
+    // back through the Harbor's own new link, so it is no lower rung.
+    books.push({
+      id: "watch-book",
+      data: { name: "Watch lore", category: "world" },
+      entries: [
+        { ...place("wt-order", "Order", "The Order commands the Watch."), tag: "faction" },
+        {
+          ...place("wt-watch", "Watch", "The Watch answers to the Order.", {
+            relationships: { "wt-order": "member_of" },
+          }),
+          tag: "faction",
+        },
+        {
+          ...place("wt-guard", "Guard", "The Guard serves the Watch and is sworn to the Order.", {
+            relationships: { "wt-watch": "member_of" },
+          }),
+          tag: "character",
+        },
+        place("wt-city", "City", "The City is a great port."),
+        place("wt-quarter", "Quarter", "The Quarter lies in the Harbor.", {
+          relationships: { "wt-harbor": "located_in" },
+        }),
+        place("wt-harbor", "Harbor", "The Harbor lies in the Quarter, in the City.", {
+          relationships: { "wt-quarter": "located_in" },
+        }),
+      ],
+    });
+    const watchWorld = await createCompendium(documents, { name: "Watch lore", lorebookIds: ["watch-book"] });
+    answer = (prompt) => {
+      if (!isLinks(prompt)) {
+        return JSON.stringify({ entries: [...prompt.matchAll(/\[(e\d+)\] /g)].map((match) => ({ id: match[1] })) });
+      }
+      const t = (name: string) => new RegExp(`- (t\\d+) ${name} `).exec(prompt)?.[1] ?? "t?";
+      const linksFor = (own: string, relation: string, to: string) =>
+        prompt.includes(`] ${own}\n`)
+          ? [{ id: shortId(prompt, own), links: [{ from: shortId(prompt, own), relation, to: t(to) }] }]
+          : [];
+      return JSON.stringify({
+        entries: [...linksFor("Guard", "member_of", "Order"), ...linksFor("Harbor", "located_in", "City")],
+      });
+    };
+    const watchRun = await runScribeWeaver(watchWorld.id);
+    assert.equal(watchRun.status, "done");
+    const watchSkipped = watchRun.run!.skipped.map(({ name, why }) => `${name}: ${why}`);
+    assert.ok(!watchSkipped.some((line) => line.includes("already under")), watchSkipped.join("; "));
+    const watchPending = await listProposals(documents, "pending");
+    assert.deepEqual(watchPending.find((p) => p.targetEntryId === "wt-guard")?.patch.addLinks, [
+      { key: "wt-order", relation: "member_of", name: "Order" },
+    ]);
+    assert.deepEqual(watchPending.find((p) => p.targetEntryId === "wt-harbor")?.patch.addLinks, [
+      { key: "wt-city", relation: "located_in", name: "City" },
+    ]);
+
     // No cap on links per entry (D3b-6): a hub keeps every grounded link the answer names.
     const members = ["Ada", "Bram", "Cole", "Dora", "Esk"];
     books.push({

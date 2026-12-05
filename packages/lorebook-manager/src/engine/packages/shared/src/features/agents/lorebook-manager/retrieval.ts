@@ -314,6 +314,23 @@ function findMatchingKey(entry: LmEntryNode, text: string): string | null {
   return matchedPrimary;
 }
 
+/** Places the World State's location brings in at most, the most specific first. */
+const MAX_LOCATION_PLACES = 3;
+const LOCATION_MATCH = { matchWholeWords: true, caseSensitive: false, useRegex: false } as const;
+
+/**
+ * How the World State's location names a place: by the entry's name, or by a key whose secondary keys hold too, read
+ * like a keyword hit against the location text (Ylli, 2026-12-05: every Aprida place has the key "Aprida" plus a
+ * second key, and "Aprida — western paddock hollow" pulled them all in). Returns the longest name or key that
+ * matched, so the most specific places can go first.
+ */
+function locationMatch(entry: LmEntryNode, text: string): string | null {
+  const said = (token: string) => tokenMatchesText(token, text, LOCATION_MATCH);
+  const matched = [entry.name.trim()].filter(said);
+  if (findMatchingKey({ ...entry, ...LOCATION_MATCH }, text)) matched.push(...entry.keys.filter(said));
+  return matched.reduce<string | null>((best, token) => (!best || token.length > best.length ? token : best), null);
+}
+
 /** A NOT-logic selective entry whose exclusion words are in the text ("notAny": any of them, "notAll": all of them). */
 function selectiveExclusionHit(entry: LmEntryNode, text: string): boolean {
   if (!entry.selective || entry.secondaryKeys.length === 0) return false;
@@ -337,11 +354,9 @@ function findPrimedSecondaryKey(entry: LmEntryNode, text: string): string | null
   if (!text.trim() || entry.secondaryKeys.length === 0) return null;
   const logic = entry.selectiveLogic ?? "andAny";
   if (logic === "notAny" || logic === "notAll") return null;
-  const opts = {
-    caseSensitive: entry.caseSensitive,
-    matchWholeWords: entry.matchWholeWords,
-    useRegex: entry.useRegex,
-  };
+  // Whole words whatever the entry says: a secondary key alone is a low bar, and an imported "st" (whole words off)
+  // fired inside "west" every turn (Ylli, 2026-12-05). Keyword hits keep the entry's own setting.
+  const opts = { caseSensitive: entry.caseSensitive, matchWholeWords: true, useRegex: entry.useRegex };
   const matchedSecondary = entry.secondaryKeys.filter((key) => tokenMatchesText(key, text, opts));
   if (logic === "andAll") {
     return matchedSecondary.length === entry.secondaryKeys.length ? (matchedSecondary[0] ?? null) : null;
@@ -725,6 +740,24 @@ export function simulateLorebookRetrieval(
   };
   const directCandidates = new Map<string, DirectCandidate>();
 
+  // The places the location text names, most specific (longest match) first, at most 3. Places the map links to the
+  // current location come in on their own and take no slot.
+  const locationPlaces = new Set<string>();
+  if (locationQuery) {
+    const hits = eligibleEntries.flatMap((entry) => {
+      const place = entry.family === "location" || entry.secondaryFamilies.includes("location");
+      const token = place && !linkedToCurrentLocation(entry) ? locationMatch(entry, locationQuery) : null;
+      return token ? [{ entry, token }] : [];
+    });
+    hits.sort(
+      (a, b) =>
+        b.token.length - a.token.length ||
+        (a.entry.order ?? 100) - (b.entry.order ?? 100) ||
+        a.entry.ref.localeCompare(b.entry.ref),
+    );
+    for (const hit of hits.slice(0, MAX_LOCATION_PLACES)) locationPlaces.add(hit.entry.ref);
+  }
+
   for (const entry of eligibleEntries) {
     const reasons: LmRetrievalReason[] = [];
     let score = 0;
@@ -754,13 +787,7 @@ export function simulateLorebookRetrieval(
         detail: locationQuery ? `Linked to the current location "${locationQuery}"` : "Linked to the current location",
         score: 12,
       });
-    } else if (
-      locationQuery &&
-      (entry.family === "location" || entry.secondaryFamilies.includes("location")) &&
-      [entry.name, ...entry.keys].some((tok) =>
-        tokenMatchesText(tok, locationQuery, { matchWholeWords: true, caseSensitive: false }),
-      )
-    ) {
+    } else if (locationPlaces.has(entry.ref)) {
       tier ??= "direct";
       matchedLocation = true;
       score += 12;

@@ -2020,6 +2020,72 @@ assert.ok(
   );
 }
 
+// R3 S2 (Ylli, 2026-12-05): the World State reads a place's keys like a keyword hit, so its secondary keys must hold
+// too ("Aprida" alone pulled every Aprida place), and brings at most 3 places, the longest match first.
+{
+  const template = simNodes.find((node) => node.ref === "lore:class1a") as LmEntryNode;
+  const place = (id: string, name: string, patch: Partial<LmEntryNode> = {}): LmEntryNode => ({
+    ...template,
+    ref: `lore:${id}`,
+    id,
+    name,
+    keys: [name],
+    selective: false,
+    secondaryKeys: [],
+    content: `${name}.`,
+    tag: "location",
+    family: "location",
+    relationships: {},
+    ...patch,
+  });
+  const selective = (keys: string[], second: string) =>
+    ({ keys, selective: true, selectiveLogic: "andAny", secondaryKeys: [second] }) as const;
+  const nodes = [
+    place("aprida", "Aprida"),
+    place("market", "Aprida - Market District", selective(["Aprida", "Market District"], "Market")),
+    place("tavern", "Aprida - Tavern", selective(["Aprida"], "Tavern")),
+    place("gate", "West Gate"),
+    place("paddock", "Paddock"),
+    place("hollow", "Hollow"),
+  ];
+  const placesAt = (activeLocationText: string) =>
+    simulateLorebookRetrieval(
+      { ...simPayload, nodes },
+      { queryText: "They walk on.", activeLocationText, activeCharacterIds: [], tokenBudget: 2000, maxOneHop: 0 },
+    )
+      .activated.filter((item) => item.reasons.some((reason) => reason.kind === "location"))
+      .map((item) => item.entry.ref);
+  assert.deepEqual(placesAt("Aprida — the road out of town"), ["lore:aprida"], "a key alone needs its second key");
+  assert.deepEqual(
+    placesAt("Market District, Aprida").sort(),
+    ["lore:aprida", "lore:market"],
+    "a key with its second key matches",
+  );
+  assert.deepEqual(
+    placesAt("Aprida Tavern by the West Gate, paddock hollow").sort(),
+    ["lore:aprida", "lore:gate", "lore:paddock"],
+    "at most 3 places, the longest match first, then the ref",
+  );
+
+  // R3 S3: a primed entry's secondary key alone fires it only as a whole word, whatever the entry's own setting
+  // (Halfling Street's imported "st" fired inside "west").
+  const quarter = place("quarter", "Halfling Quarter", { tag: "lore", family: "lore" });
+  const street = place("street", "Halfling Street", {
+    ...selective(["Halfling Street"], "st"),
+    matchWholeWords: false,
+    tag: "lore",
+    family: "lore",
+    relationships: { quarter: "located_in" },
+  });
+  const streetFires = (queryText: string) =>
+    simulateLorebookRetrieval(
+      { ...simPayload, nodes: [quarter, street] },
+      { queryText, activeCharacterIds: [], tokenBudget: 2000, maxOneHop: 0 },
+    ).activated.some((item) => item.entry.ref === "lore:street");
+  assert.equal(streetFires("Halfling Quarter, out by the west fence."), false, "no part-word hit");
+  assert.equal(streetFires("Halfling Quarter, on Mill St today."), true, "a whole word still fires it");
+}
+
 const tightBudgetRes = simulateLorebookRetrieval(simPayload, {
   queryText: "We meet Class 1-A before the Overhaul mission.",
   activeCharacterIds: ["izuku"],

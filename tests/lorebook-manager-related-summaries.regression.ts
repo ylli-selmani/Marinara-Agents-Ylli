@@ -1,7 +1,7 @@
 /**
  * The links block under injected entries (R2) and its related summaries: off parity, the reserved/leftover budget
- * split, the append-only refill, names on both ends of a link, upward names and their gates, and the Stage 2
- * finalizer's shrink-or-remove contract. The fixtures drive the real `simulateLorebookRetrieval`; no packing or
+ * split, the append-only refill, names on both ends of a link, upward names and their gates, the Stage 2
+ * finalizer's shrink-or-remove contract, and R3's names for the rest with the names' own share. The fixtures drive the real `simulateLorebookRetrieval`; no packing or
  * formatting logic is copied into the test.
  */
 import assert from "node:assert/strict";
@@ -118,13 +118,16 @@ function offIsExact() {
   const off = run(entries, { queryText: "anchor" });
   const disabled = run(entries, {
     queryText: "anchor",
-    relatedSummaries: summarySettings({ budgetPercent: 0 }),
+    relatedSummaries: summarySettings({ budgetPercent: 0, namesBudgetPercent: 0 }),
   });
-  assert.deepEqual(withoutDuration(disabled), withoutDuration(off), "a 0% share is the run without summaries");
+  assert.deepEqual(withoutDuration(disabled), withoutDuration(off), "both shares at 0% are the run without links");
   assert.equal("relatedSummaries" in off, false, "off adds no result field");
   assert.equal(finalizeRelatedSummaries(off, payloadOf(entries)), off, "the finalizer is identity when off");
   assert.ok(off.activated.some((item) => item.entry.ref === "lore:anchor"));
-  assert.equal(contentOf(off, "anchor"), undefined, "0% turns the names off too");
+  assert.equal(contentOf(disabled, "anchor"), undefined, "both at 0%: no block");
+  // R3: the names have their own share, so summaries at 0% leave them.
+  const namesOnly = run(entries, { queryText: "anchor", relatedSummaries: summarySettings({ budgetPercent: 0 }) });
+  assert.equal(contentOf(namesOnly, "anchor"), "Body.\n\nLinks:\n- In it: lighthouse", "the name, no summary");
 }
 
 function unusedReserveIsRefunded() {
@@ -395,10 +398,8 @@ function stubPlaceholderIsNoSummary() {
   const content = contentOf(result, "anchor") ?? "";
   assert.match(content, /- Dock: Wooden piers\./u);
   assert.ok(!content.includes("Linked lore entry"), "a placeholder is not a summary");
-  assert.ok(
-    !result.relatedSummaries?.parents.some((parent) => parent.lines.some((line) => line.childRef === "lore:wren")),
-    "the stub gets no line",
-  );
+  assert.ok(!summaryLinesOf(result, "lore:anchor").includes("lore:wren"), "the stub gets no summary");
+  assert.deepEqual(linesOf(result, "lore:anchor", "pointer"), ["lore:wren"], "only its name (R3)");
 }
 
 function finalizerRemovesLostParentAndShrinksFullChild() {
@@ -543,7 +544,12 @@ function constantsAloneDoNotSeed() {
   assert.ok(!has(quiet, "cosmos"), "a constant alone pulls no 1-hop neighbour");
   assert.ok(!has(quiet, "dock"), "a constant alone primes no secondary keys");
   assert.deepEqual(summaryLinesOf(quiet, "lore:realm"), [], "a constant alone carries no related summaries");
-  assert.equal(contentOf(quiet, "realm"), "Body.\n\nLinks:\n- Part of: cosmos", "it still names its own whole");
+  assert.match(contentOf(quiet, "realm") ?? "", /^Body\.\n\nLinks:\n- Part of: cosmos\n- In it: /u, "its whole first");
+  assert.deepEqual(
+    linesOf(quiet, "lore:realm", "pointer").sort(),
+    ["lore:dock", "lore:lands"],
+    "then the rest by name",
+  );
 
   const named = run(entries, { ...options, queryText: "back in the realm, by the harbor" });
   assert.ok(has(named, "cosmos"), "named this turn, it pulls like any entry");
@@ -581,12 +587,9 @@ function deterministicMultiParentDedup() {
   assert.deepEqual(withoutDuration(first), withoutDuration(second));
   const info = first.relatedSummaries;
   assert.ok(info);
-  assert.deepEqual(
-    info.parents.map((parent) => parent.parentRef),
-    ["lore:alpha"],
-  );
-  assert.equal(info.parents[0]!.lines.length, 1);
-  assert.equal(info.parents[0]!.lines[0]!.childRef, "lore:shared");
+  assert.deepEqual(summaryLinesOf(first, "lore:alpha"), ["lore:shared"], "described once, under the stronger parent");
+  assert.deepEqual(summaryLinesOf(first, "lore:beta"), []);
+  assert.deepEqual(linesOf(first, "lore:beta", "pointer"), ["lore:shared"], "the other one names it (R3)");
 }
 
 function summaryRefsDoNotOpenNeedsGates() {
@@ -661,7 +664,12 @@ function pulledParents() {
   });
   assert.ok(dropped.suppressed.some((item) => item.entry.ref === "lore:seed" && item.reason === "over_budget"));
   assert.ok(dropped.activated.some((item) => item.entry.ref === "lore:hall"));
-  assert.deepEqual(linesOf(dropped, "lore:hall").sort(), ["lore:m0", "lore:m1"], "a budget-dropped seed isn't listed");
+  assert.deepEqual(
+    summaryLinesOf(dropped, "lore:hall").sort(),
+    ["lore:m0", "lore:m1"],
+    "a dropped seed isn't described",
+  );
+  assert.deepEqual(linesOf(dropped, "lore:hall", "pointer"), ["lore:seed"], "only named, like any other link (R3)");
 
   // A child shared by a keyword parent and a pulled one goes under the keyword parent.
   const shared = [
@@ -932,10 +940,15 @@ function activeCardFamily() {
   assert.match(sheetContent, /- Mother: Mina's mother\./u);
   assert.equal(sheet.relatedSummaries?.parents.find((p) => p.parentRef === "lore:stub")?.summaryOnly, undefined);
 
-  // A 0% share (the only off switch since the toggle went): the stub stays suppressed and the family is gone.
-  const off = runCard(variants[1]!.entries, { relatedSummaries: summarySettings({ budgetPercent: 0 }) });
+  // Both shares at 0% (the off switch since R3): the stub stays suppressed and the family is gone.
+  const off = runCard(variants[1]!.entries, {
+    relatedSummaries: summarySettings({ budgetPercent: 0, namesBudgetPercent: 0 }),
+  });
   assert.ok(!fragmentOf(off));
   assert.equal(off.suppressed.find((item) => item.entry.ref === "lore:stub")?.reason, "excluded_by_card");
+  // Summaries at 0% alone: the family is named, not described.
+  const namesOnly = runCard(variants[1]!.entries, { relatedSummaries: summarySettings({ budgetPercent: 0 }) });
+  assert.equal(fragmentOf(namesOnly)?.injectedContent, "Mina's links:\n- Owns: Jacket\n- Family: Mother");
 
   // A linked entry without a card filter that nothing matched gets the fragment too.
   const open = runCard([
@@ -955,6 +968,16 @@ function activeCardFamily() {
   shrinkRelatedSummaryChild(solo.relatedSummaries!, "lore:mother");
   assert.equal(fragmentOf(solo)?.injectedContent, "Mina's links:\n- Family: Mother");
   assert.deepEqual(linesOf(solo, "lore:stub", "in_prompt"), ["lore:mother"]);
+  // R3, names off: the summary goes instead, and the fragment it was the last line of leaves with it.
+  const silent = runCard([stub({ mother: "family_of" }), mother()], {
+    relatedSummaries: summarySettings({ budgetPercent: 50, namesBudgetPercent: 0 }),
+  });
+  assert.equal(fragmentOf(silent)?.injectedContent, "Mina's links:\n- Family:\n  - Mother: Mina's mother.");
+  const silentTokens = fragmentOf(silent)?.tokens ?? 0;
+  const silentRefund = shrinkRelatedSummaryChild(silent.relatedSummaries!, "lore:mother");
+  assert.ok(!fragmentOf(silent), "the emptied fragment leaves");
+  assert.ok(silentTokens > 0 && silentRefund?.tokens === silentTokens, "its whole block is refunded");
+  assert.deepEqual(silent.relatedSummaries?.parents, [], "and its block");
   // The fragment leaves with its last line after Stage 2.
   const lateEntries = [stub({ mother: "family_of" }), mother(), jacket];
   const late = runCard(lateEntries);
@@ -1050,7 +1073,7 @@ function lineOrderAndWording() {
   const result = run(entries, {
     queryText: "keep realm room lord magic town rumor foe friend guard-a guard-b",
     tokenBudget: 800,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 25, namesBudgetPercent: 25 }),
   });
   assert.equal(
     contentOf(result, "keep"),
@@ -1185,9 +1208,12 @@ function cardAndPersonaNames() {
   assert.equal(finalizeRelatedSummaries(active, payloadOf(entries)), active, "active cards stay named after Stage 2");
 
   const inactive = run(entries, options);
-  for (const id of ["friend", "jacket", "letter", "rival"]) {
+  for (const id of ["friend", "jacket", "letter"]) {
     assert.equal(contentOf(inactive, id), undefined, `${id}: an inactive card is not named`);
   }
+  // R1: a card link is a link to its linked entry, so an inactive card's entry is named by its own name (R3).
+  assert.equal(contentOf(inactive, "rival"), "Body.\n\nLinks:\n- Rivals: Ochaco entry");
+  assert.deepEqual(linesOf(inactive, "lore:rival", "pointer"), ["lore:stub"]);
 }
 
 // Neon R2 review: a shrink never breaks the 8-name cap, and two entries with one name take one slot.
@@ -1294,6 +1320,242 @@ function cardNameOutlivesItsEntry() {
   assert.equal(contentOf(spaced, "stub"), "Ochaco Uraraka's links:\n- Rivals: Rival");
 }
 
+/** R3: every other linked entry gets its name, whatever its relation, behind the summary gates; 8 per line, rotating. */
+function namesForTheRest() {
+  const human = entry("human", { name: "Human", keys: ["human"] });
+  const examples = Array.from({ length: 10 }, (_, index) =>
+    entry(`h${index}`, { name: `Person ${index}`, keys: [`person${index}`], relationships: { human: "is_a" } }),
+  );
+  // Is a isn't ticked, so nothing is described: every example is a name, descriptions or not.
+  const options = {
+    tokenBudget: 4000,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetPercent: 25, optionalRelations: [] }),
+  };
+  const turn = (queryText: string, entries = [human, ...examples]) => run(entries, { ...options, queryText });
+  const first = turn("A human walks in.");
+  const named = linesOf(first, "lore:human", "pointer");
+  assert.equal(named.length, 8, "8 names per line");
+  assert.match(
+    contentOf(first, "human") ?? "",
+    /^Body\.\n\nLinks:\n- Of this kind: Person \d/u,
+    "is_a in reads Of this kind",
+  );
+  assert.deepEqual(linesOf(turn("A human walks in."), "lore:human", "pointer"), named, "the same text, the same names");
+  const others = ["The human sits.", "Rain on the human.", "A human laughs.", "The human again."].map((queryText) =>
+    linesOf(turn(queryText), "lore:human", "pointer").join(),
+  );
+  assert.ok(
+    others.some((names) => names !== named.join()),
+    "another turn shows others",
+  );
+
+  // A text find goes first: Person 9's key is in the chat, but it is too big to come in.
+  const big = examples.map((item) => (item.id === "h9" ? { ...item, content: "x".repeat(20000) } : item));
+  const found = turn("A human, and person9 too.", [human, ...big]);
+  assert.ok(
+    found.suppressed.some((item) => item.entry.ref === "lore:h9"),
+    "precondition: Person 9 is left out",
+  );
+  assert.equal(linesOf(found, "lore:human", "pointer")[0], "lore:h9", "the text find first");
+
+  // The summary gates hold for names.
+  const open = entry("open", { name: "Open", relationships: { human: "is_a" } });
+  const gated = [
+    entry("grouped", { group: "pick", relationships: { human: "is_a" } }),
+    entry("disabled", { enabled: false, relationships: { human: "is_a" } }),
+    entry("needy", { relationships: { human: "is_a", guard: "needs" } }),
+    entry("hidden", {
+      selective: true,
+      selectiveLogic: "notAny",
+      secondaryKeys: ["spoiler"],
+      relationships: { human: "is_a" },
+    }),
+    entry("guard"),
+  ];
+  const gates = turn("A human and a spoiler.", [human, open, ...gated]);
+  assert.deepEqual(linesOf(gates, "lore:human", "pointer"), ["lore:open"], "grouped, disabled, needs, NOT-logic: out");
+  // Stage 2 takes the name of an entry it turned down.
+  const gatesPayload = payloadOf([human, open, ...gated]);
+  assert.equal(finalizeRelatedSummaries(gates, gatesPayload), gates, "Stage 2 keeps a name");
+  const rejected = finalizeRelatedSummaries({ ...gates, summaryRejectedRefs: ["lore:open"] }, gatesPayload);
+  assert.equal(contentOf(rejected, "human"), undefined, "a rejected entry loses its name");
+}
+
+/** R3: names and summaries each have a share; the names go cross-references first, then own place, then the rest. */
+function namesHaveTheirOwnShare() {
+  const entries = [
+    entry("keep", { name: "Keep", keys: ["keep"], relationships: { realm: "located_in" } }),
+    entry("realm", { name: "Realm", description: "The realm." }),
+    entry("hall", { name: "Hall", description: "A hall.", relationships: { keep: "located_in" } }),
+    entry("lord", { name: "Lord", keys: ["lord"], relationships: { keep: "rival_of" } }),
+    entry("squire", { name: "Squire", relationships: { keep: "member_of" } }),
+  ];
+  const at = (namesBudgetPercent: number, budgetPercent: number) =>
+    run(entries, {
+      queryText: "keep lord",
+      tokenBudget: 400,
+      maxOneHop: 0,
+      relatedSummaries: summarySettings({ budgetPercent, namesBudgetPercent }),
+    });
+  const both = at(10, 15);
+  assert.equal(both.relatedSummaries?.allocatedTokens, 60, "the summaries' share");
+  assert.equal(both.relatedSummaries?.namesAllocatedTokens, 40, "the names' share");
+  assert.equal(
+    contentOf(both, "keep"),
+    "Body.\n\nLinks:\n- Located in: Realm\n- In it:\n  - Hall: A hall.\n- Members: Squire\n- Rivals: Lord",
+  );
+  assert.deepEqual(
+    ["in_prompt", "upward", "summary", "pointer"].map((kind) => linesOf(both, "lore:keep", kind as LmRelatedLineKind)),
+    [["lore:lord"], ["lore:realm"], ["lore:hall"], ["lore:squire"]],
+  );
+  const namesOnly = at(10, 0);
+  assert.deepEqual(summaryLinesOf(namesOnly, "lore:keep"), [], "summaries at 0%: no summary");
+  assert.deepEqual(linesOf(namesOnly, "lore:keep", "pointer").sort(), ["lore:hall", "lore:squire"], "Hall by name");
+  const summariesOnly = at(0, 15);
+  assert.equal(contentOf(summariesOnly, "keep"), "Body.\n\nLinks:\n- In it:\n  - Hall: A hall.", "names at 0%");
+  assert.equal(contentOf(summariesOnly, "lord"), undefined, "no cross-references either");
+  // Names off, the finalizer takes the summary of a child now in the prompt instead of naming it.
+  const hall = entries[2]!;
+  const hallItem: LmRetrievalActivatedItem = {
+    entry: hall,
+    tokens: estimateEntryTokens(hall),
+    score: 1,
+    tier: "direct",
+    reasons: [],
+    viaRefs: [],
+  };
+  const later = finalizeRelatedSummaries(
+    { ...summariesOnly, activated: [...summariesOnly.activated, hallItem] },
+    payloadOf(entries),
+  );
+  assert.equal(contentOf(later, "keep"), undefined, "names off: the summary goes, no name takes its place");
+  tokensAddUp(later, "names off after Stage 2");
+
+  // A share too small for everything: the cross-references go first, across every entry, then the rest.
+  const hub = entry("ahub", { name: "Hub", keys: ["hub"] });
+  const rooms = Array.from({ length: 8 }, (_, index) =>
+    entry(`room${index}`, { name: `Room ${index}`, relationships: { ahub: "located_in" } }),
+  );
+  const pair = [
+    entry("bee", { name: "Bee", constant: true, relationships: { cee: "rival_of" } }),
+    entry("cee", { name: "Cee", keys: ["cee"] }),
+  ];
+  const tight = run([hub, ...rooms, ...pair], {
+    queryText: "hub cee",
+    tokenBudget: 400,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetPercent: 15, namesBudgetPercent: 5 }),
+  });
+  assert.deepEqual(
+    tight.relatedSummaries?.parents.flatMap((parent) => parent.lines.filter((line) => line.kind === "summary")),
+    [],
+    "precondition: nothing to describe, so the summaries' share sits unused",
+  );
+  assert.equal(contentOf(tight, "bee"), "Body.\n\nLinks:\n- Rivals: Cee", "a constant's cross-reference first");
+  assert.equal(contentOf(tight, "cee"), "Body.\n\nLinks:\n- Rivals: Bee", "on both ends");
+  assert.ok(linesOf(tight, "lore:ahub", "pointer").length < 8, "the hub's names for the rest get what is left");
+  assert.ok((tight.relatedSummaries?.usedTokens ?? 0) <= 20, "within the names' share");
+}
+
+/** R3: "Keep room for them" sets both shares aside before full entries are packed. */
+function reserveHoldsBothShares() {
+  const filler = entry("filler", { name: "Filler", constant: true, order: 10, content: "x".repeat(200) });
+  const extra = entry("extra", { name: "Extra", constant: true, content: "y".repeat(48) });
+  const anchor = entry("anchor", { name: "Anchor", keys: ["anchor"] });
+  const children = Array.from({ length: 3 }, (_, index) =>
+    entry(`c${index}`, {
+      name: `Child ${index}`,
+      description: "A child here.",
+      relationships: { anchor: "located_in" },
+    }),
+  );
+  const members = Array.from({ length: 8 }, (_, index) =>
+    entry(`m${index}`, { name: `Member ${index}`, relationships: { anchor: "member_of" } }),
+  );
+  const fixed = estimateEntryTokens(filler) + estimateEntryTokens(anchor);
+  assert.ok(fixed <= 60 && fixed + estimateEntryTokens(extra) > 60, "precondition: the extra fits only past 60");
+  const result = run([anchor, filler, extra, ...children, ...members], {
+    queryText: "anchor",
+    tokenBudget: 100,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetPercent: 20, namesBudgetPercent: 20 }),
+  });
+  assert.ok((result.relatedSummaries?.usedTokens ?? 0) > 30, "precondition: the links use most of both shares");
+  assert.ok(!result.activated.some((item) => item.entry.ref === "lore:extra"), "the extra waits for unused room");
+  assert.ok(result.totalTokens <= 100, `the whole budget holds (${result.totalTokens})`);
+  tokensAddUp(result, "reserved tokens");
+}
+
+/** R3: "Only if room is left" gives the two shares together only what the full entries leave. */
+function leftoverCeilingCoversBothShares() {
+  const filler = entry("filler", { name: "Filler", constant: true, content: "x".repeat(280) });
+  const children = Array.from({ length: 2 }, (_, index) =>
+    entry(`c${index}`, { name: `Child ${index}`, description: "A child.", relationships: { anchor: "located_in" } }),
+  );
+  const pointers = Array.from({ length: 6 }, (_, index) =>
+    entry(`p${index}`, { name: `Pointer ${index}`, relationships: { anchor: "member_of" } }),
+  );
+  const entries = [entry("anchor", { keys: ["anchor"] }), filler, ...children, ...pointers];
+  const result = run(entries, {
+    queryText: "anchor",
+    tokenBudget: 100,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetMode: "leftover", budgetPercent: 50, namesBudgetPercent: 50 }),
+  });
+  const base = estimateEntryTokens(filler) + estimateEntryTokens(entries[0]!);
+  const leftover = 100 - base;
+  assert.ok(leftover > 0 && leftover < 50, `precondition: some room is left (${leftover})`);
+  assert.equal(result.relatedSummaries?.allocatedTokens, leftover, "each share up to what is left");
+  assert.equal(result.relatedSummaries?.namesAllocatedTokens, leftover);
+  const used = result.relatedSummaries?.usedTokens ?? 0;
+  assert.ok(used <= leftover, `both together no more than what is left (${used} of ${leftover})`);
+  assert.ok(used > leftover - 6, `and the names fill it (${used} of ${leftover})`);
+  assert.ok(linesOf(result, "lore:anchor", "pointer").length > 0, "precondition: names were planned");
+  assert.ok(summaryLinesOf(result, "lore:anchor").length > 0, "precondition: summaries were planned");
+  assert.ok(result.totalTokens <= 100);
+  tokensAddUp(result, "leftover tokens");
+}
+
+/** R3: a summary that shrinks onto a line of 8 names takes a name for the rest's place, never a cross-reference's. */
+function shrinkTakesTheLastNameForTheRest() {
+  const hub = entry("hub", { name: "Hub", keys: ["hub"] });
+  const rooms = Array.from({ length: 9 }, (_, index) =>
+    entry(`room${index}`, { name: `Room ${index}`, relationships: { hub: "located_in" } }),
+  );
+  const cellar = entry("cellar", {
+    name: "Cellar",
+    keys: ["cellar"],
+    description: "A damp cellar.",
+    relationships: { hub: "located_in" },
+  });
+  const entries = [hub, ...rooms, cellar];
+  const options = { queryText: "hub", tokenBudget: 2000, maxOneHop: 0, relatedSummaries: summarySettings() };
+  const base = run(entries, options);
+  const pointers = linesOf(base, "lore:hub", "pointer");
+  assert.equal(pointers.length, 8, "precondition: the line names 8 of the rest");
+  assert.deepEqual(summaryLinesOf(base, "lore:hub"), ["lore:cellar"], "precondition: the cellar is described");
+
+  const cellarItem: LmRetrievalActivatedItem = {
+    entry: cellar,
+    tokens: estimateEntryTokens(cellar),
+    score: 1,
+    tier: "direct",
+    reasons: [],
+    viaRefs: [],
+  };
+  const after = finalizeRelatedSummaries({ ...base, activated: [...base.activated, cellarItem] }, payloadOf(entries));
+  assert.deepEqual(linesOf(after, "lore:hub", "in_prompt"), ["lore:cellar"], "the cellar keeps its link as a name");
+  assert.deepEqual(linesOf(after, "lore:hub", "pointer"), pointers.slice(0, 7), "the last name for the rest goes");
+  assert.equal(countLinkLines(after.relatedSummaries!.parents[0]!.lines).names, 8, "still 8");
+  tokensAddUp(after, "tokens after the shrink");
+
+  const refilled = run(entries, options);
+  shrinkRelatedSummaryChild(refilled.relatedSummaries!, "lore:cellar");
+  assert.deepEqual(linesOf(refilled, "lore:hub", "in_prompt"), ["lore:cellar"], "the refill the same way");
+  assert.deepEqual(linesOf(refilled, "lore:hub", "pointer"), pointers.slice(0, 7));
+}
+
 function main() {
   activeCardFamily();
   reviewEdgeCases();
@@ -1322,6 +1584,11 @@ function main() {
   cardAndPersonaNames();
   namesCapHoldsThroughShrinks();
   cardNameOutlivesItsEntry();
+  namesForTheRest();
+  namesHaveTheirOwnShare();
+  leftoverCeilingCoversBothShares();
+  reserveHoldsBothShares();
+  shrinkTakesTheLastNameForTheRest();
   console.log("lorebook-manager-related-summaries regression passed");
 }
 

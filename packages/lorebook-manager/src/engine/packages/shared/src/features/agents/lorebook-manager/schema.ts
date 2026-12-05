@@ -211,6 +211,11 @@ export interface LmRelatedSummarySettings {
   budgetMode: "reserved" | "leftover";
   /** The most of the token budget summary lines may use; 0 switches them off. */
   budgetPercent: number;
+  /**
+   * The names' own share (R3, default 10%): cross-references, the entry's own place or kind, then every other link.
+   * 0 switches the names off; the summaries keep their share.
+   */
+  namesBudgetPercent: number;
   /** Lines under a location, a keyword hit or an active card's linked entry. */
   maxPerParent: number;
   /** Lines under an entry a link pulled in (1-hop, card-inherited, 2-hop); 0 = none. */
@@ -223,9 +228,10 @@ export interface LmRelatedSummarySettings {
 /**
  * One linked entry in a links block (R2): `in_prompt` names a neighbour the prompt already holds, `upward` names the
  * entry's place, whole, group, owner or kind when the prompt doesn't hold it, `summary` adds a short description for
- * a neighbour the prompt doesn't hold (the related summaries).
+ * a neighbour the prompt doesn't hold (the related summaries), and `pointer` names any other linked entry the prompt
+ * doesn't hold and this block doesn't describe (R3, "names for the rest").
  */
-export type LmRelatedLineKind = "in_prompt" | "upward" | "summary";
+export type LmRelatedLineKind = "in_prompt" | "upward" | "summary" | "pointer";
 
 export interface LmRelatedSummaryLine {
   childRef: string;
@@ -239,7 +245,13 @@ export interface LmRelatedSummaryLine {
 }
 
 export interface LmRelatedSummaryInfo {
+  /** The summaries' share this turn. */
   allocatedTokens: number;
+  /**
+   * The names' share this turn (R3). 0 = no names: a summary whose child becomes a full entry goes instead of turning
+   * into a name. Absent (a block built before R3) reads as names on.
+   */
+  namesAllocatedTokens?: number;
   usedTokens: number;
   parents: Array<{
     parentRef: string;
@@ -302,9 +314,11 @@ export interface LmRecallSettings {
   extraStopwords: string[];
   /** How far a shared-word hit must stand out from the best one to count. */
   bm25Strictness: LmBm25Strictness;
-  /** Summary lines always run (R1); a share of 0% switches them off. */
+  /** Summary lines always run (R1); a share of 0% switches them off. The names have their own share (R3). */
   relatedSummariesBudgetMode: "reserved" | "leftover";
   relatedSummariesBudgetPercent: number;
+  /** The Links names' own share (R3); 0 switches the names off. */
+  relatedSummariesNamesBudgetPercent: number;
   relatedSummariesMaxPerParent: number;
   relatedSummariesMaxPerPulledParent: number;
   relatedSummariesMaxChars: number;

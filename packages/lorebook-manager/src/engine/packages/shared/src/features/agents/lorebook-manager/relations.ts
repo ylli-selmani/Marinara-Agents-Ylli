@@ -188,14 +188,15 @@ export function summarizesLink(
 /**
  * The words a links block uses for a relation, seen from the entry the block sits under (R2): `out` when that entry
  * stores the link ("Located in: North Harbor"), `in` when the other one does ("In it: Lighthouse"). Laterals read
- * the same both ways. Prompt text: Ylli approved it with the R2 lock (2026-12-05).
+ * the same both ways. Prompt text: Ylli approved it with the R2 lock and the R3 lock (2026-12-05).
  */
 const LINK_LABELS: Readonly<Record<string, { out: string; in: string }>> = {
   located_in: { out: "Located in", in: "In it" },
   part_of: { out: "Part of", in: "Sections" },
   member_of: { out: "Member of", in: "Members" },
   belongs_to: { out: "Belongs to", in: "Owns" },
-  is_a: { out: "Is a", in: "Examples" },
+  // "Of this kind", not "Examples": the line also lists subkinds (High Elf → Dark Elf; Ylli, 2026-12-05).
+  is_a: { out: "Is a", in: "Of this kind" },
   leads: { out: "Leads", in: "Led by" },
   uses: { out: "Uses", in: "Used by" },
   near: { out: "Near", in: "Near" },

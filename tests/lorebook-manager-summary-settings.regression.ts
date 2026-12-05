@@ -21,6 +21,7 @@ function relatedOf(recall: Readonly<LmRecallSettings>): LmRelatedSummarySettings
   return {
     budgetMode: recall.relatedSummariesBudgetMode,
     budgetPercent: recall.relatedSummariesBudgetPercent,
+    namesBudgetPercent: recall.relatedSummariesNamesBudgetPercent,
     maxPerParent: recall.relatedSummariesMaxPerParent,
     maxPerPulledParent: recall.relatedSummariesMaxPerPulledParent,
     maxChars: recall.relatedSummariesMaxChars,
@@ -32,7 +33,7 @@ function defaultsAndNormalization() {
   assert.deepEqual(
     relatedOf(DEFAULT_RECALL_SETTINGS),
     DEFAULT_RELATED_SUMMARIES,
-    "the six flat fields carry the contract",
+    "the seven flat fields carry the contract",
   );
   assert.deepEqual(normalizeRelatedSummarySettings(undefined), DEFAULT_RELATED_SUMMARIES);
   assert.deepEqual(relatedOf(defaultSettings().recall), DEFAULT_RELATED_SUMMARIES);
@@ -74,6 +75,27 @@ function defaultsAndNormalization() {
   assert.equal(invalid.relatedSummariesMaxPerParent, 6);
   assert.equal(invalid.relatedSummariesMaxChars, 200);
 
+  // R3: the names' own share, 10% by default, 0–50%; a value saved before R3 has none and reads the default.
+  assert.equal(DEFAULT_RECALL_SETTINGS.relatedSummariesNamesBudgetPercent, 10);
+  assert.equal(
+    normalizeRecallSettings({ relatedSummariesNamesBudgetPercent: 80 }).relatedSummariesNamesBudgetPercent,
+    50,
+  );
+  assert.equal(
+    normalizeRecallSettings({ relatedSummariesNamesBudgetPercent: -1 }).relatedSummariesNamesBudgetPercent,
+    0,
+  );
+  assert.equal(
+    normalizeRecallSettings({ relatedSummariesNamesBudgetPercent: "x" }).relatedSummariesNamesBudgetPercent,
+    10,
+  );
+  assert.equal(
+    normalizeRecallSettings({ relatedSummariesBudgetPercent: 20 }).relatedSummariesNamesBudgetPercent,
+    10,
+    "a pre-R3 value takes the default, no migration",
+  );
+  assert.equal(normalizeRecallSettings({ relatedSummariesNamesBudgetPercent: 0 }).relatedSummariesBudgetPercent, 15);
+
   const rounded = normalizeRecallSettings({ relatedSummariesBudgetPercent: 12.6 });
   assert.equal(rounded.relatedSummariesBudgetPercent, 13, "whole percentages");
 
@@ -105,6 +127,7 @@ function fallbackAndOverrides() {
     ...DEFAULT_RECALL_SETTINGS,
     relatedSummariesBudgetMode: "leftover",
     relatedSummariesBudgetPercent: 25,
+    relatedSummariesNamesBudgetPercent: 5,
     relatedSummariesMaxPerParent: 4,
     relatedSummariesMaxPerPulledParent: 1,
     relatedSummariesMaxChars: 120,
@@ -114,6 +137,7 @@ function fallbackAndOverrides() {
   assert.equal(inherited.relatedSummariesMaxPerPulledParent, 1, "missing fields follow the passed fallback");
   assert.equal(inherited.relatedSummariesBudgetMode, "leftover");
   assert.equal(inherited.relatedSummariesBudgetPercent, 25);
+  assert.equal(inherited.relatedSummariesNamesBudgetPercent, 5);
   assert.equal(inherited.relatedSummariesMaxPerParent, 4);
   assert.equal(inherited.relatedSummariesMaxChars, 120);
   assert.deepEqual(inherited.relatedSummariesOptionalRelations, ["is_a", "uses"]);

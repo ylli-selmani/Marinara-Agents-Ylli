@@ -60,13 +60,15 @@ const BUDGET_MODE_LABELS: Record<LmRecallSettings["relatedSummariesBudgetMode"],
 };
 
 const BUDGET_MODE_DESCRIPTIONS: Record<LmRecallSettings["relatedSummariesBudgetMode"], string> = {
-  reserved: "Sets their share aside first. Whatever they don't use goes back to full entries.",
-  leftover: "Full entries are picked first; links only use what they leave, up to the share.",
+  reserved: "Sets both shares aside first. Whatever they don't use goes back to full entries.",
+  leftover: "Full entries are picked first; links only use what they leave, each up to its share.",
 };
 
+// Named after the Links line each one adds summaries to (R3, "Also describe"): the leader under its group, the
+// examples under their kind, the abilities under their user.
 const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
-  leads: "Leads",
-  is_a: "Is a",
+  leads: "Led by",
+  is_a: "Of this kind",
   uses: "Uses",
 };
 
@@ -149,6 +151,7 @@ function NumberField({
     | "maxTextHits"
     | "semanticThreshold"
     | "relatedSummariesBudgetPercent"
+    | "relatedSummariesNamesBudgetPercent"
     | "relatedSummariesMaxPerParent"
     | "relatedSummariesMaxPerPulledParent"
     | "relatedSummariesMaxChars";
@@ -348,11 +351,11 @@ export function RecallFields(props: RecallFieldsProps) {
 
       <div data-lm-related-summaries className="space-y-1.5 border-t border-[var(--border)] pt-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[var(--muted-foreground)]">Related summaries</span>
+          <span className="text-[var(--muted-foreground)]">Links</span>
           <LmHelp
             wide
-            label="related summaries"
-            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). A linked entry that isn't in the prompt gets one line under its parent instead: the saved Description, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). Lines the turn's text mentions come first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made. Set the share to 0% to turn the names and the summaries off."
+            label="links"
+            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). Entries that are in the prompt are named first, then the entry's own place or kind, then every other link, up to 8 names a line. A linked entry that isn't in the prompt can get a related summary under its parent instead: the saved Description, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). What the turn's text mentions comes first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
           />
         </div>
 
@@ -362,11 +365,11 @@ export function RecallFields(props: RecallFieldsProps) {
               <span>Budget</span>
               <LmHelp
                 wide
-                label="summary budget"
-                text="Keep room for them sets their share of the token budget aside first; whatever they don't use goes back to full entries. Only if room is left picks full entries first and lets the links use what's left, up to the share."
+                label="links budget"
+                text="Keep room for them sets both shares of the token budget aside first; whatever they don't use goes back to full entries. Only if room is left picks full entries first and lets the links use what's left, each up to its share."
               />
               <LmSelect
-                label="Related summary budget"
+                label="Links budget"
                 disabled={disabled}
                 value={value.relatedSummariesBudgetMode}
                 onChange={(nextValue) =>
@@ -383,9 +386,17 @@ export function RecallFields(props: RecallFieldsProps) {
             <InheritMark field="relatedSummariesBudgetMode" inherit={inherit} disabled={disabled} />
           </div>
           <NumberField
+            field="relatedSummariesNamesBudgetPercent"
+            label="Links: up to (% of budget)"
+            help="The most of the token budget the names in Links blocks may use (0–50%; 0 turns the names off). Spent on entries in the prompt first, then each entry's own place or kind, then the rest. The summaries have their own share."
+            min={0}
+            max={50}
+            props={props}
+          />
+          <NumberField
             field="relatedSummariesBudgetPercent"
-            label="Up to (% of budget)"
-            help="The most of the token budget the Links blocks may use, names and summaries together (0–50%; 0 turns them off, an active character's family lines too). With Keep room for them, this much is set aside first."
+            label="Summaries: up to (% of budget)"
+            help="The most of the token budget the related summaries may use (0–50%; 0 turns them off). With both shares at 0, the Links blocks are off, an active character's family lines too."
             min={0}
             max={50}
             props={props}
@@ -420,10 +431,10 @@ export function RecallFields(props: RecallFieldsProps) {
 
         <fieldset className="flex flex-col gap-1">
           <legend className="flex items-center gap-1.5 text-[var(--muted-foreground)]">
-            Relations to follow
+            Also describe
             <LmHelp
-              label="relations to follow"
-              text="Located in, Part of, Member of, Belongs to, the both-ways relations and Weak links always put a related entry's summary under its parent. These add more: Leads lists a group's leader, Is a the instances of a kind, Uses a user's abilities."
+              label="also describe"
+              text="Places, sections, members, belongings, the both-ways relations and Weak links always get a related summary under their parent. Ticked lines get one too: Led by describes a group's leader, Of this kind the examples of a kind, Uses a user's abilities. Unticked, they are still named."
             />
           </legend>
           <div className="flex flex-wrap gap-x-3 gap-y-1">

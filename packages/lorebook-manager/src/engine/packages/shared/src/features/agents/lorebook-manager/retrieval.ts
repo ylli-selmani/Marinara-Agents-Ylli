@@ -1359,12 +1359,16 @@ export function simulateLorebookRetrieval(
   const budget = Number.isFinite(input.tokenBudget) && input.tokenBudget > 0 ? input.tokenBudget : 1;
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
   const summarySettings = input.relatedSummaries ? normalizeRelatedSummarySettings(input.relatedSummaries) : null;
-  // Summary lines always run when the caller passes their settings (R1); a share of 0% is the off switch.
-  const summariesEnabled = summarySettings !== null && summarySettings.budgetPercent > 0;
-  const summaryShare =
-    summariesEnabled && summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
+  // The Links blocks run when the caller passes their settings (R1). Names and summaries each have a share (R3); a
+  // share of 0% switches that half off, both at 0% the blocks.
+  const summaryShare = summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
+  const namesShare = summarySettings ? Math.floor((budget * summarySettings.namesBudgetPercent) / 100) : 0;
+  const linksEnabled =
+    summarySettings !== null && (summarySettings.budgetPercent > 0 || summarySettings.namesBudgetPercent > 0);
   const baseBudget =
-    summariesEnabled && summarySettings?.budgetMode === "reserved" ? Math.max(1, budget - summaryShare) : budget;
+    linksEnabled && summarySettings?.budgetMode === "reserved"
+      ? Math.max(1, budget - summaryShare - namesShare)
+      : budget;
   const blockedInPacking = new Set<string>();
   let activated: LmRetrievalActivatedItem[] = [];
   let totalTokens = 0;
@@ -1475,15 +1479,16 @@ export function simulateLorebookRetrieval(
   }
 
   let summaryInfo: LmRelatedSummaryInfo | undefined;
-  if (summariesEnabled && summarySettings) {
+  if (linksEnabled && summarySettings) {
     const baseSelectedTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
     const bookUsed = new Map<string, number>();
     for (const item of activated)
       bookUsed.set(item.entry.lorebookId, (bookUsed.get(item.entry.lorebookId) ?? 0) + item.tokens);
-    const allocatedTokens =
-      summarySettings.budgetMode === "reserved"
-        ? summaryShare
-        : Math.min(summaryShare, Math.max(0, budget - baseSelectedTokens));
+    // "Only if room is left": each share up to its percentage, both together only what the full entries leave.
+    const leftover = Math.max(0, budget - baseSelectedTokens);
+    const reserved = summarySettings.budgetMode === "reserved";
+    const allocatedTokens = reserved ? summaryShare : Math.min(summaryShare, leftover);
+    const namesAllocatedTokens = reserved ? namesShare : Math.min(namesShare, leftover);
     // The active cards and persona by name: a link straight to one names it (R2). A card's linked entry its needs
     // held back goes by the card's name too: the card is still in the scene.
     const entityNames = new Map<string, string>(
@@ -1521,6 +1526,8 @@ export function simulateLorebookRetrieval(
       bookTokenBudgets: bookBudgetsById,
       bookUsed,
       allocatedTokens,
+      namesAllocatedTokens,
+      ...(reserved ? {} : { maxTotalTokens: leftover }),
     });
     summaryInfo = plannedSummaries;
     totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
@@ -1611,8 +1618,8 @@ export function simulateLorebookRetrieval(
   const refilledRefs = new Set(activated.map((item) => item.entry.ref));
   // Reserved mode: the first pass measured against the budget minus the reserve; after the refill gave the unused
   // reserve back, compare with the final total and the whole budget.
-  const reservedSummaries = summariesEnabled && summarySettings?.budgetMode === "reserved";
-  const finalSuppressed = summariesEnabled
+  const reservedSummaries = linksEnabled && summarySettings?.budgetMode === "reserved";
+  const finalSuppressed = linksEnabled
     ? suppressed
         .filter((item) => !refilledRefs.has(item.entry.ref))
         .map((item) => {

@@ -26,13 +26,14 @@ import type {
 type RelatedSummaryRecallKey =
   | "relatedSummariesBudgetMode"
   | "relatedSummariesBudgetPercent"
+  | "relatedSummariesNamesBudgetPercent"
   | "relatedSummariesMaxPerParent"
   | "relatedSummariesMaxPerPulledParent"
   | "relatedSummariesMaxChars"
   | "relatedSummariesOptionalRelations";
 
 /**
- * The six flat Recall fields that carry one related-summary configuration. The pre-R1 `relatedSummariesEnabled` and
+ * The seven flat Recall fields that carry one related-summary configuration. The pre-R1 `relatedSummariesEnabled` and
  * `relatedSummariesRelations` are not among them, so a saved value of either drops on read.
  */
 function flatRelatedSummarySettings(
@@ -41,6 +42,7 @@ function flatRelatedSummarySettings(
   return {
     relatedSummariesBudgetMode: settings.budgetMode,
     relatedSummariesBudgetPercent: settings.budgetPercent,
+    relatedSummariesNamesBudgetPercent: settings.namesBudgetPercent,
     relatedSummariesMaxPerParent: settings.maxPerParent,
     relatedSummariesMaxPerPulledParent: settings.maxPerPulledParent,
     relatedSummariesMaxChars: settings.maxChars,
@@ -179,6 +181,7 @@ export function normalizeRecallSettings(
     {
       budgetMode: record.relatedSummariesBudgetMode,
       budgetPercent: record.relatedSummariesBudgetPercent,
+      namesBudgetPercent: record.relatedSummariesNamesBudgetPercent,
       maxPerParent: record.relatedSummariesMaxPerParent,
       maxPerPulledParent: record.relatedSummariesMaxPerPulledParent,
       maxChars: record.relatedSummariesMaxChars,

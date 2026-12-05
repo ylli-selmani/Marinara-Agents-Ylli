@@ -656,15 +656,13 @@ async function storeAndLivePath() {
     assert.equal(court?.linksBlock, "Links:\n- In it:\n  - Syliveera: Syliveera guards the Court gate.");
     assert.equal(court?.injectedContent, undefined);
     await updateCompendium(documents, plain.id, {
-      // A 0% share is the only off switch since R1 took the toggle away.
+      // Summaries at 0% (R3: the names keep their own share, so the child is still named).
       overrides: { recall: { ...summaryWorld.overrides.recall, relatedSummariesBudgetPercent: 0 } },
     });
     await refreshLiveClaims();
-    assert.doesNotMatch(
-      await provideLoreText(request),
-      /Syliveera guards/,
-      "turn reuse follows a changed summary setting",
-    );
+    const namesOnly = await provideLoreText(request);
+    assert.doesNotMatch(namesOnly, /Syliveera guards/, "turn reuse follows a changed summary setting");
+    assert.match(namesOnly, /- In it: Syliveera/, "the name stays");
   } finally {
     resetLiveClaims();
     release();

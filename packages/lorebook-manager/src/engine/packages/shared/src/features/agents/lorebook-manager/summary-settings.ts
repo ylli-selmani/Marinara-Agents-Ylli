@@ -3,11 +3,13 @@ import type { LmRecallSettings, LmRelatedSummarySettings } from "./schema.js";
 
 /**
  * Summary lines are always on since R1 (2026-12-04): laterals stopped pulling full entries, and the lines carry them
- * instead. A share of 0% is the off switch.
+ * instead. A share of 0% is the off switch. The names in a Links block have their own share since R3 (Ylli,
+ * 2026-12-05: "these should probably be on their own budget"), 10% by default, and 0% turns them off.
  */
 export const DEFAULT_RELATED_SUMMARIES: Readonly<LmRelatedSummarySettings> = Object.freeze({
   budgetMode: "reserved",
   budgetPercent: 15,
+  namesBudgetPercent: 10,
   maxPerParent: 6,
   maxPerPulledParent: 3,
   maxChars: 200,
@@ -34,6 +36,7 @@ export function normalizeRelatedSummarySettings(
     budgetMode:
       record.budgetMode === "reserved" || record.budgetMode === "leftover" ? record.budgetMode : fallback.budgetMode,
     budgetPercent: bounded(record.budgetPercent, fallback.budgetPercent, 0, 50),
+    namesBudgetPercent: bounded(record.namesBudgetPercent, fallback.namesBudgetPercent, 0, 50),
     maxPerParent: bounded(record.maxPerParent, fallback.maxPerParent, 1, 30),
     maxPerPulledParent: bounded(record.maxPerPulledParent, fallback.maxPerPulledParent, 0, 30),
     maxChars: bounded(record.maxChars, fallback.maxChars, 40, 1000),
@@ -54,6 +57,7 @@ export function relatedSummarySettingsFromRecall(recall: Readonly<LmRecallSettin
   return normalizeRelatedSummarySettings({
     budgetMode: recall.relatedSummariesBudgetMode,
     budgetPercent: recall.relatedSummariesBudgetPercent,
+    namesBudgetPercent: recall.relatedSummariesNamesBudgetPercent,
     maxPerParent: recall.relatedSummariesMaxPerParent,
     maxPerPulledParent: recall.relatedSummariesMaxPerPulledParent,
     maxChars: recall.relatedSummariesMaxChars,

@@ -355,7 +355,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <LmHelp
             wide
             label="links"
-            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). Entries that are in the prompt are named first, then the entry's own place or kind, then every other link, up to 8 names a line. A linked entry that isn't in the prompt can get a related summary under its parent instead: the saved Description, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). What the turn's text mentions comes first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
+            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). Entries that are in the prompt are named first, then the entry's own place or kind, then every other link, up to 8 names a line. A linked entry that isn't in the prompt can get a related summary under its parent instead: the saved Summary, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). What the turn's text mentions comes first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
           />
         </div>
 

@@ -750,10 +750,48 @@ export interface LmLoresmithRunRecord {
   detail?: string;
 }
 
+/** A Weaver correction of one stored link (R1 Part 2): give it another relation, turn it round, or remove it. */
+export type LmLinkChangeAction = "retype" | "flip" | "remove";
+
+/** One stored relationship value a link change rewrites: the raw key, verbatim, and its value before and after. */
+export interface LmLinkWrite {
+  entryId: string;
+  key: string;
+  /** null: the key was absent. */
+  from: string | null;
+  /** null: the key is deleted. */
+  to: string | null;
+}
+
+/** What a link change card corrects, for Review and for Apply to build its writes again. */
+export interface LmLinkChange {
+  action: LmLinkChangeAction;
+  /** The entry that stores the link, and the raw key it stores it under. */
+  holderId: string;
+  holderName: string;
+  key: string;
+  /** The far end as the key names it (a card, for a link to a card), and the entry that ref routes to. */
+  otherRef: string;
+  otherId: string | null;
+  otherName: string;
+  relation: string;
+  /** Retype and flip: the relation the link gets. Null for a remove. */
+  nextRelation: string | null;
+  /** The pull setting the changed link gets: its own, unless the new relation can't hold it. */
+  pull: LmLinkPull | null;
+  /** The link was Weak and the new relation has no Weak: it becomes Default unless Review picks Pin. */
+  weakDropped?: boolean;
+  /** Links the pair held before (an identical lateral copy counts once); Undo never leaves more than max(1, this). */
+  pairLinks: number;
+}
+
 /** What Loresmith or Scribe & Weaver suggests. */
 export interface LmProposalInput {
-  /** update_book: one change to several entries of a lorebook (whole words on), listed in the patch. */
-  kind: "create_entry" | "update_entry" | "update_book";
+  /**
+   * update_book: one change to several entries of a lorebook (whole words on), listed in the patch. change_links: a
+   * Weaver correction of one link, `{ change: LmLinkChange, writes: LmLinkWrite[] }`; always waits in Review.
+   */
+  kind: "create_entry" | "update_entry" | "update_book" | "change_links";
   lorebookId: string;
   targetEntryId?: string | null;
   entryName: string;

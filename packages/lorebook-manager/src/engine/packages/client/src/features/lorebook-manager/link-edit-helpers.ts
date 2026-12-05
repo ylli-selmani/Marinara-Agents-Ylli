@@ -8,43 +8,21 @@ import {
   toRelationshipKey,
   type LmLinkPull,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
-import { relationBucket } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
+import {
+  isLateralRelation,
+  lateralPull,
+  pullChoices,
+  pullFor,
+} from "../../../../shared/src/features/agents/lorebook-manager/link-changes.js";
 import type { LmEntryNode } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+
+// Shared with the server's link change cards (R1 Part 2).
+export { isLateralRelation, lateralPull, pullChoices, pullFor };
 
 export type NeedsSide = "none" | "source" | "target" | "both";
 
 export function findRawRelationshipKey(entry: LmEntryNode | null | undefined, targetRef: string): string | null {
   return Object.keys(entry?.relationships ?? {}).find((key) => parseEntityRef(key)?.ref === targetRef) ?? null;
-}
-
-/** Laterals (family_of, ally_of, near, …) have no direction: a copy stored on either entry is the same link. */
-export function isLateralRelation(relation: string | null | undefined): boolean {
-  return Boolean(relation) && relationBucket(relation!) === "lateral";
-}
-
-/**
- * The pull settings a relation's link can hold, in the order the editor shows them (null is Default): hierarchical
- * links Weak / Default / Pin; laterals and `uses` Default / Pin (their default already never pulls); none for `needs`,
- * `represents` and relations recall doesn't know.
- */
-export function pullChoices(relation: string | null | undefined): ReadonlyArray<LmLinkPull | null> {
-  const bucket = relation ? relationBucket(relation) : null;
-  if (bucket === "hierarchical") return ["weak", null, "pin"];
-  if (bucket === "lateral" || bucket === "uses") return [null, "pin"];
-  return [];
-}
-
-/** The pull setting a relation keeps; one it can't hold (Weak on a lateral, any on `needs`) falls back to Default. */
-export function pullFor(relation: string | null | undefined, pull: LmLinkPull | null): LmLinkPull | null {
-  return pull && pullChoices(relation).includes(pull) ? pull : null;
-}
-
-/**
- * A lateral's pull belongs to the link, not to one copy: Pin on either copy pins it (retrieval reads it that way), so
- * the editor shows Pin when either copy has it and writes the choice to both.
- */
-export function lateralPull(...raws: Array<string | null | undefined>): LmLinkPull | null {
-  return raws.some((raw) => raw && parseRelationshipValue(raw).pull === "pin") ? "pin" : null;
 }
 
 export function linkNeedsSide(source: LmEntryNode | null, targetRef: string, target: LmEntryNode | null): NeedsSide {

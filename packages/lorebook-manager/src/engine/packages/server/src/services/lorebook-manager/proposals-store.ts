@@ -27,8 +27,16 @@ import {
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
+import {
+  buildLinkChange,
+  pairLinkCount,
+  readLinkChangePatch,
+  reversedLinkWrites,
+  type LinkChangeEnd,
+} from "../../../../shared/src/features/agents/lorebook-manager/link-changes.js";
 import { LM_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import type {
+  LmLinkWrite,
   LmProposal,
   LmProposalInput,
   LmProposalStatus,
@@ -50,7 +58,12 @@ const PROPOSAL_STATUSES: readonly LmProposalStatus[] = ["pending", "applied", "d
 function toProposal(id: string, revision: number, raw: unknown): LmProposal | null {
   const data = asRecord(raw);
   const kind =
-    data.kind === "create_entry" || data.kind === "update_entry" || data.kind === "update_book" ? data.kind : null;
+    data.kind === "create_entry" ||
+    data.kind === "update_entry" ||
+    data.kind === "update_book" ||
+    data.kind === "change_links"
+      ? data.kind
+      : null;
   const status = PROPOSAL_STATUSES.includes(data.status as LmProposalStatus) ? (data.status as LmProposalStatus) : null;
   const lorebookId = typeof data.lorebookId === "string" ? data.lorebookId : "";
   if (!kind || !status || !lorebookId) return null;
@@ -463,8 +476,11 @@ export async function createProposal(
   input: LmProposalInput,
   now = new Date().toISOString(),
 ): Promise<LmProposal> {
-  if (input.kind === "update_entry" && !input.targetEntryId) {
+  if ((input.kind === "update_entry" || input.kind === "change_links") && !input.targetEntryId) {
     throw new CompendiumStoreError("An update needs targetEntryId", 400);
+  }
+  if (input.kind === "change_links" && !readLinkChangePatch(input.patch)) {
+    throw new CompendiumStoreError("A link change needs its change and writes", 400);
   }
   const id = `proposal:${crypto.randomUUID()}`;
   const proposal: LmProposal = {
@@ -593,6 +609,7 @@ export async function applyProposal(
     ) {
       throw new CompendiumStoreError("This suggestion changed while you edited it; check it again", 409);
     }
+    if (loaded.kind === "change_links") return await applyLinkChange(runtime, loaded, edits, appliedBy, extraLinks);
     const proposal =
       edits === undefined
         ? { ...loaded, patch: { ...loaded.patch } }
@@ -915,6 +932,217 @@ export async function applyProposal(
   }
 }
 
+/** Every lorebook entry by id, read fresh: a link change's two entries can sit in different books. */
+async function entriesById(runtime: LorebookManagerRuntimeHost): Promise<Map<string, Record<string, unknown>>> {
+  const entries = new Map<string, Record<string, unknown>>();
+  for (const book of await runtime.resources.listLorebooks()) {
+    for (const raw of book.entries) {
+      const entry = asRecord(raw);
+      if (typeof entry.id === "string") entries.set(entry.id, entry);
+    }
+  }
+  return entries;
+}
+
+function changeEnd(entry: Record<string, unknown>): LinkChangeEnd {
+  const id = String(entry.id);
+  return {
+    id,
+    name: typeof entry.name === "string" && entry.name ? entry.name : id,
+    relationships: stringRelationships(entry),
+  };
+}
+
+/** The entry at a link's far end: the lore entry, or the first entry linked to the card or persona the ref names. */
+export function linkedEntryOf(
+  ref: string,
+  entries: ReadonlyMap<string, Record<string, unknown>>,
+): Record<string, unknown> | null {
+  const parsed = parseEntityRef(ref);
+  if (!parsed) return null;
+  if (parsed.kind === "lore") return entries.get(parsed.id) ?? null;
+  for (const entry of entries.values()) {
+    if (representedEntityRefs(stringRelationships(entry)).some((entity) => entity.ref === parsed.ref)) return entry;
+  }
+  return null;
+}
+
+function engineError(error: unknown, fallback: string): CompendiumStoreError {
+  if (error instanceof CompendiumStoreError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new CompendiumStoreError(message || fallback, 409);
+}
+
+/** Put back the relationships these entries had, last written first. Best effort: it runs after a failure. */
+async function restoreRelationships(
+  runtime: LorebookManagerRuntimeHost,
+  written: ReadonlyArray<{ entryId: string; relationships: Record<string, string> }>,
+): Promise<void> {
+  for (const item of [...written].reverse()) {
+    await runtime.resources
+      .updateLorebookEntry?.(item.entryId, { relationships: item.relationships })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Make link writes, one Engine write per entry, entries in the order they first appear (the builder puts the safe one
+ * first). Each patches the entry's relationships as just read. A failure puts back the entries already written and
+ * throws; on success the entries' previous relationships come back, for a rollback after a later failure.
+ */
+async function writeLinkWrites(
+  runtime: LorebookManagerRuntimeHost,
+  entries: ReadonlyMap<string, Record<string, unknown>>,
+  writes: readonly LmLinkWrite[],
+): Promise<Array<{ entryId: string; relationships: Record<string, string> }>> {
+  const update = runtime.resources.updateLorebookEntry;
+  if (typeof update !== "function") {
+    throw new CompendiumStoreError("Changing links needs a newer Marinara Engine (Capability API 1.839)", 501);
+  }
+  const written: Array<{ entryId: string; relationships: Record<string, string> }> = [];
+  try {
+    for (const entryId of new Set(writes.map((write) => write.entryId))) {
+      const previous = stringRelationships(entries.get(entryId) ?? {});
+      const next = { ...previous };
+      for (const write of writes) {
+        if (write.entryId !== entryId) continue;
+        if (write.to === null) delete next[write.key];
+        else next[write.key] = write.to;
+      }
+      if (!(await update(entryId, { relationships: next }))) {
+        throw new CompendiumStoreError("An entry this change writes no longer exists", 404);
+      }
+      written.push({ entryId, relationships: previous });
+    }
+  } catch (error) {
+    await restoreRelationships(runtime, written);
+    throw engineError(error, "The Engine refused this change");
+  }
+  return written;
+}
+
+/** Every entry the writes touch exists and is unlocked; checked before the first write. */
+function assertWritable(
+  entries: ReadonlyMap<string, Record<string, unknown>>,
+  writes: readonly LmLinkWrite[],
+  gone: string,
+): void {
+  for (const entryId of new Set(writes.map((write) => write.entryId))) {
+    const entry = entries.get(entryId);
+    if (!entry) throw new CompendiumStoreError(gone, 409);
+    if (entry.locked === true) throw new CompendiumStoreError(`${changeEnd(entry).name} is locked`, 409);
+  }
+}
+
+/**
+ * Apply a link change card (R1 Part 2). Never automatic. Its writes are built again from both entries as they are now
+ * and must equal the stored ones, exact before values included, so a link edited, a copy pinned or a second link added
+ * since refuses it. Review may pick the pull setting (`{ pull }`, for a Weak link retyped to a lateral); nothing else
+ * is editable. Both entries are checked before either is written; a failed second write, or a failed save of the
+ * decision, puts the first back and the card stays pending.
+ */
+async function applyLinkChange(
+  runtime: LorebookManagerRuntimeHost,
+  loaded: LmProposal,
+  edits: unknown,
+  appliedBy: "manual" | "automatic",
+  extraLinks: unknown,
+): Promise<LmProposal> {
+  if (appliedBy === "automatic") throw new CompendiumStoreError("A link change always waits in Review", 409);
+  if (extraLinks !== undefined) throw new CompendiumStoreError("A link change takes no extra links", 400);
+  const stored = readLinkChangePatch(loaded.patch);
+  if (!stored) throw new CompendiumStoreError("This suggestion can't be read; dismiss it", 400);
+  const edit = edits === undefined ? {} : asRecord(edits);
+  if (Object.keys(edit).some((field) => field !== "pull")) {
+    throw new CompendiumStoreError("Only a link change's pull setting can be edited", 400);
+  }
+  const pull = edit.pull;
+  if (pull !== undefined && pull !== null && pull !== "pin" && pull !== "weak") {
+    throw new CompendiumStoreError("Invalid pull setting", 400);
+  }
+  const { change } = stored;
+  const entries = await entriesById(runtime);
+  const holder = entries.get(change.holderId);
+  if (!holder) throw new CompendiumStoreError("The entry that stores this link no longer exists", 404);
+  const other = linkedEntryOf(change.otherRef, entries);
+  const changed = "These links changed since this suggestion was made; dismiss it and look again";
+  if ((other ? String(other.id) : null) !== change.otherId) throw new CompendiumStoreError(changed, 409);
+  const build = (override?: "pin" | "weak" | null) =>
+    buildLinkChange({
+      action: change.action,
+      holder: changeEnd(holder),
+      key: change.key,
+      other: other ? changeEnd(other) : null,
+      relation: change.nextRelation,
+      otherName: change.otherName,
+      ...(override !== undefined ? { pull: override } : {}),
+    });
+  const fresh = build();
+  if ("error" in fresh) throw new CompendiumStoreError(fresh.error, 409);
+  if (!isDeepStrictEqual(fresh.writes, stored.writes)) throw new CompendiumStoreError(changed, 409);
+  const final = pull === undefined ? fresh : build(pull as "pin" | "weak" | null);
+  if ("error" in final) throw new CompendiumStoreError(final.error, 400);
+  assertWritable(entries, final.writes, "An entry this change writes no longer exists");
+  const written = await writeLinkWrites(runtime, entries, final.writes);
+  try {
+    return await saveDecision(runtime.persistence.documents, {
+      ...loaded,
+      patch: { change: final.change, writes: final.writes },
+      status: "applied",
+      before: null,
+      after: null,
+      appliedBy,
+      appliedEntryId: change.holderId,
+      decidedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    await restoreRelationships(runtime, written);
+    throw error;
+  }
+}
+
+/**
+ * Undo a link change: each key goes back to its value before, only where it still reads what Apply wrote (a later
+ * edit stays). Refused when no key does, when an entry is gone or locked, or when the pair would end with more links
+ * than it held before the change (at least one may stay).
+ */
+async function undoLinkChange(runtime: LorebookManagerRuntimeHost, proposal: LmProposal): Promise<LmProposal> {
+  const stored = readLinkChangePatch(proposal.patch);
+  if (!stored) throw new CompendiumStoreError("Undo is unavailable for this suggestion", 409);
+  const { change } = stored;
+  const entries = await entriesById(runtime);
+  assertWritable(entries, stored.writes, "Changed since: an entry this change wrote no longer exists");
+  const valueNow = (write: LmLinkWrite) => stringRelationships(entries.get(write.entryId)!)[write.key] ?? null;
+  const back = reversedLinkWrites(stored.writes.filter((write) => valueNow(write) === write.to));
+  if (back.length === 0) throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
+  const restored = (entryId: string | null): LinkChangeEnd | null => {
+    const entry = entryId ? entries.get(entryId) : undefined;
+    if (!entry) return null;
+    const end = changeEnd(entry);
+    const relationships = { ...end.relationships };
+    for (const write of back) {
+      if (write.entryId !== end.id) continue;
+      if (write.to === null) delete relationships[write.key];
+      else relationships[write.key] = write.to;
+    }
+    return { ...end, relationships };
+  };
+  const holder = restored(change.holderId);
+  if (holder && pairLinkCount(holder, restored(change.otherId), change.otherRef) > Math.max(1, change.pairLinks)) {
+    throw new CompendiumStoreError(
+      `Changed since: Undo would leave ${change.holderName} and ${change.otherName} with two links`,
+      409,
+    );
+  }
+  const written = await writeLinkWrites(runtime, entries, back);
+  try {
+    return await saveDecision(runtime.persistence.documents, { ...proposal, status: "undone" });
+  } catch (error) {
+    await restoreRelationships(runtime, written);
+    throw error;
+  }
+}
+
 // Keep each proposal's Engine writes and document decision in one critical section.
 const deciding = new Set<string>();
 
@@ -931,6 +1159,7 @@ export async function undoProposal(runtime: LorebookManagerRuntimeHost, id: stri
     const proposal = doc && doc.kind === PROPOSAL_DOC_KIND ? toProposal(doc.id, doc.revision, doc.data) : null;
     if (!proposal) throw new CompendiumStoreError("Suggestion not found", 404);
     if (proposal.status !== "applied") throw new CompendiumStoreError("This suggestion cannot be undone again", 409);
+    if (proposal.kind === "change_links") return await undoLinkChange(runtime, proposal);
     if (!proposal.after || proposal.kind === "update_book") {
       throw new CompendiumStoreError("Undo is unavailable for this suggestion", 409);
     }

@@ -1980,7 +1980,11 @@ ${content}`)
             relationships: { "fx-fleet": "leads", "fx-dock": "located_in" },
           }),
         },
-        { ...place("fx-fleet", "Fleet", "The Fleet is based at the Port."), tag: "faction" },
+        {
+          ...place("fx-fleet", "Fleet", "The Fleet is based at the Port.", { relationships: { "fx-banner": "owns" } }),
+          tag: "faction",
+        },
+        { ...place("fx-banner", "Banner", "The Fleet's banner."), tag: "item" },
         place("fx-port", "Port", "The Port is the Fleet's home.", { relationships: { "fx-fleet": "located_in" } }),
         { ...place("fx-crew", "Crew", "The Crew.", { relationships: { "fx-ship": "ally_of" } }), tag: "faction" },
         place("fx-temple", "Temple", "A shrine aboard.", { relationships: { "fx-ship": "part_of" } }),
@@ -2013,6 +2017,8 @@ ${content}`)
             corrections: [
               { link: linkIdOf(prompt, "Port located_in Fleet"), action: "flip" },
               { link: shipLeads, action: "flip" },
+              // An owns from before R1 does nothing; one flip with its relation turns it into belongs_to.
+              { link: linkIdOf(prompt, "Fleet owns Banner"), action: "flip", relation: "belongs_to" },
               // Listed under Ship only, so not Fleet's to correct.
               { link: linkIdOf(prompt, "Crew ally_of Ship"), action: "remove" },
             ],
@@ -2058,14 +2064,19 @@ ${content}`)
     );
     const fixCards = (await listProposals(documents, "pending")).filter((p) => p.kind === "change_links");
     const writesOn = (holder: string) => fixCards.find((p) => p.targetEntryId === holder)?.patch.writes;
-    assert.equal(fixCards.length, 3, "the second correction of one link is left out");
+    assert.equal(fixCards.length, 4, "the second correction of one link is left out");
+    assert.match(fixPrompt, /\] Fleet\n[^[]*stored links:\n- l\d+ Fleet owns Banner\n/, "an inert owns gets an id");
+    assert.deepEqual(writesOn("fx-fleet"), [
+      { entryId: "fx-banner", key: "fx-fleet", from: null, to: "belongs_to" },
+      { entryId: "fx-fleet", key: "fx-banner", from: "owns", to: null },
+    ]);
     assert.deepEqual(writesOn("fx-ship"), [{ entryId: "fx-ship", key: "fx-fleet", from: "leads", to: "member_of" }]);
     assert.deepEqual(writesOn("fx-crew"), [{ entryId: "fx-crew", key: "fx-ship", from: "ally_of", to: null }]);
     assert.deepEqual(writesOn("fx-port"), [
       { entryId: "fx-fleet", key: "fx-port", from: null, to: "located_in" },
       { entryId: "fx-port", key: "fx-fleet", from: "located_in", to: null },
     ]);
-    assert.equal(fixRun.run!.proposals, 3);
+    assert.equal(fixRun.run!.proposals, 4);
     // Asked again, a link whose correction waits isn't corrected twice.
     const again = await runScribeWeaver(fleetWorld.id, { entryIds: ["fx-ship"], targeted: true, mode: "weaver" });
     assert.ok(again.run!.skipped.some(({ why }) => why === "a correction of it already waits in Review"));
@@ -2075,11 +2086,11 @@ ${content}`)
     const portApplied = await applyProposal(runtime, portCard.id);
     const fleetEntry = books.find((book) => book.id === "fix-book")!.entries.find((e) => e.id === "fx-fleet")!;
     const portEntry = books.find((book) => book.id === "fix-book")!.entries.find((e) => e.id === "fx-port")!;
-    assert.deepEqual(fleetEntry.relationships, { "fx-port": "located_in" });
+    assert.deepEqual(fleetEntry.relationships, { "fx-banner": "owns", "fx-port": "located_in" });
     assert.deepEqual(portEntry.relationships, {});
     await undoProposal(runtime, portApplied.id);
     assert.deepEqual(portEntry.relationships, { "fx-fleet": "located_in" });
-    assert.deepEqual(fleetEntry.relationships ?? {}, {});
+    assert.deepEqual(fleetEntry.relationships, { "fx-banner": "owns" });
 
     // No cap on links per entry (D3b-6): a hub keeps every grounded link the answer names.
     const members = ["Ada", "Bram", "Cole", "Dora", "Esk"];

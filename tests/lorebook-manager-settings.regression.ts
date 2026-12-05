@@ -559,6 +559,10 @@ async function storeAndLivePath() {
     for (const hint of ["Two entries hold one link", "pick the main one", "leads goes from the person", "is near"]) {
       assert.ok(weaverPrompt.includes(hint), `the Weaver prompt says "${hint}"`);
     }
+    // R1 slice 8: stored links are corrected only by id, and an old owns / has is always wrong.
+    for (const hint of ["Leave a right link alone", "(owns, has) is from an older version", '"corrections"']) {
+      assert.ok(weaverPrompt.includes(hint), `the Weaver prompt says "${hint}"`);
+    }
 
     const withSheets = await saveSettings(documents, {
       sheets: { character: [" Rank ", "rank", "", "Role"], location: ["Region"], cardState: ["Status", "Mood"] },

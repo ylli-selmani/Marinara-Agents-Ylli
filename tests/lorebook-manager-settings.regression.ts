@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import * as settingsHelpers from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { relatedSummarySettingsFromRecall } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/summary-settings.js";
+import { countLinkLines } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
 import {
   cardStateFields,
   normalizeSheetOverrides,
@@ -646,9 +647,14 @@ async function storeAndLivePath() {
     assert.doesNotMatch(summarized, /Syliveera greets the guest/, "the child's full sheet is not activated");
     const summaryRun = (documents.docs.get("live_run:chat-1")!.data as { runs: LmLiveRunRecord[] }).runs[0]!;
     assert.equal(summaryRun.relatedSummaryCount, 1);
+    assert.equal(summaryRun.linkNameCount, 0);
     assert.ok((summaryRun.relatedSummaryTokens ?? 0) > 0);
     assert.ok(summaryRun.totalTokens <= summaryRun.tokenBudget);
     assert.ok(!summaryRun.activated.some((item) => item.ref === "lore:syliveera"));
+    // R2: the run stores the links block, not the court's text again.
+    const court = summaryRun.activated.find((item) => item.ref === "lore:unseelie");
+    assert.equal(court?.linksBlock, "Links:\n- In it:\n  - Syliveera: Syliveera guards the Court gate.");
+    assert.equal(court?.injectedContent, undefined);
     await updateCompendium(documents, plain.id, {
       // A 0% share is the only off switch since R1 took the toggle away.
       overrides: { recall: { ...summaryWorld.overrides.recall, relatedSummariesBudgetPercent: 0 } },
@@ -1246,6 +1252,7 @@ async function settingsNavigationCases() {
     "./useFillHeight": { useFillHeight: ({ enabled }: { enabled: boolean }) => heightEnabled.push(enabled) },
     "../../../../shared/src/features/agents/lorebook-manager/placement.js": placementHelpers,
     "../../../../shared/src/features/agents/lorebook-manager/retrieval.js": { simulateLorebookRetrieval },
+    "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js": { countLinkLines },
     "../../../../shared/src/features/agents/lorebook-manager/sheets.js": { cardStateFields },
   });
   const simulationProps = {

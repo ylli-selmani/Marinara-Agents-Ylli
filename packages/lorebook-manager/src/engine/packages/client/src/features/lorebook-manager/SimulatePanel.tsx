@@ -13,6 +13,7 @@ import type {
   LmRetrievalInput,
   LmCompendium,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
+import { countLinkLines } from "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js";
 import { fetchSettings, fetchSemanticScores, lmQueryKeys, type LmEntryPatch } from "./api";
 import { LmSelect } from "./LmSelect";
 import { useCompactViewport } from "./useCompactViewport";
@@ -58,6 +59,15 @@ const SIM_STYLE = `
   }
 }
 `;
+
+/** "12 link names, 4 related summaries (~310 tokens)": names and summaries apart, also when one of them is 0 (R2). */
+export function linksCountLabel(names: number, summaries: number, tokens?: number): string {
+  const parts = [
+    ...(names > 0 ? [`${names} link ${names === 1 ? "name" : "names"}`] : []),
+    ...(summaries > 0 ? [`${summaries} related ${summaries === 1 ? "summary" : "summaries"}`] : []),
+  ];
+  return `${parts.join(", ")}${tokens === undefined ? "" : ` (~${tokens.toLocaleString()} tokens)`}`;
+}
 
 export const TIER_LABEL: Record<LmRetrievalActivatedItem["tier"], string> = {
   constant: "Constant",
@@ -239,6 +249,12 @@ export function SimulatePanel({
   };
 
   const budgetPercent = Math.min(100, Math.round((result.totalTokens / Math.max(1, result.tokenBudget)) * 100));
+  const linkLines = countLinkLines((result.relatedSummaries?.parents ?? []).flatMap((parent) => parent.lines));
+  const simulatedLinks = linksCountLabel(
+    linkLines.names,
+    linkLines.summaries,
+    result.relatedSummaries?.usedTokens ?? 0,
+  );
 
   const buildHighlight = (): SimGraphHighlight => {
     const directRefs = new Set<string>();
@@ -468,9 +484,7 @@ export function SimulatePanel({
               <span className="text-xs font-normal text-[var(--muted-foreground)]">
                 ~{result.totalTokens} / {result.tokenBudget} tokens ({budgetPercent}%) · {result.durationMs.toFixed(1)}{" "}
                 ms
-                {result.relatedSummaries?.usedTokens
-                  ? ` · ${result.relatedSummaries.parents.reduce((sum, parent) => sum + parent.lines.length, 0)} related summaries (~${result.relatedSummaries.usedTokens} tokens)`
-                  : ""}
+                {result.relatedSummaries?.usedTokens ? ` · ${simulatedLinks}` : ""}
               </span>
             </div>
             <div className="h-1.5 w-56 max-w-full overflow-hidden rounded-full bg-[var(--border)]">
@@ -529,7 +543,7 @@ export function SimulatePanel({
           <div className="space-y-1.5">
             {displayItems.map((plannedItem) => {
               const item = plannedItem.item;
-              // An active card's linked entry with no current-state lines sends only its related entries (R1).
+              // An active card's linked entry with no current-state lines sends only its links (R1, R2).
               const summaryOnly = result.relatedSummaries?.parents.some(
                 (parent) => parent.parentRef === item.entry.ref && parent.summaryOnly,
               );
@@ -554,9 +568,9 @@ export function SimulatePanel({
                         {summaryOnly ? (
                           <span
                             className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]"
-                            title="This card's linked entry has no current-state lines, so only its related entries are sent, never its own text."
+                            title="This card's linked entry has no current-state lines, so only its links are sent, never its own text."
                           >
-                            Related entries only
+                            Links only
                           </span>
                         ) : null}
                         <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">

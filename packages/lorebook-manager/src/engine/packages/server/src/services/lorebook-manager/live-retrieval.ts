@@ -14,7 +14,11 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import { simulateLorebookRetrieval } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
 import { relatedSummarySettingsFromRecall } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
-import { finalizeRelatedSummaries } from "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js";
+import {
+  countLinkLines,
+  finalizeRelatedSummaries,
+  renderLinksBlock,
+} from "../../../../shared/src/features/agents/lorebook-manager/related-summaries.js";
 import type {
   LmChatRuns,
   LmCompendium,
@@ -331,9 +335,21 @@ export function toLiveRunRecord(
   totalMs?: number,
   plannedItems?: readonly LmPlannedPlacementItem[],
 ): LmLiveRunRecord {
-  const summaryLines = new Map(
-    (result.relatedSummaries?.parents ?? []).map((parent) => [parent.parentRef, parent.lines.length] as const),
-  );
+  const blocks = new Map((result.relatedSummaries?.parents ?? []).map((parent) => [parent.parentRef, parent] as const));
+  const turnLines = countLinkLines([...blocks.values()].flatMap((parent) => parent.lines));
+  // The links block goes in apart from the text it follows: with names on nearly every entry, storing whole texts
+  // again would multiply the run documents. A base that isn't the entry's content (a card's state) is kept.
+  const sentText = (item: LmRetrievalResult["activated"][number]) => {
+    const parent = blocks.get(item.entry.ref);
+    if (!parent) return item.injectedContent === undefined ? {} : { injectedContent: item.injectedContent };
+    const { names, summaries } = countLinkLines(parent.lines);
+    return {
+      ...(parent.baseInjectedContent === undefined ? {} : { injectedContent: parent.baseInjectedContent }),
+      linksBlock: renderLinksBlock(parent),
+      ...(names > 0 ? { linkNames: names } : {}),
+      ...(summaries > 0 ? { relatedSummaryLines: summaries } : {}),
+    };
+  };
   // What room left out, as Simulate lists it: the budgets and the linked-entry cap, not filters or gates.
   const skips = result.suppressed.filter(
     (item): item is typeof item & { reason: LmLiveRunSkip["reason"] } =>
@@ -349,7 +365,8 @@ export function toLiveRunRecord(
     tokenBudget: result.tokenBudget,
     ...(result.relatedSummaries
       ? {
-          relatedSummaryCount: result.relatedSummaries.parents.reduce((sum, parent) => sum + parent.lines.length, 0),
+          linkNameCount: turnLines.names,
+          relatedSummaryCount: turnLines.summaries,
           relatedSummaryTokens: result.relatedSummaries.usedTokens,
         }
       : {}),
@@ -368,10 +385,9 @@ export function toLiveRunRecord(
           name: item.entry.name,
           lorebookName: item.entry.lorebookName,
           tier: item.tier,
-          ...(item.injectedContent === undefined ? {} : { injectedContent: item.injectedContent }),
+          ...sentText(item),
           tokens: item.tokens,
           reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
-          ...(summaryLines.get(item.entry.ref) ? { relatedSummaryLines: summaryLines.get(item.entry.ref) } : {}),
         };
       },
     ),

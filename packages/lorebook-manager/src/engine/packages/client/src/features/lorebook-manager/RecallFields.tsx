@@ -61,7 +61,7 @@ const BUDGET_MODE_LABELS: Record<LmRecallSettings["relatedSummariesBudgetMode"],
 
 const BUDGET_MODE_DESCRIPTIONS: Record<LmRecallSettings["relatedSummariesBudgetMode"], string> = {
   reserved: "Sets their share aside first. Whatever they don't use goes back to full entries.",
-  leftover: "Full entries are picked first; summaries only use what they leave, up to the share.",
+  leftover: "Full entries are picked first; links only use what they leave, up to the share.",
 };
 
 const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
@@ -352,7 +352,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <LmHelp
             wide
             label="related summaries"
-            text="Entries in the prompt bring their related entries along as one line each: the saved Description, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). Lines the turn's text mentions come first; the rest change from turn to turn. Loose matches don't start lines, empty descriptions are skipped, and no extra model call is made. Set the share to 0% to turn them off."
+            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). A linked entry that isn't in the prompt gets one line under its parent instead: the saved Description, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). Lines the turn's text mentions come first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made. Set the share to 0% to turn the names and the summaries off."
           />
         </div>
 
@@ -363,7 +363,7 @@ export function RecallFields(props: RecallFieldsProps) {
               <LmHelp
                 wide
                 label="summary budget"
-                text="Keep room for them sets their share of the token budget aside first; whatever they don't use goes back to full entries. Only if room is left picks full entries first and lets summaries use what's left, up to the share."
+                text="Keep room for them sets their share of the token budget aside first; whatever they don't use goes back to full entries. Only if room is left picks full entries first and lets the links use what's left, up to the share."
               />
               <LmSelect
                 label="Related summary budget"
@@ -385,7 +385,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesBudgetPercent"
             label="Up to (% of budget)"
-            help="The most of the token budget related summaries may use (0–50%; 0 turns them off, an active character's family lines too). With Keep room for them, this much is set aside first."
+            help="The most of the token budget the Links blocks may use, names and summaries together (0–50%; 0 turns them off, an active character's family lines too). With Keep room for them, this much is set aside first."
             min={0}
             max={50}
             props={props}
@@ -393,7 +393,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesMaxPerParent"
             label="Max per parent"
-            help="Most lines under a place, a keyword hit or an active character's linked entry (1–30)."
+            help="Most summary lines under a place, a keyword hit or an active character's linked entry (1–30)."
             min={1}
             max={30}
             props={props}
@@ -401,7 +401,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesMaxPerPulledParent"
             label="Max per pulled parent"
-            help="Most lines under an entry a link pulled in (0–30; 0 = none). It never lists the entry that pulled it."
+            help="Most summary lines under an entry a link pulled in (0–30; 0 = none). It names the entry that pulled it, never describes it."
             min={0}
             max={30}
             props={props}

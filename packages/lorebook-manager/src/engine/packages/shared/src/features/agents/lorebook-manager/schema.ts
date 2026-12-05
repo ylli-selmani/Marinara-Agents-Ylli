@@ -503,20 +503,32 @@ export interface LmLiveRunRecord {
   durationMs: number;
   totalTokens: number;
   tokenBudget: number;
+  /** Link names in this turn's links blocks (R2; absent on older runs). */
+  linkNameCount?: number;
+  /** Related-summary lines (descriptions) in this turn's links blocks. */
   relatedSummaryCount?: number;
+  /** Tokens of every links block, names and summaries together. */
   relatedSummaryTokens?: number;
   activated: Array<{
     ref: string;
     name: string;
     lorebookName: string;
     tier: LmRetrievalActivatedItem["tier"];
+    /**
+     * What was sent instead of the entry's own content (a card's current state; "" for an item that is only its
+     * links). Absent when the entry's content was sent. Runs before R2 kept the links block inside it.
+     */
     injectedContent?: string;
+    /** The links block appended to the item's text this turn (R2), stored apart so runs don't repeat entry texts. */
+    linksBlock?: string;
     slotLabel?: string;
     outletName?: string;
     groupTag?: string | null;
     tokens: number;
     reasons: Array<{ kind: LmRetrievalReasonKind; detail: string }>;
-    /** Related-summary lines appended to this entry's text this turn (its `injectedContent` carries them). */
+    /** Link names in this item's links block. */
+    linkNames?: number;
+    /** Related-summary lines in this item's links block. */
     relatedSummaryLines?: number;
   }>;
   suppressedCount: number;

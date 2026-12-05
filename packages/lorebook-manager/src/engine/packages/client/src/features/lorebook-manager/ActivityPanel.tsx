@@ -6,7 +6,7 @@ import { fetchLiveRuns, lmQueryKeys } from "./api";
 import { useCompactViewport } from "./useCompactViewport";
 import { useFillHeight } from "./useFillHeight";
 import { LoresmithActivity } from "./LoresmithActivity";
-import { REASON_BADGE_STYLE, TIER_LABEL } from "./SimulatePanel";
+import { REASON_BADGE_STYLE, TIER_LABEL, linksCountLabel } from "./SimulatePanel";
 
 export interface ActivityPanelProps {
   /** The chat the agent page was opened from, preselected when it has runs. */
@@ -108,9 +108,9 @@ function RunCard({
           <span>
             ~{run.totalTokens.toLocaleString()} / {run.tokenBudget.toLocaleString()} tokens
           </span>
-          {run.relatedSummaryCount ? (
+          {run.linkNameCount || run.relatedSummaryCount ? (
             <span>
-              {run.relatedSummaryCount} related summaries (~{(run.relatedSummaryTokens ?? 0).toLocaleString()} tokens)
+              {linksCountLabel(run.linkNameCount ?? 0, run.relatedSummaryCount ?? 0, run.relatedSummaryTokens ?? 0)}
             </span>
           ) : null}
           {overLimit ? (
@@ -216,7 +216,8 @@ function RunCard({
 
 /**
  * One entry the turn sent. Every row opens to its text (Gate 2: only rows with related summaries opened, since only
- * their sent text differed from the entry); the sent text when it differed, else the entry as the open graph has it.
+ * their sent text differed from the entry); the sent text when it differed, else the entry as the open graph has it,
+ * then its links block (R2: stored apart from the text).
  */
 function EntryRow({
   item,
@@ -228,7 +229,10 @@ function EntryRow({
   onInspectNode: (ref: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const summaries = item.relatedSummaryLines ?? 0;
+  const links =
+    item.linkNames || item.relatedSummaryLines
+      ? linksCountLabel(item.linkNames ?? 0, item.relatedSummaryLines ?? 0)
+      : "";
   return (
     <details
       open={open}
@@ -254,9 +258,9 @@ function EntryRow({
             <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
               {item.lorebookName} · {TIER_LABEL[item.tier] ?? item.tier}
             </span>
-            {summaries > 0 ? (
+            {links ? (
               <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
-                + {summaries} related {summaries === 1 ? "summary" : "summaries"}
+                + {links}
               </span>
             ) : null}
           </div>
@@ -297,13 +301,14 @@ function EntryRow({
           </div>
         ) : null}
       </summary>
-      {text !== null ? (
-        <p className="whitespace-pre-wrap">{text}</p>
-      ) : (
+      {text === null ? (
         <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
           This entry isn&apos;t in the open graph. Open its Compendium to read it here.
         </p>
-      )}
+      ) : text ? (
+        <p className="whitespace-pre-wrap">{text}</p>
+      ) : null}
+      {item.linksBlock ? <p className="whitespace-pre-wrap">{item.linksBlock}</p> : null}
     </details>
   );
 }

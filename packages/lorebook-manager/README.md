@@ -61,17 +61,33 @@ In **Categories → Copy configuration**, choose another Compendium to copy its 
 
 These settings do not duplicate lorebooks. If two Compendiums use the same book, editing its entry text still changes the same underlying Engine entry. Simulation uses saved settings, so save changes before testing them.
 
-### Related summaries
+### Links
 
-Entries in the prompt bring their related entries along as one line each: the saved **Summary**, not the whole entry. A location can include grouped Character and Location summaries without injecting their full sheets into separate contexts. Only saved summaries are used; entries without one are skipped and no model call is added. In **World settings → Recall**, **Up to (% of budget)** sets their share of the token budget: 15% by default, and 0% turns them off.
+Every entry in the prompt ends with a short **Links** block that names what it links to, worded from that entry:
 
-**Keep room for them** sets that share aside before full entries are packed; unused room returns to full entries. **Only if room is left** fills space left after ordinary selection, up to the same share. Both modes respect the total and the parent contribution's book budget; summaries are part of the budget, not extra tokens.
+```
+Links:
+- Located in: North Harbor
+- In it: Lighthouse; Old Pier
+  - Dock: Wooden piers along the bay.
+- Allies: Mina
+```
 
-Parents are places and keyword hits and an active character's linked entry, with up to **Max per parent** lines (6 by default), and entries a link pulled in, with up to **Max per pulled parent** (3; 0 for none). A pulled parent never lists the entry that pulled it. An active character's linked entry with no card-state lines to send gets only its summary lines, never its content.
+There is one line per relation and direction, in a fixed order: up the hierarchy (Located in, Part of, Member of, Belongs to, Is a, Leads), down it (In it, Sections, Members, Owns, Examples, Led by), Uses and Used by, then the both-ways relations (Near, Family, Lovers, Allies, Rivals, and Related last). A line names at most 8 entries. Relations that do nothing in recall (`needs`, `represents`, an old `owns`) print nothing.
 
-`located_in`, `part_of`, `member_of` and `belongs_to` always list the child under its parent; both-ways relations and Weak links list each entry under the other. Under **Relations to follow**, **Leads** lists a group's leader (on by default), **Is a** the instances of a kind and **Uses** a user's abilities. Lines the turn's text mentions come first. The rest change from turn to turn but follow the text, so Simulate, Peek, the send and every swipe of the same turn show the same lines; relations take turns, so one kind can't crowd out the rest, and `related_to` comes last. Summaries are grouped by their configured category inside the parent's existing placement. Disabled, out-of-scope, unmet-needs and exclusive-group alternative entries stay out, and so do relations that do nothing in recall. A selective entry gets its line without its secondary keys (they gate the full entry, not the pointer), unless its NOT-logic exclusion words are in the chat. Fully injected children are not repeated. Summaries do not activate entries, satisfy gates or trigger more links.
+- A linked entry that is in the prompt too is named on both ends. That covers an entry, an active character's linked entry (named after the card) and an active Character Card or Persona itself.
+- An entry names its own place, whole, group, owner or kind even when the prompt doesn't hold it, behind the same rules as a summary below.
+- A linked entry the prompt doesn't hold can get a **related summary** under its line: the saved **Summary**, not the whole entry. A location can carry its people and places this way without injecting their full sheets. Entries without a saved summary are skipped, and no model call is added.
 
-Shared-word and meaning-only hits don't start lines. A constant is in every turn, so it anchors summaries, primes neighbours and pulls 1-hop links only when a key, the location or the text found it as well. Returning unused reservation appends eligible full entries while preserving selected parents and exclusive-group winners. Those additional parents do not start another summary pass. Live retrieval removes unsafe summaries again after the Librarian; Simulate shares the same code selection and enrichment, without running the Librarian. Both views include summary tokens in their totals.
+In **World settings → Recall**, **Up to (% of budget)** sets the share of the Links blocks, names and summaries together: 15% by default, and 0% turns them off.
+
+**Keep room for them** sets that share aside before full entries are packed; unused room returns to full entries. **Only if room is left** fills space left after ordinary selection, up to the same share. Both modes respect the total and the entry's book budget; links are part of the budget, not extra tokens.
+
+Summaries sit under parents: places and keyword hits and an active character's linked entry, with up to **Max per parent** lines (6 by default), and entries a link pulled in, with up to **Max per pulled parent** (3; 0 for none). A pulled parent names the entry that pulled it but never describes it. Constants alone and loose picks hold names only. An active character's linked entry with no card-state lines to send gets only its links, headed with the card's name (`Mina's links:`), never its content.
+
+`located_in`, `part_of`, `member_of` and `belongs_to` always describe the child under its parent; both-ways relations and Weak links describe each entry under the other. Under **Relations to follow**, **Leads** describes a group's leader (on by default), **Is a** the instances of a kind and **Uses** a user's abilities. Lines the turn's text mentions come first. The rest change from turn to turn but follow the text, so Simulate, Peek, the send and every swipe of the same turn show the same lines; relations take turns, so one kind can't crowd out the rest, and `related_to` comes last. Disabled, out-of-scope, unmet-needs and exclusive-group alternative entries get neither a summary nor an upward name. A selective entry gets its line without its secondary keys (they gate the full entry, not the pointer), unless its NOT-logic exclusion words are in the chat. A child that is in the prompt in full gets its name, not its summary. Links do not activate entries, satisfy gates or trigger more links.
+
+Shared-word and meaning-only hits don't start summaries. A constant is in every turn, so it anchors summaries, primes neighbours and pulls 1-hop links only when a key, the location or the text found it as well; alone it still names its links. Returning unused reservation appends eligible full entries while preserving selected parents and exclusive-group winners; a child it adds keeps its line as a name, and the added entries don't get a block of their own. Live retrieval checks the lines again after the Librarian: names of entries it turned down go, and a summary whose child is now in the prompt becomes a name. Simulate shares the same selection and blocks, without running the Librarian. Both views include link tokens in their totals.
 
 **Re-tidy all** in Review marks every entry in the selected Compendium as untidied and, after confirmation, tidies a fresh first batch. That batch replaces its entries' waiting suggestions; later batches skip an entry while a suggestion for it waits in Review. Applied edits stay intact. **Stop** ends a running Tidy entries, Redo or Re-tidy batch; a batch stopped before the model answered saves nothing.
 
@@ -128,7 +144,7 @@ To group several entries, turn on **Select** in Graph and click entries or drag 
 
 Use **Edit entry → Placement & Exclusive Groups** to set position, order, depth or outlet, and exclusive group and weight. Within an exclusive group, higher weight wins (blank means 100). At equal weight, a non-constant entry beats a constant, followed by retrieval score, lower order and name. If the preferred entry cannot activate or Stage 2 rejects it, an eligible fallback can take its place within the token budget.
 
-**Settings → Simulate** shows resolved slots and heading previews. Enter comma-separated **Active preset outlets** to test a preset, and use **Sort by placement** to compare ordering. **Activity** shows where entries from live runs landed. Every entry row opens to the text the turn sent (the entry as the open graph has it, or with its related summaries, which the row counts). **Skipped by budget** lists what the token budgets or the linked-entry cap left out, as Simulate does. Loresmith's runs open to the model, the time and what they left out.
+**Settings → Simulate** shows resolved slots and heading previews. Enter comma-separated **Active preset outlets** to test a preset, and use **Sort by placement** to compare ordering. **Activity** shows where entries from live runs landed. Every entry row opens to the text the turn sent: the entry as the open graph has it (or a card's state), then its Links block. The row and the run count link names and related summaries apart. **Skipped by budget** lists what the token budgets or the linked-entry cap left out, as Simulate does. Loresmith's runs open to the model, the time and what they left out.
 
 ## When something goes wrong
 

@@ -344,13 +344,20 @@ async function main() {
         tokenBudget: 120,
         activated: [
           {
-            entry: entryOf("hall"),
+            entry: { ...entryOf("hall"), content: "Hall." },
             tier: "direct",
             tokens: 60,
             reasons: [],
-            injectedContent: "Hall.\n- Guard: a guard.",
+            injectedContent: "Hall.\n\nLinks:\n- Members: gate\n  - Guard: a guard.",
           },
           { entry: entryOf("gate"), tier: "direct", tokens: 40, reasons: [] },
+          {
+            entry: { ...entryOf("stub"), content: "STUB BODY." },
+            tier: "card",
+            tokens: 20,
+            reasons: [],
+            injectedContent: "Mina, current state:\nRole: Hero\n\nLinks:\n- Family: gate",
+          },
         ],
         suppressed: [
           skipOf("cellar", "over_budget"),
@@ -361,13 +368,60 @@ async function main() {
         relatedSummaries: {
           allocatedTokens: 20,
           usedTokens: 10,
-          parents: [{ parentRef: "lore:hall", baseTokens: 50, tokens: 60, lines: [{}, {}] }],
+          parents: [
+            {
+              parentRef: "lore:hall",
+              baseTokens: 50,
+              tokens: 60,
+              lines: [
+                { childRef: "lore:gate", name: "gate", kind: "in_prompt", relation: "member_of", direction: "in" },
+                {
+                  childRef: "lore:guard",
+                  name: "Guard",
+                  kind: "summary",
+                  relation: "member_of",
+                  direction: "in",
+                  description: "a guard.",
+                },
+              ],
+            },
+            {
+              parentRef: "lore:stub",
+              baseTokens: 15,
+              baseInjectedContent: "Mina, current state:\nRole: Hero",
+              tokens: 20,
+              lines: [
+                { childRef: "lore:gate", name: "gate", kind: "in_prompt", relation: "family_of", direction: "both" },
+              ],
+            },
+          ],
         },
       } as unknown as Parameters<typeof toLiveRunRecord>[1],
       new Date().toISOString(),
     );
-    assert.equal(record.activated.find((item) => item.ref === "lore:hall")?.relatedSummaryLines, 2);
-    assert.equal(record.activated.find((item) => item.ref === "lore:gate")?.relatedSummaryLines, undefined);
+    // R2: the links block is stored apart, counted as names and summaries; the entry's own text isn't stored again.
+    const recordOf = (ref: string) => record.activated.find((item) => item.ref === ref);
+    assert.deepEqual([record.linkNameCount, record.relatedSummaryCount, record.relatedSummaryTokens], [2, 1, 10]);
+    assert.deepEqual(
+      recordOf("lore:hall"),
+      {
+        ref: "lore:hall",
+        name: "hall",
+        lorebookName: "Court",
+        tier: "direct",
+        linksBlock: "Links:\n- Members: gate\n  - Guard: a guard.",
+        linkNames: 1,
+        relatedSummaryLines: 1,
+        tokens: 60,
+        reasons: [],
+      },
+      "no injectedContent: the entry's own content was sent",
+    );
+    assert.equal(recordOf("lore:stub")?.injectedContent, "Mina, current state:\nRole: Hero", "a card's state is kept");
+    assert.equal(recordOf("lore:stub")?.linksBlock, "Links:\n- Family: gate");
+    assert.equal(recordOf("lore:stub")?.relatedSummaryLines, undefined, "names only: no summary count");
+    assert.equal(recordOf("lore:gate")?.linksBlock, undefined);
+    assert.equal(recordOf("lore:gate")?.linkNames, undefined);
     assert.deepEqual(
       record.skipped?.slice(0, 2).map((item) => `${item.name} ${item.reason}`),
       ["cellar over_budget", "tower hop_limit"],

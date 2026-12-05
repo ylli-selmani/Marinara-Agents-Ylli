@@ -155,6 +155,17 @@ function renderBlock(lines: readonly LmRelatedSummaryLine[], header = DEFAULT_HE
   ].join("\n");
 }
 
+/** One entry's links block as the prompt got it, header included (Activity stores it apart from the entry's text). */
+export function renderLinksBlock(parent: Pick<LmRelatedSummaryInfo["parents"][number], "lines" | "header">): string {
+  return renderBlock(parent.lines, parent.header);
+}
+
+/** Names and summaries counted apart: Simulate and Activity show both, also on a turn with names only. */
+export function countLinkLines(lines: readonly LmRelatedSummaryLine[]): { names: number; summaries: number } {
+  const summaries = lines.filter((line) => line.kind === "summary").length;
+  return { names: lines.length - summaries, summaries };
+}
+
 function appendedSuffix(baseText: string, block: string): string {
   if (!block) return "";
   return baseText.length > 0 ? `\n\n${block}` : block;

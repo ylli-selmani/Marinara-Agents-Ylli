@@ -205,7 +205,6 @@ export interface LmRetrievalInput {
   /** How far a shared-word hit must stand out to count (default "normal"). */
   bm25Strictness?: LmBm25Strictness;
   relatedSummaries?: LmRelatedSummarySettings;
-  summaryPlacement?: LmPlacementSettings;
 }
 
 export interface LmRelatedSummarySettings {
@@ -221,12 +220,22 @@ export interface LmRelatedSummarySettings {
   optionalRelations: string[];
 }
 
+/**
+ * One linked entry in a links block (R2): `in_prompt` names a neighbour the prompt already holds, `upward` names the
+ * entry's place, whole, group, owner or kind when the prompt doesn't hold it, `summary` adds a short description for
+ * a neighbour the prompt doesn't hold (the related summaries).
+ */
+export type LmRelatedLineKind = "in_prompt" | "upward" | "summary";
+
 export interface LmRelatedSummaryLine {
   childRef: string;
   name: string;
-  categoryId: string;
-  categoryLabel: string;
-  description: string;
+  kind: LmRelatedLineKind;
+  relation: string;
+  /** Seen from the entry the block sits under: `out` when it stores the link, `both` for a lateral. */
+  direction: "out" | "in" | "both";
+  /** Summary lines only. */
+  description?: string;
 }
 
 export interface LmRelatedSummaryInfo {
@@ -240,7 +249,7 @@ export interface LmRelatedSummaryInfo {
     lines: LmRelatedSummaryLine[];
     /** A card's linked entry with nothing else in the prompt: the item is only its lines, and leaves with the last. */
     summaryOnly?: boolean;
-    /** The block's first line, when it isn't the default "Related entries (brief context):". */
+    /** The block's first line, when it isn't the default "Links:". */
     header?: string;
   }>;
 }

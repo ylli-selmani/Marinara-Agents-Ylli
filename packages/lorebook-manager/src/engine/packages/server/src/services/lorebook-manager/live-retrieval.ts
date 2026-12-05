@@ -575,12 +575,11 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
       extraStopwords: settings.extraStopwords,
       bm25Strictness: settings.bm25Strictness,
       relatedSummaries: relatedSummarySettingsFromRecall(settings),
-      summaryPlacement: packageSettings?.placement,
     },
     lorebookIds,
   );
   // Stage 2 checks only the loose picks (shared words or meaning), and keeps them whenever it can't answer.
-  const finalize = (value: LmRetrievalResult) => finalizeRelatedSummaries(value, payload, packageSettings?.placement);
+  const finalize = (value: LmRetrievalResult) => finalizeRelatedSummaries(value, payload);
   const gate = await runStage2Gate(
     settings,
     stage1,

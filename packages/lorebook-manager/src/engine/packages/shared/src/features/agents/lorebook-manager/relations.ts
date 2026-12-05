@@ -184,3 +184,62 @@ export function summarizesLink(
   if (direction !== "in") return false;
   return ALWAYS_SUMMARIZED.has(rel) || optional.has(rel);
 }
+
+/**
+ * The words a links block uses for a relation, seen from the entry the block sits under (R2): `out` when that entry
+ * stores the link ("Located in: North Harbor"), `in` when the other one does ("In it: Lighthouse"). Laterals read
+ * the same both ways. Prompt text: Ylli approved it with the R2 lock (2026-12-05).
+ */
+const LINK_LABELS: Readonly<Record<string, { out: string; in: string }>> = {
+  located_in: { out: "Located in", in: "In it" },
+  part_of: { out: "Part of", in: "Sections" },
+  member_of: { out: "Member of", in: "Members" },
+  belongs_to: { out: "Belongs to", in: "Owns" },
+  is_a: { out: "Is a", in: "Examples" },
+  leads: { out: "Leads", in: "Led by" },
+  uses: { out: "Uses", in: "Used by" },
+  near: { out: "Near", in: "Near" },
+  family_of: { out: "Family", in: "Family" },
+  lover_of: { out: "Lovers", in: "Lovers" },
+  ally_of: { out: "Allies", in: "Allies" },
+  rival_of: { out: "Rivals", in: "Rivals" },
+  related_to: { out: "Related", in: "Related" },
+};
+
+const HIERARCHY_ORDER = ["located_in", "part_of", "member_of", "belongs_to", "is_a", "leads"];
+/** Line order in a links block: up the hierarchy, down it, uses, then laterals with `related_to` last. */
+const LINK_LINE_ORDER: readonly string[] = [
+  ...HIERARCHY_ORDER.map((relation) => `${relation}:out`),
+  ...HIERARCHY_ORDER.map((relation) => `${relation}:in`),
+  "uses:out",
+  "uses:in",
+  "near",
+  "family_of",
+  "lover_of",
+  "ally_of",
+  "rival_of",
+  "related_to",
+];
+
+/** The label for one line of a links block, or null for `needs`, `represents` and relations this table doesn't know. */
+export function linkLabel(relation: string, direction: LmLinkDirection): string | null {
+  const labels = LINK_LABELS[relation.trim().toLowerCase()];
+  if (!labels) return null;
+  return direction === "in" ? labels.in : labels.out;
+}
+
+/** The line a link goes on: one per relation and direction, one per relation for a lateral. */
+export function linkLineKey(relation: string, direction: LmLinkDirection): string {
+  const rel = relation.trim().toLowerCase();
+  return relationBucket(rel) === "lateral" ? rel : `${rel}:${direction === "in" ? "in" : "out"}`;
+}
+
+export function linkLineRank(key: string): number {
+  const index = LINK_LINE_ORDER.indexOf(key);
+  return index < 0 ? LINK_LINE_ORDER.length : index;
+}
+
+/** A link up the hierarchy from the entry that stores it: its place, whole, group, owner, kind or what it leads. */
+export function isUpwardLink(relation: string, direction: LmLinkDirection): boolean {
+  return relationBucket(relation) === "hierarchical" && direction === "out";
+}

@@ -502,7 +502,6 @@ function stage1Matches(ctx: FillContext, instructions: string): LmRetrievalResul
       extraStopwords: recall.extraStopwords,
       bm25Strictness: recall.bm25Strictness,
       relatedSummaries: relatedSummarySettingsFromRecall(recall),
-      summaryPlacement: ctx.settings.placement,
     },
     new Set(ctx.compendium.lorebookIds),
   );
@@ -629,7 +628,8 @@ function fillReferences(
   for (const parent of stage1.relatedSummaries?.parents ?? []) {
     // A removed parent takes its lines along: they are only here "under" it.
     if (skip.has(parent.parentRef)) continue;
-    for (const line of parent.lines) consider(line.childRef, `summary under ${nameOf(parent.parentRef)}`);
+    for (const line of parent.lines)
+      if (line.kind === "summary") consider(line.childRef, `summary under ${nameOf(parent.parentRef)}`);
   }
 
   const picked: Array<LmEntryNode | LmEntityNode> = [];

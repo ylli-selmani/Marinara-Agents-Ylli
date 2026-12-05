@@ -1,12 +1,13 @@
 /**
- * Related child summaries: off parity, the reserved/leftover budget split, the append-only refill, and the Stage 2
- * finalizer's removal-only contract. The fixtures drive the real `simulateLorebookRetrieval` and placement helpers;
- * no packing or formatting logic is copied into the test.
+ * The links block under injected entries (R2) and its related summaries: off parity, the reserved/leftover budget
+ * split, the append-only refill, names on both ends of a link, upward names and their gates, and the Stage 2
+ * finalizer's shrink-or-remove contract. The fixtures drive the real `simulateLorebookRetrieval`; no packing or
+ * formatting logic is copied into the test.
  */
 import assert from "node:assert/strict";
 import {
-  dropRelatedSummaryChild,
   finalizeRelatedSummaries,
+  shrinkRelatedSummaryChild,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/related-summaries.js";
 import {
   estimateEntryTokens,
@@ -16,7 +17,7 @@ import { DEFAULT_RELATED_SUMMARIES } from "../packages/lorebook-manager/src/engi
 import type {
   LmEntryNode,
   LmGraphPayload,
-  LmPlacementSettings,
+  LmRelatedLineKind,
   LmRelatedSummarySettings,
   LmRetrievalActivatedItem,
   LmRetrievalInput,
@@ -47,6 +48,18 @@ const entry = (id: string, patch: Partial<LmEntryNode> = {}): LmEntryNode => ({
   ...patch,
 });
 
+/** A Character Card or Persona node, so blocks can name it. */
+const castNode = (kind: "character" | "persona", id: string, name: string) =>
+  ({
+    nodeType: kind,
+    ref: `${kind === "character" ? "char" : "persona"}:${id}`,
+    id,
+    name,
+    description: "",
+    aliases: [],
+    family: "character",
+  }) as unknown as LmEntryNode;
+
 const payloadOf = (entries: LmEntryNode[]): LmGraphPayload => ({
   lorebooks: [],
   nodes: entries,
@@ -72,20 +85,28 @@ const summarySettings = (patch: Partial<LmRelatedSummarySettings> = {}): LmRelat
 const run = (entries: LmEntryNode[], overrides: Partial<LmRetrievalInput> = {}, scoped?: ReadonlySet<string>) =>
   simulateLorebookRetrieval(payloadOf(entries), input(overrides), scoped);
 
-const withoutDuration = (result: ReturnType<typeof simulateLorebookRetrieval>) => ({
+type RunResult = ReturnType<typeof run>;
+
+const withoutDuration = (result: RunResult) => ({
   ...result,
   durationMs: 0,
 });
 
-const placement: LmPlacementSettings = {
-  headingMode: "never",
-  defaultSlot: "before",
-  groups: [
-    { id: "people", label: "People", slot: "before", wrapTag: "people", outletName: "people", masterEntryId: null },
-    { id: "places", label: "Places", slot: "before", wrapTag: "places", outletName: "places", masterEntryId: null },
-  ],
-  entryGroups: { sailor: "people", lighthouse: "places", dock: "places" },
-};
+/** The child refs of one entry's block, optionally only one kind of line. */
+const linesOf = (result: RunResult, parentRef: string, kind?: LmRelatedLineKind) =>
+  result.relatedSummaries?.parents
+    .find((parent) => parent.parentRef === parentRef)
+    ?.lines.filter((line) => !kind || line.kind === kind)
+    .map((line) => line.childRef) ?? [];
+const summaryLinesOf = (result: RunResult, parentRef: string) => linesOf(result, parentRef, "summary");
+const contentOf = (result: RunResult, id: string) =>
+  result.activated.find((item) => item.entry.ref === `lore:${id}`)?.injectedContent;
+const tokensAddUp = (result: RunResult, label: string) =>
+  assert.equal(
+    result.totalTokens,
+    result.activated.reduce((sum, item) => sum + item.tokens, 0),
+    label,
+  );
 
 function offIsExact() {
   const entries = [
@@ -102,6 +123,7 @@ function offIsExact() {
   assert.equal("relatedSummaries" in off, false, "off adds no result field");
   assert.equal(finalizeRelatedSummaries(off, payloadOf(entries)), off, "the finalizer is identity when off");
   assert.ok(off.activated.some((item) => item.entry.ref === "lore:anchor"));
+  assert.equal(contentOf(off, "anchor"), undefined, "0% turns the names off too");
 }
 
 function unusedReserveIsRefunded() {
@@ -223,7 +245,8 @@ function parentBookRemainingCap() {
   assert.ok(result.totalTokens <= 200);
 }
 
-function fullChildDropsItsSummary() {
+// R2: a child the refill takes as a full entry keeps its link as a name; only the description goes.
+function fullChildShrinksItsSummary() {
   const child = entry("child", {
     name: "Child",
     content: "z".repeat(32),
@@ -246,22 +269,21 @@ function fullChildDropsItsSummary() {
     maxOneHop: 0,
     relatedSummaries: summary,
   });
-  assert.ok((planned.relatedSummaries?.usedTokens ?? 0) > 0, "the child was summarized");
+  assert.deepEqual(summaryLinesOf(planned, "lore:anchor"), ["lore:child"], "the child was summarized");
   assert.ok(!planned.activated.some((item) => item.entry.ref === "lore:child"));
 
   const result = run(entries, { queryText: "scout anchor", tokenBudget: 60, relatedSummaries: summary });
   const fullChild = result.activated.find((item) => item.entry.ref === "lore:child");
   assert.ok(fullChild, "refill selected the child as a full entry");
   assert.ok(!result.suppressed.some((item) => item.entry.ref === "lore:child"));
-  const anchor = result.activated.find((item) => item.entry.ref === "lore:anchor");
-  assert.equal(anchor?.injectedContent, undefined, "the duplicate summary line is gone");
-  assert.equal(result.relatedSummaries?.usedTokens, 0);
-  assert.deepEqual(result.relatedSummaries?.parents, []);
-  assert.ok(result.totalTokens <= 60);
-  assert.equal(
-    result.totalTokens,
-    result.activated.reduce((sum, item) => sum + item.tokens, 0),
+  assert.equal(contentOf(result, "anchor"), "Body.\n\nLinks:\n- In it: Child", "the summary shrank to a name");
+  assert.deepEqual(linesOf(result, "lore:anchor", "in_prompt"), ["lore:child"]);
+  assert.ok(
+    (result.relatedSummaries?.usedTokens ?? 0) < (planned.relatedSummaries?.usedTokens ?? 0),
+    "the shrink refunded the description",
   );
+  assert.ok(result.totalTokens <= 60);
+  tokensAddUp(result, "tokens after the shrink");
 }
 
 function basicGroupingAndMaxChars() {
@@ -306,33 +328,35 @@ function basicGroupingAndMaxChars() {
       // Containment, membership and ownership always list; the ticked list only adds leads, is_a, uses.
       optionalRelations: [],
     }),
-    summaryPlacement: placement,
   });
-  const anchor = result.activated.find((item) => item.entry.ref === "lore:anchor");
-  assert.ok(anchor?.injectedContent?.startsWith(`${anchor.entry.content}\n\nRelated entries (brief context):`));
-  const content = anchor!.injectedContent!;
-  const peopleAt = content.indexOf("People:");
-  const placesAt = content.indexOf("Places:");
-  const itemAt = content.indexOf("Item:");
-  assert.ok(peopleAt >= 0 && placesAt > peopleAt && itemAt > placesAt, "configured category order");
-  assert.match(content, /People:\n- Sailor: Keeps watch\./u);
-  assert.match(content, /Places:\n- Dock: Wooden piers\./u);
-  assert.ok(content.includes("- Lighthouse: A tall white tower watching the bay from"));
-  assert.ok(!content.includes("cliffs."), "the description stops at maxChars");
-  assert.ok(!content.includes("LIGHTHOUSE SECRET BODY"), "only descriptions are appended");
-  assert.ok(!content.includes("BLADE SECRET BODY"));
+  // One line per relation, in the fixed order down the hierarchy; each summary under its line.
+  assert.equal(
+    contentOf(result, "anchor"),
+    [
+      "Body.",
+      "",
+      "Links:",
+      "- In it:",
+      "  - Lighthouse: A tall white tower watching the bay from",
+      "- Sections:",
+      "  - Dock: Wooden piers.",
+      "- Members:",
+      "  - Sailor: Keeps watch.",
+      "- Owns:",
+      "  - Blade: A stolen blade.",
+    ].join("\n"),
+  );
 
   const info = result.relatedSummaries;
   assert.ok(info);
   assert.equal(info.parents.length, 1);
   const lighthouse = info.parents[0]!.lines.find((line) => line.childRef === "lore:lighthouse");
   assert.ok(lighthouse);
+  assert.equal(lighthouse.kind, "summary");
+  assert.equal(lighthouse.relation, "located_in");
+  assert.equal(lighthouse.direction, "in");
   assert.equal(lighthouse.description, "A tall white tower watching the bay from");
   assert.equal(lighthouse.description.length, 40);
-  assert.ok(
-    info.parents[0]!.lines.some((line) => line.childRef === "lore:blade"),
-    "an owner lists its belongs_to item",
-  );
   assert.equal(
     info.usedTokens,
     info.parents.reduce((sum, parent) => sum + parent.tokens - parent.baseTokens, 0),
@@ -366,9 +390,8 @@ function stubPlaceholderIsNoSummary() {
     queryText: "anchor",
     tokenBudget: 300,
     relatedSummaries: summarySettings({ budgetPercent: 50, optionalRelations: ["part_of", "member_of"] }),
-    summaryPlacement: placement,
   });
-  const content = result.activated.find((item) => item.entry.ref === "lore:anchor")?.injectedContent ?? "";
+  const content = contentOf(result, "anchor") ?? "";
   assert.match(content, /- Dock: Wooden piers\./u);
   assert.ok(!content.includes("Linked lore entry"), "a placeholder is not a summary");
   assert.ok(
@@ -377,7 +400,7 @@ function stubPlaceholderIsNoSummary() {
   );
 }
 
-function finalizerRemovesLostParentAndFullChild() {
+function finalizerRemovesLostParentAndShrinksFullChild() {
   const entries = [
     entry("anchor", { constant: true }),
     entry("lighthouse", { description: "A tall tower.", relationships: { anchor: "located_in" } }),
@@ -399,10 +422,7 @@ function finalizerRemovesLostParentAndFullChild() {
   const afterLost = finalizeRelatedSummaries(parentLost, payloadOf(entries));
   assert.deepEqual(afterLost.relatedSummaries?.parents, []);
   assert.equal(afterLost.relatedSummaries?.usedTokens, 0);
-  assert.equal(
-    afterLost.totalTokens,
-    afterLost.activated.reduce((sum, item) => sum + item.tokens, 0),
-  );
+  tokensAddUp(afterLost, "tokens after the lost parent");
 
   const child = entries[1]!;
   const fullChild: LmRetrievalActivatedItem = {
@@ -415,14 +435,10 @@ function finalizerRemovesLostParentAndFullChild() {
   };
   const childFull = { ...result, activated: [...result.activated, fullChild] };
   const afterChild = finalizeRelatedSummaries(childFull, payloadOf(entries));
-  const restored = afterChild.activated.find((item) => item.entry.ref === "lore:anchor");
-  assert.equal(restored?.injectedContent, undefined);
-  assert.equal(restored?.tokens, result.relatedSummaries?.parents[0]?.baseTokens);
-  assert.deepEqual(afterChild.relatedSummaries?.parents, []);
-  assert.equal(
-    afterChild.totalTokens,
-    afterChild.activated.reduce((sum, item) => sum + item.tokens, 0),
-  );
+  assert.equal(contentOf(afterChild, "anchor"), "Body.\n\nLinks:\n- In it: lighthouse", "a full child keeps its name");
+  assert.deepEqual(linesOf(afterChild, "lore:anchor", "in_prompt"), ["lore:lighthouse"]);
+  assert.ok((afterChild.relatedSummaries?.usedTokens ?? 0) < (result.relatedSummaries?.usedTokens ?? 0));
+  tokensAddUp(afterChild, "tokens after the shrink");
 }
 
 function finalizerRemovesWhenNeedsPrerequisiteDrops() {
@@ -463,10 +479,7 @@ function finalizerRemovesWhenNeedsPrerequisiteDrops() {
     "late gate protection also survives serializable result copies",
   );
   assert.equal(cloned.relatedSummaries?.usedTokens, after.relatedSummaries?.usedTokens);
-  assert.equal(
-    after.totalTokens,
-    after.activated.reduce((sum, item) => sum + item.tokens, 0),
-  );
+  tokensAddUp(after, "tokens after the gate");
 }
 
 function protectionsSkipUnsafeChildren() {
@@ -522,23 +535,20 @@ function constantsAloneDoNotSeed() {
     entry("dock", { selective: true, secondaryKeys: ["harbor"], relationships: { realm: "located_in" } }),
   ];
   const options = { tokenBudget: 400, relatedSummaries: summarySettings({ budgetPercent: 50 }) };
-  const has = (result: ReturnType<typeof run>, id: string) =>
-    result.activated.some((item) => item.entry.ref === `lore:${id}`);
+  const has = (result: RunResult, id: string) => result.activated.some((item) => item.entry.ref === `lore:${id}`);
 
   const quiet = run(entries, { ...options, queryText: "a quiet harbor" });
   assert.ok(has(quiet, "realm"), "the constant is still in");
   assert.ok(!has(quiet, "cosmos"), "a constant alone pulls no 1-hop neighbour");
   assert.ok(!has(quiet, "dock"), "a constant alone primes no secondary keys");
-  assert.deepEqual(quiet.relatedSummaries?.parents, [], "a constant alone carries no related summaries");
+  assert.deepEqual(summaryLinesOf(quiet, "lore:realm"), [], "a constant alone carries no related summaries");
+  assert.equal(contentOf(quiet, "realm"), "Body.\n\nLinks:\n- Part of: cosmos", "it still names its own whole");
 
   const named = run(entries, { ...options, queryText: "back in the realm, by the harbor" });
   assert.ok(has(named, "cosmos"), "named this turn, it pulls like any entry");
   assert.ok(has(named, "dock"), "named this turn, it primes like any entry");
-  assert.deepEqual(
-    named.relatedSummaries?.parents[0]?.lines.map((line) => line.childRef),
-    ["lore:lands"],
-    "named this turn, it carries related summaries",
-  );
+  assert.deepEqual(summaryLinesOf(named, "lore:realm"), ["lore:lands"], "named this turn, it carries summaries");
+  assert.deepEqual(linesOf(named, "lore:realm", "in_prompt").sort(), ["lore:cosmos", "lore:dock"]);
 
   // Found by its text alone, it needs the loose-hit score (3.5) like any entry: a weak match primes nothing.
   const textual = entries.map((item) =>
@@ -598,8 +608,8 @@ function summaryRefsDoNotOpenNeedsGates() {
   assert.ok(!(result.needsActiveRefs ?? []).includes("lore:lighthouse"));
 }
 
-// R1 S4: an entry a link pulled in lists its own children, with Max per pulled parent (default 3), and never the entry
-// that pulled it, packed or not.
+// R1 S4: an entry a link pulled in lists its own children, with Max per pulled parent (default 3), and never describes
+// the entry that pulled it, packed or not. R2: it names that entry when it is in the prompt.
 const hallEntries = (memberCount: number, seedPatch: Partial<LmEntryNode> = {}) => [
   entry("seed", {
     keys: ["seed"],
@@ -612,28 +622,31 @@ const hallEntries = (memberCount: number, seedPatch: Partial<LmEntryNode> = {}) 
     entry(`m${index}`, { keys: [], description: `Member ${index}.`, relationships: { hall: "member_of" } }),
   ),
 ];
-const linesOf = (result: ReturnType<typeof run>, parentRef: string) =>
-  result.relatedSummaries?.parents
-    .find((parent) => parent.parentRef === parentRef)
-    ?.lines.map((line) => line.childRef) ?? [];
 
 function pulledParents() {
   const settings = summarySettings({ budgetPercent: 50 });
   const pulled = run(hallEntries(4), { queryText: "seed", tokenBudget: 400, relatedSummaries: settings });
   const hall = pulled.activated.find((item) => item.entry.ref === "lore:hall");
   assert.equal(hall?.tier, "graph_1hop", "the hall comes in by the seed's member_of");
-  assert.equal(linesOf(pulled, "lore:hall").length, 3, "a pulled parent takes Max per pulled parent (3)");
-  assert.ok(!linesOf(pulled, "lore:hall").includes("lore:seed"), "it never lists the entry that pulled it");
+  assert.equal(summaryLinesOf(pulled, "lore:hall").length, 3, "a pulled parent takes Max per pulled parent (3)");
+  assert.ok(!summaryLinesOf(pulled, "lore:hall").includes("lore:seed"), "it never describes the entry that pulled it");
+  assert.deepEqual(linesOf(pulled, "lore:hall", "in_prompt"), ["lore:seed"], "it names it");
+  assert.deepEqual(linesOf(pulled, "lore:seed", "in_prompt"), ["lore:hall"], "and the seed names the hall");
 
   const strong = run(hallEntries(4), { queryText: "seed guildhall", tokenBudget: 400, relatedSummaries: settings });
-  assert.equal(linesOf(strong, "lore:hall").length, 4, "the same hall as a keyword hit takes Max per parent (6)");
+  assert.equal(
+    summaryLinesOf(strong, "lore:hall").length,
+    4,
+    "the same hall as a keyword hit takes Max per parent (6)",
+  );
 
   const none = run(hallEntries(4), {
     queryText: "seed",
     tokenBudget: 400,
     relatedSummaries: summarySettings({ budgetPercent: 50, maxPerPulledParent: 0 }),
   });
-  assert.deepEqual(linesOf(none, "lore:hall"), [], "0 lines under pulled parents");
+  assert.deepEqual(summaryLinesOf(none, "lore:hall"), [], "0 lines under pulled parents");
+  assert.deepEqual(linesOf(none, "lore:hall", "in_prompt"), ["lore:seed"], "names stay");
   assert.ok(
     none.activated.some((item) => item.entry.ref === "lore:hall"),
     "the pull itself still happens",
@@ -656,15 +669,15 @@ function pulledParents() {
     entry("statue", { keys: [], description: "A statue.", relationships: { hall: "located_in", plaza: "located_in" } }),
   ];
   const sharedRun = run(shared, { queryText: "seed plaza", tokenBudget: 400, relatedSummaries: settings });
-  assert.deepEqual(linesOf(sharedRun, "lore:plaza"), ["lore:statue"]);
-  assert.deepEqual(linesOf(sharedRun, "lore:hall"), [], "a keyword parent outranks a pulled one");
+  assert.deepEqual(summaryLinesOf(sharedRun, "lore:plaza"), ["lore:statue"]);
+  assert.deepEqual(summaryLinesOf(sharedRun, "lore:hall"), [], "a keyword parent outranks a pulled one");
 }
 
 function linesRotatePerTurn() {
   const settings = summarySettings({ budgetPercent: 50 });
   const entries = hallEntries(8);
   const pick = (queryText: string, extra: Partial<LmRetrievalInput> = {}) =>
-    linesOf(run(entries, { queryText, tokenBudget: 600, relatedSummaries: settings, ...extra }), "lore:hall");
+    summaryLinesOf(run(entries, { queryText, tokenBudget: 600, relatedSummaries: settings, ...extra }), "lore:hall");
   assert.deepEqual(pick("seed waves at the door"), pick("seed waves at the door"), "the same text, the same lines");
   const texts = ["seed one", "seed two", "seed three", "seed four", "seed five", "seed six"];
   const picks = new Set(texts.map((text) => pick(text).join(",")));
@@ -692,7 +705,10 @@ function linesTakeTurnsAcrossKinds() {
     entry("sister", { keys: [], description: "The sister.", relationships: { owner: "family_of" } }),
   ];
   for (const text of ["owner one", "owner two", "owner three", "owner four"]) {
-    const lines = linesOf(run(owner, { queryText: text, tokenBudget: 600, relatedSummaries: settings }), "lore:owner");
+    const lines = summaryLinesOf(
+      run(owner, { queryText: text, tokenBudget: 600, relatedSummaries: settings }),
+      "lore:owner",
+    );
     assert.equal(lines.length, 3);
     assert.ok(lines.includes("lore:sister"), `family keeps its line (${text}): ${lines.join(", ")}`);
   }
@@ -707,7 +723,10 @@ function linesTakeTurnsAcrossKinds() {
     ),
   ];
   for (const text of ["town one", "town two", "town three"]) {
-    const lines = linesOf(run(town, { queryText: text, tokenBudget: 600, relatedSummaries: settings }), "lore:town");
+    const lines = summaryLinesOf(
+      run(town, { queryText: text, tokenBudget: 600, relatedSummaries: settings }),
+      "lore:town",
+    );
     assert.deepEqual(
       lines.filter((ref) => ref.startsWith("lore:rumor")),
       [],
@@ -846,18 +865,7 @@ function activeCardFamily() {
       ...patch,
     });
   // The card and the persona themselves, so the fragment is named after them.
-  const cast = (["character", "persona"] as const).map(
-    (nodeType) =>
-      ({
-        nodeType,
-        ref: `${nodeType === "character" ? "char" : "persona"}:mina`,
-        id: "mina",
-        name: "Mina",
-        description: "",
-        aliases: [],
-        family: "character",
-      }) as unknown as LmEntryNode,
-  );
+  const cast = [castNode("character", "mina", "Mina"), castNode("persona", "mina", "Mina")];
   const runCard = (entries: LmEntryNode[], overrides: Partial<LmRetrievalInput> = {}) =>
     run([...entries, ...cast], {
       activeCharacterIds: ["mina"],
@@ -865,14 +873,7 @@ function activeCardFamily() {
       relatedSummaries: summarySettings({ budgetPercent: 50 }),
       ...overrides,
     });
-  const fragmentOf = (result: ReturnType<typeof run>) =>
-    result.activated.find((item) => item.entry.ref === "lore:stub");
-  const tokensAddUp = (result: ReturnType<typeof run>, label: string) =>
-    assert.equal(
-      result.totalTokens,
-      result.activated.reduce((sum, item) => sum + item.tokens, 0),
-      label,
-    );
+  const fragmentOf = (result: RunResult) => result.activated.find((item) => item.entry.ref === "lore:stub");
 
   const personaStub = entry("stub", {
     name: "Mina",
@@ -901,12 +902,11 @@ function activeCardFamily() {
     const result = runCard(entries, overrides);
     const fragment = fragmentOf(result);
     assert.equal(fragment?.tier, "card", label);
-    const content = fragment?.injectedContent ?? "";
-    assert.ok(content.startsWith("Mina, related entries (brief context):"), `${label}: ${content}`);
-    assert.match(content, /- Mother: Mina's mother\./u, label);
-    assert.match(content, /- Jacket: A pink jacket\./u, `${label}: items sit next to family`);
-    assert.ok(!content.includes("STUB BODY"), `${label}: never the linked entry's content`);
-    assert.ok(!content.includes("Sword"), `${label}: a stored owns lists nothing`);
+    assert.equal(
+      fragment?.injectedContent,
+      "Mina's links:\n- Owns:\n  - Jacket: A pink jacket.\n- Family:\n  - Mother: Mina's mother.",
+      `${label}: items sit next to family, under the card's name`,
+    );
     assert.ok(!result.activated.some((item) => item.entry.ref === "lore:mother"), `${label}: a lateral does not pull`);
     assert.ok(!result.activated.some((item) => item.entry.ref === "lore:sword"), `${label}: owns pulls nothing`);
     assert.ok(
@@ -925,9 +925,7 @@ function activeCardFamily() {
   ]);
   const sheetContent = fragmentOf(sheet)?.injectedContent ?? "";
   assert.ok(
-    sheetContent.startsWith(
-      "Mina, current state:\nRole: Hero student\nCurrently: Training\n\nRelated entries (brief context):",
-    ),
+    sheetContent.startsWith("Mina, current state:\nRole: Hero student\nCurrently: Training\n\nLinks:\n"),
     sheetContent,
   );
   assert.match(sheetContent, /- Mother: Mina's mother\./u);
@@ -943,19 +941,20 @@ function activeCardFamily() {
     stub({ mother: "family_of" }, { characterFilterMode: "any", characterFilterIds: [] }),
     mother(),
   ]);
-  assert.ok(fragmentOf(open)?.injectedContent?.startsWith("Mina, related entries (brief context):"));
+  assert.ok(fragmentOf(open)?.injectedContent?.startsWith("Mina's links:\n"));
 
   // No listed link, no fragment.
   const quiet = runCard([stub({ sword: "owns" }), sword]);
   assert.ok(!fragmentOf(quiet), "a linked entry with nothing to list adds nothing");
   assert.equal(quiet.suppressed.find((item) => item.entry.ref === "lore:stub")?.reason, "excluded_by_card");
 
-  // The fragment leaves with its last line: when the refill takes the child as a full entry, and after Stage 2.
+  // R2: when the refill takes the child as a full entry, the fragment keeps the link as a name.
   const solo = runCard([stub({ mother: "family_of" }), mother()]);
   assert.ok(fragmentOf(solo));
-  dropRelatedSummaryChild(solo.relatedSummaries!, "lore:mother");
-  assert.ok(!fragmentOf(solo), "the refill drops an emptied fragment");
-  assert.ok(!solo.relatedSummaries!.parents.some((p) => p.parentRef === "lore:stub"));
+  shrinkRelatedSummaryChild(solo.relatedSummaries!, "lore:mother");
+  assert.equal(fragmentOf(solo)?.injectedContent, "Mina's links:\n- Family: Mother");
+  assert.deepEqual(linesOf(solo, "lore:stub", "in_prompt"), ["lore:mother"]);
+  // The fragment leaves with its last line after Stage 2.
   const lateEntries = [stub({ mother: "family_of" }), mother(), jacket];
   const late = runCard(lateEntries);
   const finalized = finalizeRelatedSummaries(
@@ -969,8 +968,225 @@ function activeCardFamily() {
     payloadOf([...lateEntries, ...cast]),
   );
   const kept = fragmentOf(partial)?.injectedContent ?? "";
-  assert.ok(kept.startsWith("Mina, related entries (brief context):"), kept);
-  assert.ok(kept.includes("- Mother:") && !kept.includes("Jacket"), kept);
+  assert.equal(kept, "Mina's links:\n- Family:\n  - Mother: Mina's mother.");
+}
+
+// R2 rule 1: a link between two entries in the prompt is named on both ends, worded from each end; a summary of a
+// neighbour the prompt doesn't hold sits under the same line.
+function bothEndsNamed() {
+  const entries = [
+    entry("harbor", { name: "North Harbor", keys: ["harbor"], description: "A busy port." }),
+    entry("lighthouse", {
+      name: "Lighthouse",
+      keys: ["lighthouse"],
+      description: "A tall tower.",
+      relationships: { harbor: "located_in" },
+    }),
+    entry("village", {
+      name: "Fishing Village",
+      keys: ["village"],
+      description: "Huts.",
+      relationships: { harbor: "near" },
+    }),
+    entry("dock", { name: "Dock", description: "Wooden piers.", relationships: { harbor: "located_in" } }),
+  ];
+  const payload = payloadOf(entries);
+  const result = run(entries, {
+    queryText: "harbor lighthouse village",
+    tokenBudget: 400,
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  });
+  assert.equal(
+    contentOf(result, "harbor"),
+    "Body.\n\nLinks:\n- In it: Lighthouse\n  - Dock: Wooden piers.\n- Near: Fishing Village",
+  );
+  assert.equal(contentOf(result, "lighthouse"), "Body.\n\nLinks:\n- Located in: North Harbor");
+  assert.equal(contentOf(result, "village"), "Body.\n\nLinks:\n- Near: North Harbor");
+  assert.equal(finalizeRelatedSummaries(result, payload), result, "every name is still true after Stage 2");
+  tokensAddUp(result, "tokens with names");
+
+  // Stage 2 turns the village down: its own block goes, and so does its name on the harbor.
+  const rejected = finalizeRelatedSummaries(
+    {
+      ...result,
+      activated: result.activated.filter((item) => item.entry.ref !== "lore:village"),
+      summaryRejectedRefs: ["lore:village"],
+    },
+    payload,
+  );
+  assert.equal(contentOf(rejected, "harbor"), "Body.\n\nLinks:\n- In it: Lighthouse\n  - Dock: Wooden piers.");
+  assert.deepEqual(linesOf(rejected, "lore:village"), []);
+  tokensAddUp(rejected, "tokens after the rejection");
+
+  // A neighbour that left the prompt loses its name; the summary keeps its line.
+  const lost = finalizeRelatedSummaries(
+    { ...result, activated: result.activated.filter((item) => item.entry.ref !== "lore:lighthouse") },
+    payload,
+  );
+  assert.equal(
+    contentOf(lost, "harbor"),
+    "Body.\n\nLinks:\n- In it:\n  - Dock: Wooden piers.\n- Near: Fishing Village",
+  );
+}
+
+// R2: line order (up, down, uses, laterals with related_to last), the wording per direction, and the name cut.
+function lineOrderAndWording() {
+  const entries = [
+    entry("keep", { name: "Keep", keys: ["keep"], relationships: { realm: "located_in", magic: "uses" } }),
+    entry("realm", { name: "R".repeat(100), keys: ["realm"] }),
+    entry("room", { name: "Room", keys: ["room"], relationships: { keep: "located_in" } }),
+    entry("lord", { name: "Lord", keys: ["lord"], relationships: { keep: "leads" } }),
+    entry("magic", { name: "Magic", keys: ["magic"] }),
+    entry("town", { name: "Town", keys: ["town"], relationships: { keep: "near" } }),
+    entry("rumor", { name: "Rumor", keys: ["rumor"], relationships: { keep: "related_to" } }),
+    entry("foe", { name: "Foe", keys: ["foe"], relationships: { keep: "rival_of" } }),
+    entry("friend", { name: "Friend", keys: ["friend"], relationships: { keep: "ally_of" } }),
+    // Two entries by one name read as one name.
+    ...["guard-a", "guard-b"].map((id) =>
+      entry(id, { name: "Guard", keys: [id], relationships: { keep: "member_of" } }),
+    ),
+  ];
+  const result = run(entries, {
+    queryText: "keep realm room lord magic town rumor foe friend guard-a guard-b",
+    tokenBudget: 800,
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  });
+  assert.equal(
+    contentOf(result, "keep"),
+    [
+      "Body.",
+      "",
+      "Links:",
+      `- Located in: ${"R".repeat(80)}`,
+      "- In it: Room",
+      "- Members: Guard",
+      "- Led by: Lord",
+      "- Uses: Magic",
+      "- Near: Town",
+      "- Allies: Friend",
+      "- Rivals: Foe",
+      "- Related: Rumor",
+    ].join("\n"),
+  );
+  assert.equal(contentOf(result, "lord"), "Body.\n\nLinks:\n- Leads: Keep");
+  assert.equal(contentOf(result, "magic"), "Body.\n\nLinks:\n- Used by: Keep");
+}
+
+// R2: at most 8 names on one line, cut silently, in name order.
+function eightNamesPerLine() {
+  const rooms = Array.from({ length: 10 }, (_, index) =>
+    entry(`room${index}`, { name: `Room ${index}`, keys: [`room${index}`], relationships: { hub: "located_in" } }),
+  );
+  const entries = [entry("hub", { name: "Hub", keys: ["hub"] }), ...rooms];
+  const result = run(entries, {
+    queryText: ["hub", ...rooms.map((room) => room.id)].join(" "),
+    tokenBudget: 2000,
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  });
+  assert.equal(rooms.filter((room) => contentOf(result, room.id) !== undefined).length, 10, "precondition");
+  const names = Array.from({ length: 8 }, (_, index) => `Room ${index}`).join("; ");
+  assert.equal(contentOf(result, "hub"), `Body.\n\nLinks:\n- In it: ${names}`);
+  assert.equal(contentOf(result, "room9"), "Body.\n\nLinks:\n- Located in: Hub", "every room still names the hub");
+}
+
+// R2 rule 3: an entry names its own place, whole, group, owner or kind when the prompt doesn't hold it, behind the same
+// gates as a summary; a Weak upward link gets a summary where one fits.
+function upwardNames() {
+  const village = (patch: Partial<LmEntryNode> = {}) =>
+    entry("village", { name: "Village", keys: ["village"], description: "A quiet village.", ...patch });
+  const cottage = (relation = "located_in", patch: Partial<LmEntryNode> = {}) =>
+    entry("cottage", { name: "Cottage", keys: ["cottage"], relationships: { village: relation }, ...patch });
+  const options = { tokenBudget: 400, maxOneHop: 0, relatedSummaries: summarySettings({ budgetPercent: 50 }) };
+  const upward = (entries: LmEntryNode[], queryText = "cottage", scoped?: ReadonlySet<string>) =>
+    run(entries, { ...options, queryText }, scoped);
+
+  const base = upward([cottage(), village()]);
+  assert.equal(contentOf(base, "village"), undefined, "precondition: the village is not in the prompt");
+  assert.equal(contentOf(base, "cottage"), "Body.\n\nLinks:\n- Located in: Village");
+  assert.deepEqual(linesOf(base, "lore:cottage", "upward"), ["lore:village"]);
+  const basePayload = payloadOf([cottage(), village()]);
+  assert.equal(finalizeRelatedSummaries(base, basePayload), base, "Stage 2 keeps an upward name");
+  const rejected = finalizeRelatedSummaries({ ...base, summaryRejectedRefs: ["lore:village"] }, basePayload);
+  assert.equal(contentOf(rejected, "cottage"), undefined, "a rejected neighbour loses its name");
+  assert.deepEqual(rejected.relatedSummaries?.parents, []);
+
+  const gates: Array<[string, RunResult]> = [
+    ["grouped", upward([cottage(), village({ group: "places" })])],
+    ["disabled", upward([cottage(), village({ enabled: false })])],
+    ["needs unmet", upward([cottage(), village({ relationships: { guard: "needs" } }), entry("guard")])],
+    [
+      "NOT-logic word in the chat",
+      upward(
+        [cottage(), village({ selective: true, selectiveLogic: "notAny", secondaryKeys: ["spoiler"] })],
+        "cottage spoiler",
+      ),
+    ],
+    ["out of scope", upward([cottage(), village({ lorebookId: "other" })], "cottage", new Set(["book"]))],
+  ];
+  for (const [label, result] of gates) assert.equal(contentOf(result, "cottage"), undefined, label);
+  const open: Array<[string, RunResult]> = [
+    ["needs met", upward([cottage(), village({ relationships: { guard: "needs" } }), entry("guard")], "cottage guard")],
+    [
+      "secondary keys",
+      upward([cottage(), village({ selective: true, selectiveLogic: "andAny", secondaryKeys: ["x"] })]),
+    ],
+  ];
+  for (const [label, result] of open) {
+    assert.equal(contentOf(result, "cottage"), "Body.\n\nLinks:\n- Located in: Village", label);
+  }
+
+  // Weak: the upward neighbour is a summary candidate, so a summary parent describes it instead of naming it.
+  const weak = upward([cottage("located_in, weak"), village()]);
+  assert.equal(contentOf(weak, "cottage"), "Body.\n\nLinks:\n- Located in:\n  - Village: A quiet village.");
+  // A constant alone holds names only.
+  const constant = upward([cottage("located_in, weak", { constant: true }), village()], "nothing here");
+  assert.equal(contentOf(constant, "cottage"), "Body.\n\nLinks:\n- Located in: Village");
+  // Each child is described once: the second Weak holder falls back to the name.
+  const well = entry("well", { name: "Well", keys: ["well"], relationships: { village: "located_in, weak" } });
+  const shared = upward([cottage("located_in, weak"), well, village()], "cottage well");
+  const kinds = ["lore:cottage", "lore:well"].flatMap(
+    (ref) =>
+      shared.relatedSummaries?.parents.find((parent) => parent.parentRef === ref)?.lines.map((l) => l.kind) ?? [],
+  );
+  assert.deepEqual(kinds.sort(), ["summary", "upward"], `one summary, one name: ${kinds.join(", ")}`);
+}
+
+// R2: links straight to a Character Card or Persona name it while it is active; a card's linked entry goes by the
+// card's name.
+function cardAndPersonaNames() {
+  const entries = [
+    entry("friend", { name: "Friend", keys: ["friend"], relationships: { "char:mina": "ally_of" } }),
+    entry("jacket", { name: "Jacket", keys: ["jacket"], relationships: { "char:mina": "belongs_to" } }),
+    entry("letter", { name: "Letter", keys: ["letter"], relationships: { "persona:rin": "belongs_to" } }),
+    entry("rival", { name: "Rival", keys: ["rival"], relationships: { "char:ochaco": "rival_of" } }),
+    entry("stub", { name: "Ochaco entry", keys: [], content: "STUB", relationships: { "char:ochaco": "represents" } }),
+    castNode("character", "mina", "Mina"),
+    castNode("character", "ochaco", "Ochaco"),
+    castNode("persona", "rin", "Rin"),
+  ];
+  const options = {
+    queryText: "friend jacket letter rival",
+    tokenBudget: 400,
+    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+  };
+  const active = run(entries, { ...options, activeCharacterIds: ["mina", "ochaco"], activePersonaId: "rin" });
+  assert.equal(contentOf(active, "friend"), "Body.\n\nLinks:\n- Allies: Mina");
+  const friendLine = active.relatedSummaries?.parents.find((parent) => parent.parentRef === "lore:friend")?.lines[0];
+  assert.deepEqual(
+    [friendLine?.childRef, friendLine?.relation, friendLine?.direction, friendLine?.kind],
+    ["char:mina", "ally_of", "both", "in_prompt"],
+    "a lateral card link is stored undirected, like any lateral",
+  );
+  assert.equal(contentOf(active, "jacket"), "Body.\n\nLinks:\n- Belongs to: Mina");
+  assert.equal(contentOf(active, "letter"), "Body.\n\nLinks:\n- Belongs to: Rin");
+  assert.equal(contentOf(active, "rival"), "Body.\n\nLinks:\n- Rivals: Ochaco", "the card's name, not its entry's");
+  assert.equal(contentOf(active, "stub"), "Ochaco's links:\n- Rivals: Rival", "and the card names the entry back");
+  assert.equal(finalizeRelatedSummaries(active, payloadOf(entries)), active, "active cards stay named after Stage 2");
+
+  const inactive = run(entries, options);
+  for (const id of ["friend", "jacket", "letter", "rival"]) {
+    assert.equal(contentOf(inactive, id), undefined, `${id}: an inactive card is not named`);
+  }
 }
 
 function main() {
@@ -982,10 +1198,10 @@ function main() {
   refillRejectionKeepsItsReason();
   reservedCompetesWithLeftover();
   parentBookRemainingCap();
-  fullChildDropsItsSummary();
+  fullChildShrinksItsSummary();
   basicGroupingAndMaxChars();
   stubPlaceholderIsNoSummary();
-  finalizerRemovesLostParentAndFullChild();
+  finalizerRemovesLostParentAndShrinksFullChild();
   finalizerRemovesWhenNeedsPrerequisiteDrops();
   protectionsSkipUnsafeChildren();
   constantsAloneDoNotSeed();
@@ -994,6 +1210,11 @@ function main() {
   pulledParents();
   linesRotatePerTurn();
   linesTakeTurnsAcrossKinds();
+  bothEndsNamed();
+  lineOrderAndWording();
+  eightNamesPerLine();
+  upwardNames();
+  cardAndPersonaNames();
   console.log("lorebook-manager-related-summaries regression passed");
 }
 

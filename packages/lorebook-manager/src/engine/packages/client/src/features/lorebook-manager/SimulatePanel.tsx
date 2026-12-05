@@ -201,7 +201,6 @@ export function SimulatePanel({
           ...(effectiveSettings
             ? {
                 relatedSummaries: relatedSummarySettingsFromRecall(effectiveSettings.recall),
-                summaryPlacement: effectiveSettings.placement,
               }
             : {}),
         },

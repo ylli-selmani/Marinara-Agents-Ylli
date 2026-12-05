@@ -1,5 +1,5 @@
 import { isLinkRelation, linkPolicy, relationBucket } from "./relations.js";
-import { dropRelatedSummaryChild, planRelatedSummaries, previewRelatedSummaryChild } from "./related-summaries.js";
+import { planRelatedSummaries, previewRelatedSummaryChild, shrinkRelatedSummaryChild } from "./related-summaries.js";
 import { stubSheetLines } from "./sheets.js";
 import { normalizeRelatedSummarySettings } from "./summary-settings.js";
 import { escapeRegExp } from "./text-helpers.js";
@@ -835,6 +835,7 @@ export function simulateLorebookRetrieval(
     else adjacency.set(fromRef, [item]);
   };
 
+  const entityLinks = new Map<string, AdjLink[]>();
   const stubRefsByCardId = new Map<string, string[]>();
   const stubRefsByPersonaId = new Map<string, string[]>();
   for (const entry of scopedEntries) {
@@ -865,10 +866,20 @@ export function simulateLorebookRetrieval(
       } else if (parsed.kind === "char" || parsed.kind === "persona") {
         // A link to a card is a link to its linked entry (a card has no relationships of its own).
         const stubMap = parsed.kind === "char" ? stubRefsByCardId : stubRefsByPersonaId;
-        for (const stubRef of stubMap.get(parsed.id) ?? []) {
+        const stubRefs = stubMap.get(parsed.id) ?? [];
+        for (const stubRef of stubRefs) {
           if (stubRef === entry.ref) continue;
           upsertAdj(entry.ref, stubRef, rel, "out", pull);
           upsertAdj(stubRef, entry.ref, rel, "in", pull);
+        }
+        // A card with no linked entry: the links block still names the card while it is active (R2).
+        if (stubRefs.length === 0) {
+          const direction = relationBucket(rel) === "lateral" ? "both" : "out";
+          const list = entityLinks.get(entry.ref) ?? [];
+          if (!list.some((link) => link.neighborRef === parsed.ref && link.relation === rel)) {
+            list.push({ neighborRef: parsed.ref, relation: rel, direction, pull });
+            entityLinks.set(entry.ref, list);
+          }
         }
       }
     }
@@ -1446,6 +1457,13 @@ export function simulateLorebookRetrieval(
       summarySettings.budgetMode === "reserved"
         ? summaryShare
         : Math.min(summaryShare, Math.max(0, budget - baseSelectedTokens));
+    // The active cards and persona by name: a link straight to one names it (R2).
+    const entityNames = new Map<string, string>(
+      [...activeCharSet].map((id): [string, string] => [`char:${id}`, cardNamesById.get(id) ?? id]),
+    );
+    if (activePersonaId) {
+      entityNames.set(`persona:${activePersonaId}`, personaNamesById.get(activePersonaId) ?? activePersonaId);
+    }
     const plannedSummaries = planRelatedSummaries({
       activated,
       adjacency,
@@ -1469,7 +1487,8 @@ export function simulateLorebookRetrieval(
       // A card's linked entry with no item in the pool (excluded by its card with no state lines, or unmatched) lists
       // its links in a fragment of its own. One with an item, even one the budget dropped, gets none.
       summaryOnlyRefs: new Set([...cardInheritedSeeds.keys()].filter((ref) => !pooledRefs.has(ref))),
-      ...(input.summaryPlacement !== undefined ? { placement: input.summaryPlacement } : {}),
+      entityLinks,
+      entityNames,
       bookTokenBudgets: bookBudgetsById,
       bookUsed,
       allocatedTokens,
@@ -1530,7 +1549,7 @@ export function simulateLorebookRetrieval(
         if (!assessment) continue;
         const { preview, refundByBook, refunded, bookId } = assessment;
         if (preview) {
-          dropRelatedSummaryChild(plannedSummaries, ref);
+          shrinkRelatedSummaryChild(plannedSummaries, ref);
           for (const refund of refundByBook) {
             if (refund.tokens === 0) continue;
             bookUsed.set(refund.lorebookId, (bookUsed.get(refund.lorebookId) ?? 0) - refund.tokens);

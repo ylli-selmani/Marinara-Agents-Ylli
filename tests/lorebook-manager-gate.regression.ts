@@ -750,8 +750,9 @@ async function summaryRefundFallbackCase() {
             {
               childRef: child.ref,
               name: child.name,
-              categoryId: "lore",
-              categoryLabel: "Lore",
+              kind: "summary" as const,
+              relation: "located_in",
+              direction: "in" as const,
               description: child.description,
             },
           ],
@@ -904,7 +905,14 @@ async function pulledParentLinesCase() {
           baseTokens: 30,
           tokens: 40,
           lines: [
-            { childRef: guard.ref, name: guard.name, categoryId: "lore", categoryLabel: "Lore", description: "Guard" },
+            {
+              childRef: guard.ref,
+              name: guard.name,
+              kind: "summary" as const,
+              relation: "member_of",
+              direction: "in" as const,
+              description: "Guard",
+            },
           ],
         },
       ],

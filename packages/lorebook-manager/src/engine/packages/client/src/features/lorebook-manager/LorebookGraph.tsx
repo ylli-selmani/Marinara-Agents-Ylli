@@ -2,7 +2,7 @@ import { entryNeedsGates } from "../../../../shared/src/features/agents/lorebook
 import { relationBucket } from "../../../../shared/src/features/agents/lorebook-manager/relations.js";
 import { pushGraphHistory, pruneGraphHistory, type GraphNavState } from "./graph-navigation";
 import { LmSelect } from "./LmSelect";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BookOpen,
@@ -1698,7 +1698,7 @@ export function LorebookGraph({
           isExplicit &&
           !standaloneNeeds &&
           [firstRel, secondRel ?? firstRel].every((rel) => rel !== "needs" && relationBucket(rel) === null);
-        const pinned = isExplicit && edge.pull === "pin";
+        const pinned = isExplicit && !inert && edge.pull === "pin";
         const weak =
           isExplicit &&
           edge.pull === "weak" &&
@@ -1718,15 +1718,20 @@ export function LorebookGraph({
                   : isMutual
                     ? "var(--lm-graph-mention-mutual)"
                     : "var(--lm-graph-mention)";
-        // An explicit pair's arrowheads already show both directions; thickness is the Pin mark.
+        // An explicit pair's arrowheads already show both directions. Pin is a clearly thicker line with a dot at its
+        // middle, Weak a thin, faint one: the widths are screen pixels (non-scaling), so they hold when zoomed out.
         const strokeWidth = isExplicit
           ? pinned
             ? lit
-              ? 3.4
-              : 2.6
-            : lit
-              ? 2.2
-              : 1.5
+              ? 4.6
+              : 3.6
+            : weak
+              ? lit
+                ? 1.4
+                : 1
+              : lit
+                ? 2.2
+                : 1.5
           : isMutual
             ? lit
               ? 2.2
@@ -1743,7 +1748,21 @@ export function LorebookGraph({
             : isMutual
               ? "8 3"
               : "5 4";
-        const lineOpacity = dimmed ? 0.12 : weak ? 0.5 : 1;
+        const lineOpacity = dimmed ? 0.12 : weak ? 0.4 : 1;
+        // A round-capped stub with a non-scaling stroke: a dot the same size on screen at every zoom, so it stays wider
+        // than the line it sits on.
+        const pinDot = (cx: number, cy: number) =>
+          pinned && hasRoom ? (
+            <path
+              data-lm-graph-pin-dot
+              d={`M ${cx} ${cy} h 0.01`}
+              stroke={stroke}
+              strokeWidth={lit ? 10 : 8.5}
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+              opacity={lineOpacity}
+            />
+          ) : null;
         const gateLabel = edge.hasNeeds
           ? `; ${edge.needsMode === "any" ? "needs_any" : "needs"} (${gateDirection})`
           : "";
@@ -1781,6 +1800,7 @@ export function LorebookGraph({
                 markerStart={hasRoom && headAtStart ? `url(#${arrowId})` : undefined}
                 markerEnd={hasRoom && headAtEnd ? `url(#${arrowId})` : undefined}
               />
+              {pinDot((x1 + x2) / 2 + nx * off, (y1 + y2) / 2 + ny * off)}
               <line
                 x1={x1 - nx * off}
                 y1={y1 - ny * off}
@@ -1832,9 +1852,8 @@ export function LorebookGraph({
           );
         }
 
-        return (
+        const line = (
           <line
-            key={`${edge.kind}|${edge.sourceRef}|${edge.targetRef}|${edge.relation}|${index}`}
             x1={x1}
             y1={y1}
             x2={x2}
@@ -1859,8 +1878,18 @@ export function LorebookGraph({
                 : undefined
             }
           >
-            <title>{tooltip}</title>
+            {pinned ? null : <title>{tooltip}</title>}
           </line>
+        );
+        const key = `${edge.kind}|${edge.sourceRef}|${edge.targetRef}|${edge.relation}|${index}`;
+        return pinned ? (
+          <g key={key} data-lm-graph-pinned>
+            <title>{tooltip}</title>
+            {line}
+            {pinDot((x1 + x2) / 2, (y1 + y2) / 2)}
+          </g>
+        ) : (
+          <Fragment key={key}>{line}</Fragment>
         );
       }),
     [displayEdges, effectivePositions, nodesByRef, activeGroup, hoverGroup, hoverRef, edgeScale, simHighlight, seats],
@@ -3041,9 +3070,21 @@ export function LorebookGraph({
                         </span>
                       ))}
                     </li>
-                    <li>
-                      <strong className="text-[var(--foreground)]">Thick line:</strong> Pinned link, pulls both ways.{" "}
-                      <strong className="text-[var(--foreground)]">Faint line:</strong> Weak link, never pulls.
+                    <li className="flex flex-wrap items-center gap-x-3 gap-y-0.5" aria-label="Link pull">
+                      <span className="inline-flex items-center gap-1">
+                        <span aria-hidden className="relative inline-block h-1 w-4 rounded bg-[var(--foreground)]">
+                          <span className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--foreground)]" />
+                        </span>
+                        <strong className="text-[var(--foreground)]">Pin:</strong> pulls both ways
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span aria-hidden className="inline-block h-0.5 w-4 rounded bg-[var(--foreground)]" />
+                        Default
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span aria-hidden className="inline-block h-px w-4 rounded bg-[var(--foreground)] opacity-40" />
+                        <strong className="text-[var(--foreground)]">Weak:</strong> never pulls
+                      </span>
                     </li>
                     <li>
                       <strong className="text-[var(--destructive)]">Red dotted line:</strong> A relation recall doesn't

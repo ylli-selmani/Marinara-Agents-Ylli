@@ -6,7 +6,10 @@ import { toast } from "sonner";
 import { AlertTriangle, Check, CheckCheck, Loader2, Network, Plus, Redo2, RotateCcw, Sparkles, X } from "lucide-react";
 import {
   isCardOrPersonaRef,
+  pairLink,
   parseEntityRef,
+  parseRelationshipValue,
+  representedEntityRefs,
   representedCardIds,
   representedPersonaIds,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
@@ -400,6 +403,7 @@ function ProposalCard({
   draftCache,
   proposal,
   current,
+  entriesById,
   lorebookName,
   linkTargets,
   busy,
@@ -409,6 +413,8 @@ function ProposalCard({
   draftCache: ReviewDraftCache;
   proposal: LmProposal;
   current: LmEntryNode | null;
+  /** Every loaded entry, to hide the ones already linked with this one: a pair holds one link. */
+  entriesById: ReadonlyMap<string, LmEntryNode>;
   lorebookName: string;
   linkTargets: readonly LinkTargetOption[];
   busy: boolean;
@@ -446,11 +452,24 @@ function ProposalCard({
   };
   const shown = pending ? draft : proposal.patch;
   const draftLinks = Array.isArray(draft.addLinks) ? (draft.addLinks as ReviewLink[]) : [];
-  const usedKeys = new Set([
-    ...draftLinks.map((link) => link.key),
-    ...extraLinks.map((link) => link.key),
-    ...Object.keys(current?.relationships ?? {}),
-  ]);
+  // Keys as the pickers compare them: a lore entry by its bare id, a card or persona by its ref and by the id of the
+  // entry that represents it. A gate the entry holds is not a link.
+  const usedKeys = new Set<string>();
+  const stubIdByRef = new Map<string, string>();
+  for (const entry of entriesById.values())
+    for (const entity of representedEntityRefs(entry.relationships)) stubIdByRef.set(entity.ref, entry.id);
+  const markUsed = (key: string) => {
+    const parsed = parseEntityRef(key);
+    if (!parsed) return;
+    usedKeys.add(parsed.kind === "lore" ? parsed.id : parsed.ref);
+    const stubId = stubIdByRef.get(parsed.ref);
+    if (stubId) usedKeys.add(stubId);
+  };
+  for (const link of [...draftLinks, ...extraLinks]) markUsed(link.key);
+  for (const [key, raw] of Object.entries(current?.relationships ?? {}))
+    if (parseRelationshipValue(raw).relation) markUsed(key);
+  // An entry linked with this one either way, whichever of them stores it.
+  if (current) for (const entry of entriesById.values()) if (pairLink(current, entry)) usedKeys.add(entry.id);
   const availableTargets = linkTargets.filter(
     (target) =>
       target.ref !== `lore:${proposal.targetEntryId}` &&
@@ -1128,6 +1147,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
               key={`${proposal.id}:${proposal.revision}`}
               proposal={proposal}
               current={proposal.targetEntryId ? (entriesById.get(proposal.targetEntryId) ?? null) : null}
+              entriesById={entriesById}
               lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
               linkTargets={linkTargets}
               busy={applyingAll || dismissingAll || busyId === proposal.id}

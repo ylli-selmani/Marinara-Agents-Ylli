@@ -2,13 +2,14 @@ import {
   computeEditedLinkUpdates,
   computeFlippedLinkUpdates,
   computeRemovedLinkUpdates,
-  duplicateLateralError,
   findRawRelationshipKey,
   isLateralRelation,
   lateralPull,
   linkNeedsSide,
+  pairLinkError,
   pullChoices,
   pullFor,
+  withAddedLink,
   withNeedsMode,
   type LinkCopy,
   type NeedsSide,
@@ -43,6 +44,7 @@ import {
 import {
   entryNeedsGates,
   formatRelationshipValue,
+  pairLink,
   parseRelationshipValue,
   parseEntityRef,
   representedCardIds,
@@ -266,12 +268,15 @@ export function GraphInspector({
   const [addTargetRef, setAddTargetRef] = useState<string>("");
   const [bindStubEntryRef, setBindStubEntryRef] = useState<string>("");
   const [editingLink, setEditingLink] = useState<EditingLinkState | null>(null);
+  /** The pull setting a new link gets (Add ID link, Promote); a relation that can't hold it saves Default. */
+  const [addPull, setAddPull] = useState<LmLinkPull | null>(null);
   const [sectionOpenOverrides, setSectionOpenOverrides] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setAddTargetRef("");
     setBindStubEntryRef("");
     setEditingLink(null);
+    setAddPull(null);
     if ((activeNode.nodeType === "character" || activeNode.nodeType === "persona") && !cardStub) {
       setLinkDirection("incoming");
     } else {
@@ -485,14 +490,17 @@ export function GraphInspector({
 
   const linkableTargets = useMemo(() => {
     if (activeNode.nodeType === "lorebook" || !effectiveOwner) return [];
+    // A target this entry already stores a value for (a link or a gate); an entry linked with this one either way is
+    // hidden below, since a pair holds one link.
     const existingRefs = new Set([
       activeNode.ref,
       effectiveOwner.ref,
-      // A target this entry already stores a link to (one value per target); a lateral the other entry stores is
-      // refused at Add, since another relation to it may still be added.
       ...explicitGroups.lateral.filter((item) => item.outKey).map((item) => item.otherRef),
-      ...explicitGroups.outgoing.map((item) => item.targetRef),
+      ...explicitGroups.outgoing
+        .filter((item) => parseRelationshipValue(item.relation).relation)
+        .map((item) => item.targetRef),
     ]);
+    const addingGate = linkRelation.trim() === "needs";
     const allowRepresentsTargets = activeNode.nodeType === "lore" && linkRelation.trim() === "represents";
     return payload.nodes
       .filter((candidate) => {
@@ -503,7 +511,8 @@ export function GraphInspector({
             !stubByEntityRef.has(candidate.ref)
           );
         }
-        return candidate.nodeType === "lore";
+        // A gate is not a link: one may still be added on a linked pair.
+        return candidate.nodeType === "lore" && (addingGate || !pairLink(effectiveOwner, candidate));
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [
@@ -561,38 +570,42 @@ export function GraphInspector({
     if (source?.nodeType !== "lore") return null;
     const sourceName = source.name;
     const targetName = target?.name ?? editingLink.targetRef;
-    const choices: Array<{ side: NeedsSide; label: string }> = [
-      { side: "none", label: "None" },
-      { side: "source", label: `${sourceName} needs ${targetName}` },
-      ...(target?.nodeType === "lore" ? [{ side: "target" as const, label: `${targetName} needs ${sourceName}` }] : []),
-    ];
+    const deadlock = editingLink.needsSide === "both";
     return (
-      <div className="flex w-full flex-wrap items-center gap-1 text-amber-500">
-        <span>Needs gate:</span>
-        {choices.map(({ side, label }) => (
-          <button
-            key={side}
-            type="button"
-            className="mari-chrome-control mari-chrome-control--small"
-            aria-pressed={editingLink.needsSide === side}
-            disabled={side === "none" && editingLink.relation.trim() === "needs"}
-            onClick={() => setEditingLink({ ...editingLink, needsSide: side })}
-          >
-            {label}
-          </button>
-        ))}
-        {editingLink.needsSide === "both" ? (
-          <p>Deadlock: both entries currently require each other — pick one side or None.</p>
+      <>
+        <label className="flex min-w-0 flex-1 items-center gap-1 text-amber-500">
+          <span className="shrink-0">Needs gate:</span>
+          <LmSelect
+            label="Needs gate"
+            value={editingLink.needsSide}
+            onChange={(side) => setEditingLink({ ...editingLink, needsSide: side as NeedsSide })}
+            className="mari-chrome-field h-6 min-w-0 flex-1 rounded px-1 text-[0.6875rem] text-[var(--foreground)]"
+            options={[
+              { value: "none", label: "None", disabled: editingLink.relation.trim() === "needs" },
+              { value: "source", label: `${sourceName} needs ${targetName}` },
+              ...(target?.nodeType === "lore" ? [{ value: "target", label: `${targetName} needs ${sourceName}` }] : []),
+              ...(deadlock ? [{ value: "both", label: "Both need each other", disabled: true }] : []),
+            ]}
+          />
+        </label>
+        {deadlock ? (
+          <p className="w-full text-amber-500">
+            Deadlock: both entries currently require each other — pick one side or None.
+          </p>
         ) : null}
-      </div>
+      </>
     );
   };
 
-  /** The pull choices for the edited relation; a retype that can't hold the current one has already reset it. */
-  const renderPullChoice = () => {
-    if (!editingLink) return null;
-    const choices = pullChoices(editingLink.relation);
+  /** The pull choices a relation's link can hold (Weak / Default / Pin), for the link editor and Add ID link. */
+  const renderPullChoice = (
+    relation: string,
+    value: LmLinkPull | null,
+    onChange: (pull: LmLinkPull | null) => void,
+  ) => {
+    const choices = pullChoices(relation);
     if (choices.length === 0) return null;
+    const current = pullFor(relation, value);
     return (
       <div role="group" aria-label="Pull" className="flex items-center gap-0.5">
         {choices.map((choice) => (
@@ -600,13 +613,13 @@ export function GraphInspector({
             key={choice ?? "default"}
             type="button"
             className="mari-chrome-control mari-chrome-control--small"
-            aria-pressed={editingLink.pull === choice}
-            onClick={() => setEditingLink({ ...editingLink, pull: choice })}
+            aria-pressed={current === choice}
+            onClick={() => onChange(choice)}
           >
             {PULL_LABEL[choice ?? "default"]}
           </button>
         ))}
-        <LmHelp label="pull" text={pullHelp(editingLink.relation)} />
+        <LmHelp label="pull" text={pullHelp(relation)} />
       </div>
     );
   };
@@ -618,42 +631,48 @@ export function GraphInspector({
     const sourceName = allNodesByRef.get(editingLink.sourceRef)?.name ?? "this entry";
     const targetName = allNodesByRef.get(editingLink.targetRef)?.name ?? "the other entry";
     return (
-      <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 text-[0.6875rem]">
-        <RelationPicker
-          ariaLabel="Edit relation type"
-          value={editingLink.relation}
-          onChange={changeEditedRelation}
-          fallbackClassName="mari-chrome-field h-6 flex-1 rounded px-1 text-[0.6875rem]"
-        />
-        {renderPullChoice()}
-        {renderNeedsGate()}
-        {canFlip && !lateralNow ? (
+      <div className="space-y-1 border-t border-[var(--border)] pt-1.5 text-[0.6875rem]">
+        <div className="flex items-center gap-1">
+          <RelationPicker
+            ariaLabel="Edit relation type"
+            value={editingLink.relation}
+            onChange={changeEditedRelation}
+            fallbackClassName="mari-chrome-field h-6 min-w-0 flex-1 rounded px-1 text-[0.6875rem]"
+          />
+          {canFlip && !lateralNow ? (
+            <button
+              type="button"
+              aria-label="Flip direction"
+              title={`Flip direction: ${targetName} stores the link, pointing at ${sourceName}`}
+              className="p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              onClick={() => void handleFlipEditedLink()}
+            >
+              <ArrowLeftRight size="0.8rem" />
+            </button>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {renderPullChoice(editingLink.relation, editingLink.pull, (pull) => setEditingLink({ ...editingLink, pull }))}
+          {renderNeedsGate()}
+        </div>
+        <div className="flex items-center justify-end gap-1">
           <button
             type="button"
-            title="Flip direction (make the other entry own the link)"
             className="mari-chrome-control mari-chrome-control--small"
-            onClick={() => void handleFlipEditedLink()}
+            disabled={editingLink.needsSide === "both"}
+            onClick={() => void handleSaveEditedLink()}
           >
-            <ArrowLeftRight size="0.7rem" />
-            Flip
+            <Check size="0.7rem" />
+            Save
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="mari-chrome-control mari-chrome-control--small"
-          disabled={editingLink.needsSide === "both"}
-          onClick={() => void handleSaveEditedLink()}
-        >
-          <Check size="0.7rem" />
-          Save
-        </button>
-        <button
-          type="button"
-          className="mari-chrome-control mari-chrome-control--small"
-          onClick={() => setEditingLink(null)}
-        >
-          Cancel
-        </button>
+          <button
+            type="button"
+            className="mari-chrome-control mari-chrome-control--small"
+            onClick={() => setEditingLink(null)}
+          >
+            Cancel
+          </button>
+        </div>
         {editingLink.section === "lateral" && !lateralNow && editingLink.relation.trim() !== "needs" ? (
           <p className="w-full text-[var(--muted-foreground)]">
             Saves as {sourceName} → {editingLink.relation.trim()} → {targetName}, stored on {sourceName}. Flip it
@@ -796,34 +815,20 @@ export function GraphInspector({
       (linkDirection === "incoming" ? oppositeNeedsGate(dstEntry, srcEntry) : oppositeNeedsGate(srcEntry, dstEntry))
     )
       return;
-    // A lateral has no direction: it is stored once, on this entry, and never a second time.
-    const lateral = isLateralRelation(rel);
-    const duplicate = lateral ? duplicateLateralError(srcEntry, dstEntry, rel) : null;
+    // A pair holds one link, whichever entry stores it; a lateral has no direction and is stored on this entry.
+    const duplicate = rel === "needs" ? null : pairLinkError(srcEntry, dstEntry);
     if (duplicate) {
       toast.error(duplicate);
       return;
     }
-    if (lateral || linkDirection === "outgoing") {
-      if (findRawRelationshipKey(srcEntry, dstEntry.ref)) {
-        toast.error("Link already exists; edit it under ID links.");
-        return;
-      }
-      await onSaveRelationships(srcEntry, {
-        ...srcEntry.relationships,
-        [toRelationshipKey(dstEntry.ref)]:
-          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(srcEntry.relationships).mode, null) : rel,
-      });
-      return;
-    }
-    if (findRawRelationshipKey(dstEntry, srcEntry.ref)) {
+    const [holder, target] =
+      isLateralRelation(rel) || linkDirection === "outgoing" ? [srcEntry, dstEntry] : [dstEntry, srcEntry];
+    const next = withAddedLink(holder, target.ref, rel, addPull);
+    if (!next) {
       toast.error("Link already exists; edit it under ID links.");
       return;
     }
-    await onSaveRelationships(dstEntry, {
-      ...dstEntry.relationships,
-      [toRelationshipKey(srcEntry.ref)]:
-        rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(dstEntry.relationships).mode, null) : rel,
-    });
+    await onSaveRelationships(holder, next);
   };
 
   const canPromoteForOther = (otherRef: string): { allowed: boolean; reason?: string } => {
@@ -912,36 +917,30 @@ export function GraphInspector({
         : oppositeNeedsGate(effectiveOwner, targetNode))
     )
       return;
-    // A lateral has no direction: it is stored once, on this entry, and never a second time.
-    const lateral = isLateralRelation(rel);
-    const duplicate = lateral ? duplicateLateralError(effectiveOwner, targetNode, rel) : null;
+    // A pair holds one link, whichever entry stores it; a lateral has no direction and is stored on this entry.
+    const duplicate = rel === "needs" ? null : pairLinkError(effectiveOwner, targetNode);
     if (duplicate) {
       toast.error(duplicate);
       return;
     }
-    let saved: boolean;
-    if (!lateral && linkDirection === "incoming" && rel !== "represents") {
-      if (findRawRelationshipKey(targetNode, effectiveOwner.ref)) {
-        toast.error(`${targetNode.name} already links to ${effectiveOwner.name}. Edit it under "Linking to this".`);
-        return;
-      }
-      saved = await onSaveRelationships(targetNode, {
-        ...targetNode.relationships,
-        [toRelationshipKey(effectiveOwner.ref)]:
-          rel === "needs" ? formatRelationshipValue(null, entryNeedsGates(targetNode.relationships).mode, null) : rel,
-      });
-    } else {
-      const relKey = findRawRelationshipKey(effectiveOwner, targetNode.ref) ?? toRelationshipKey(targetNode.ref);
-      saved = await onSaveRelationships(effectiveOwner, {
-        ...effectiveOwner.relationships,
-        [relKey]: rel === "needs" ? formatRelationshipValue(null, ownerNeeds.mode, null) : rel,
-      });
+    const incoming = !isLateralRelation(rel) && rel !== "represents" && linkDirection === "incoming";
+    const [holder, target] = incoming ? [targetNode, effectiveOwner] : [effectiveOwner, targetNode];
+    const next = withAddedLink(holder, target.ref, rel, addPull);
+    if (!next) {
+      toast.error(
+        incoming
+          ? `${targetNode.name} already links to ${effectiveOwner.name}. Edit it under "Linking to this".`
+          : "Link already exists; edit it under ID links.",
+      );
+      return;
     }
+    const saved = await onSaveRelationships(holder, next);
     if (!saved) return;
     if (activeNode.nodeType !== "lore" && cardStub) {
       toast.success(`Saved link on ${cardStub.name}`);
     }
     setAddTargetRef("");
+    setAddPull(null);
   };
 
   const handleSaveEditedLink = async () => {
@@ -957,6 +956,16 @@ export function GraphInspector({
     if (!sourceEntry || !findRawRelationshipKey(sourceEntry, targetRef)) {
       toast.error("That link changed or was removed.");
       setEditingLink(null);
+      return;
+    }
+    // A gate is not a link: retyping one into a relation on a pair the other entry already links would be a second link.
+    const pairEnd = targetEntry ?? stubByEntityRef.get(targetRef) ?? null;
+    if (
+      pairEnd &&
+      !["needs", "represents"].includes(relation.trim()) &&
+      pairLink(sourceEntry, pairEnd)?.holder === "b"
+    ) {
+      toast.error(pairLinkError(sourceEntry, pairEnd)!);
       return;
     }
     const updates = computeEditedLinkUpdates({ ...editingLink, sourceEntry, targetEntry });
@@ -1850,6 +1859,12 @@ export function GraphInspector({
               </button>
             </div>
           )}
+          {pullChoices(linkRelation).length > 0 ? (
+            <div className="flex items-center gap-1 text-[0.6875rem]">
+              <span className="text-[var(--muted-foreground)]">Pull:</span>
+              {renderPullChoice(linkRelation, addPull, setAddPull)}
+            </div>
+          ) : null}
           <div className="flex items-center justify-between gap-2 rounded bg-[var(--background)]/40 px-2 py-1 text-[0.6875rem]">
             <span className="min-w-0 truncate text-[var(--muted-foreground)]">
               {isLateralRelation(linkRelation) ? (

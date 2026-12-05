@@ -18,8 +18,12 @@ import {
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  formatRelationshipValue,
   isCardOrPersonaRef,
+  pairLink,
   parseEntityRef,
+  parseRelationshipValue,
+  representedEntityRefs,
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import { classifyEntryWithFallback } from "../../../../shared/src/features/agents/lorebook-manager/graph-model.js";
@@ -164,12 +168,76 @@ function resolveScribeAdditions(
       if (typeof link.key !== "string" || typeof link.relation !== "string" || !link.key) continue;
       if (link.direction === "in") continue;
       const targetRef = parseEntityRef(link.key)?.ref;
-      if (!Object.keys(relationships).some((key) => parseEntityRef(key)?.ref === targetRef))
-        relationships[link.key] = link.relation;
+      const existingKey = Object.keys(relationships).find((key) => parseEntityRef(key)?.ref === targetRef);
+      if (!existingKey) relationships[link.key] = link.relation;
+      else {
+        // A needs gate stored there is not a link: the relation joins it and the gate stays.
+        const existing = parseRelationshipValue(relationships[existingKey]!);
+        const added = parseRelationshipValue(link.relation);
+        if (!existing.relation && existing.needs && added.relation && added.relation !== "needs")
+          relationships[existingKey] = formatRelationshipValue(added.relation, existing.needs, added.pull);
+      }
     }
     resolved.relationships = relationships;
   }
   return resolved;
+}
+
+function stringRelationships(entry: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(asRecord(entry.relationships)).filter(
+      (pair): pair is [string, string] => typeof pair[1] === "string",
+    ),
+  );
+}
+
+/**
+ * A pair of entries holds one link, stored on either of them (Ylli, 2026-12-05): suggested links between `owner` and an
+ * entry it already links with, either way, are left out (a link to a card counts for the card's linked entry), and so is
+ * a second link to the same entry in one suggestion. A needs gate is not a link and stays.
+ */
+export function withoutPairLinked(
+  addLinks: readonly unknown[],
+  owner: Record<string, unknown>,
+  entries: readonly Record<string, unknown>[],
+): unknown[] {
+  const ends = new Map<string, { ref: string; relationships: Record<string, string> }>();
+  const stubByEntity = new Map<string, string>();
+  for (const entry of entries) {
+    if (typeof entry.id !== "string") continue;
+    const relationships = stringRelationships(entry);
+    ends.set(entry.id, { ref: `lore:${entry.id}`, relationships });
+    for (const entity of representedEntityRefs(relationships))
+      if (!stubByEntity.has(entity.ref)) stubByEntity.set(entity.ref, entry.id);
+  }
+  const ownerId = String(owner.id);
+  const self = { ref: `lore:${ownerId}`, relationships: stringRelationships(owner) };
+  const kept: unknown[] = [];
+  for (const raw of addLinks) {
+    const link = asRecord(raw);
+    const parsed = typeof link.key === "string" ? parseEntityRef(link.key) : null;
+    const relation = typeof link.relation === "string" ? parseRelationshipValue(link.relation).relation : null;
+    // Gates, and `in` links to a card (never written), aren't counted.
+    if (!parsed || !relation || relation === "needs" || (link.direction === "in" && parsed.kind !== "lore")) {
+      kept.push(raw);
+      continue;
+    }
+    const targetId = parsed.kind === "lore" ? parsed.id : stubByEntity.get(parsed.ref);
+    if (targetId === ownerId) continue; // a link to this entry's own card
+    let other = targetId ? ends.get(targetId) : undefined;
+    if (!other) {
+      other = { ref: parsed.ref, relationships: {} };
+      ends.set(targetId ?? parsed.ref, other);
+    }
+    if (pairLink(self, other)) continue;
+    if (link.direction === "in") {
+      // Written on the other entry, which never replaces a value it holds (a gate included).
+      if (Object.keys(other.relationships).some((key) => parseEntityRef(key)?.ref === self.ref)) continue;
+      other.relationships = { ...other.relationships, [toRelationshipKey(self.ref)]: link.relation as string };
+    } else self.relationships = { ...self.relationships, [link.key as string]: link.relation as string };
+    kept.push(raw);
+  }
+  return kept;
 }
 
 const EDITABLE_TEXT = new Set(["name", "description", "tag"]);
@@ -603,12 +671,30 @@ export async function applyProposal(
       .map((entry) => asRecord(entry))
       .find((entry) => entry.id === proposal.targetEntryId);
     if (!current) throw new CompendiumStoreError("The entry this suggestion changes no longer exists", 404);
+    // The links written leave out the ones a pair already holds; the applied suggestion still records what you approved.
+    let allBooks: Awaited<ReturnType<typeof listLorebooks>> | null = null;
+    let writePatch = proposal.patch;
+    if (Array.isArray(proposal.patch.addLinks) && proposal.patch.addLinks.length > 0) {
+      allBooks = await listLorebooks();
+      const entries = allBooks.flatMap((b) => b.entries.map((entry) => asRecord(entry)));
+      const addLinks = withoutPairLinked(proposal.patch.addLinks, current, entries);
+      if (addLinks.length < proposal.patch.addLinks.length) {
+        const { addLinks: _refused, ...rest } = proposal.patch;
+        writePatch = addLinks.length > 0 ? { ...rest, addLinks } : rest;
+        if (Object.keys(writePatch).length === 0) {
+          throw new CompendiumStoreError(
+            "These entries already link to each other; dismiss the suggestion instead",
+            409,
+          );
+        }
+      }
+    }
     // Resolve field edits and legacy facts against the full content as it is now.
     const {
       newFacts: _newFacts,
       fieldEdits: _fieldEdits,
       ...fields
-    } = resolveScribeAdditions(proposal.patch, current, proposal);
+    } = resolveScribeAdditions(writePatch, current, proposal);
     if (typeof fields.name === "string" && proposal.source === "scribe_weaver") {
       const currentName = typeof current.name === "string" ? current.name.trim() : "";
       const expectedName = proposal.entryName.trim();
@@ -693,10 +779,11 @@ export async function applyProposal(
       facts.length > 0 || fieldEdits.length > 0
         ? { ...fields, content: applyFieldEdits(mergeNewFacts(content, facts), fieldEdits) }
         : fields;
-    const reverseLinks = Array.isArray(proposal.patch.addLinks)
-      ? proposal.patch.addLinks
+    const reverseLinks = Array.isArray(writePatch.addLinks)
+      ? writePatch.addLinks
           .map((raw) => asRecord(raw))
-          .filter((link) => (link.direction === "in" || link.direction === "both") && typeof link.relation === "string")
+          // An old suggestion's "both" writes this entry's link only: a pair holds one link.
+          .filter((link) => link.direction === "in" && typeof link.relation === "string")
           .flatMap((link) => {
             const parsed = typeof link.key === "string" ? parseEntityRef(link.key) : null;
             return parsed?.kind === "lore" && parsed.id !== proposal.targetEntryId
@@ -714,8 +801,12 @@ export async function applyProposal(
         delete patch.relationships;
       }
     }
-    if ("fieldEdits" in proposal.patch && Object.keys(patch).length === 0 && reverseLinks.length === 0)
-      throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
+    if (Object.keys(patch).length === 0 && reverseLinks.length === 0) {
+      if (writePatch !== proposal.patch)
+        throw new CompendiumStoreError("These entries already link to each other; dismiss the suggestion instead", 409);
+      if ("fieldEdits" in proposal.patch)
+        throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
+    }
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
     // Ordinary Scribe fills and renames stay tidied; Fill entry brings new facts for Scribe & Weaver to check.
     const scribeFill =
@@ -757,7 +848,7 @@ export async function applyProposal(
         if (scribeFill) postApplyHash = hashOf(updated.data);
       }
       if (reverseLinks.length > 0) {
-        const allBooks = await listLorebooks();
+        allBooks ??= await listLorebooks();
         const entriesById = new Map<string, Record<string, unknown>>();
         for (const b of allBooks) {
           for (const e of b.entries) {

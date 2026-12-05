@@ -311,11 +311,11 @@ async function main() {
       !["addKeys", "addLinks", "removeKeys"].some((field) => field in entry("syliveera")),
       "no raw patch fields",
     );
+    // The pair already holds that link, so the relationships aren't written, and Undo leaves them alone.
     assert.deepEqual(applied.before, {
       tag: "",
       constant: true,
       keys: ["Syliveera", "Thorns", "Lady of Thorns"],
-      relationships: { gate: "related_to", unseelie: "leads" },
     });
     await assert.rejects(
       applyProposal(runtime, courtProposal.id, { addKeys: ["Unseelie"] }),
@@ -827,11 +827,11 @@ ${content}`)
     await applyProposal(runtime, reviewLinkProposal.id, narrowed, reviewLinkProposal.revision);
     const stubRels = sheetEntry("stub").relationships as Record<string, string>;
     const completeRels = sheetEntry("complete").relationships as Record<string, string>;
-    const halfRels = sheetEntry("half").relationships as Record<string, string>;
-    assert.equal(stubRels.half, "uses", "both-way link writes to target entry");
+    const halfRels = sheetEntry("half").relationships as Record<string, string> | undefined;
+    assert.equal(stubRels.half, "uses", "an old both-way link writes this entry's link");
     assert.equal(stubRels.complete, undefined, "flipped incoming-only link does not write on source entry");
     assert.equal(completeRels.stub, "ally_of", "flipped incoming link writes onto target lore entry");
-    assert.equal(halfRels.stub, "uses", "both-way link also writes reverse edge on target lore entry");
+    assert.equal(halfRels?.stub, undefined, "and no second link back: a pair holds one link");
 
     // In-only Review proposal (flipped from outgoing to incoming with no other fields) applies cleanly without 400.
     const inOnlyProposal = await createProposal(documents, {
@@ -906,8 +906,10 @@ ${content}`)
       source: "scribe_weaver",
     });
     const appliedBothUndo = await applyProposal(runtime, bothUndoProposal.id);
+    // A pair holds one link (Ylli, 2026-12-05): an old suggestion's "both" writes this entry's link only.
     assert.equal((sheetEntry("stub").relationships as Record<string, string>).complete, "ally_of");
-    assert.equal((sheetEntry("complete").relationships as Record<string, string>).stub, "ally_of");
+    assert.equal((sheetEntry("complete").relationships as Record<string, string>).stub, undefined);
+    assert.equal(appliedBothUndo.reverseLinks, undefined);
     await undoProposal(runtime, appliedBothUndo.id);
     assert.equal((sheetEntry("stub").relationships as Record<string, string>).complete, undefined);
     assert.equal((sheetEntry("complete").relationships as Record<string, string>).stub, undefined);
@@ -952,9 +954,9 @@ ${content}`)
         incoming ? [{ key: "slice-target", relation: "leads", direction: "in" }] : extraLinks,
       );
       assert.equal(applied.status, "applied");
-      assert.equal((target.relationships as Record<string, string>)["slice-source"], incoming ? "leads" : "ally_of");
+      assert.equal((target.relationships as Record<string, string>)["slice-source"], incoming ? "leads" : undefined);
       assert.equal((source.relationships as Record<string, string>)["slice-target"], incoming ? undefined : "ally_of");
-      assert.equal(applied.reverseLinks!.length, 1);
+      assert.equal(applied.reverseLinks?.length ?? 0, incoming ? 1 : 0);
       assert.ok(applied.before && applied.after);
       if (!incoming) {
         assert.equal((source.relationships as Record<string, string>)["char:scout"], "family_of");
@@ -976,6 +978,92 @@ ${content}`)
     assert.equal((source.relationships as Record<string, string>)["slice-target"], "uses");
     assert.equal((target.relationships as Record<string, string>)["slice-source"], undefined);
     await undoProposal(runtime, deduped.id);
+    // A pair holds one link, stored on either entry: a suggested link to an entry that already links back (any relation,
+    // or through its card) is left out at Apply, and one with nothing else left is refused. A gate back is not a link.
+    for (const [back, expectStatus] of [
+      ["part_of", 409],
+      ["ally_of, pin", 409],
+      ["needs", 200],
+    ] as const) {
+      (target.relationships as Record<string, string>)["slice-source"] = back;
+      const pairProposal = await createProposal(documents, {
+        kind: "update_entry",
+        lorebookId: "court",
+        targetEntryId: "slice-source",
+        entryName: "Slice source",
+        patch: { addLinks: [{ key: "slice-target", relation: "leads", name: "Slice target" }] },
+        source: "scribe_weaver",
+      });
+      if (expectStatus === 409) {
+        await assert.rejects(applyProposal(runtime, pairProposal.id), { statusCode: 409 });
+        assert.equal((source.relationships as Record<string, string>)["slice-target"], undefined);
+        const mixed = await createProposal(documents, {
+          kind: "update_entry",
+          lorebookId: "court",
+          targetEntryId: "slice-source",
+          entryName: "Slice source",
+          patch: {
+            description: "Mixed",
+            addLinks: [{ key: "slice-target", relation: "near", name: "Slice target", direction: "in" }],
+          },
+          source: "loresmith",
+        });
+        const mixedApplied = await applyProposal(runtime, mixed.id);
+        assert.equal(source.description, "Mixed");
+        assert.equal((target.relationships as Record<string, string>)["slice-source"], back, "the pair's link stays");
+        assert.equal(mixedApplied.reverseLinks, undefined, "the refused link is not written");
+        await undoProposal(runtime, mixedApplied.id);
+      } else {
+        const gated = await applyProposal(runtime, pairProposal.id);
+        assert.equal((source.relationships as Record<string, string>)["slice-target"], "leads");
+        await undoProposal(runtime, gated.id);
+      }
+      delete (target.relationships as Record<string, string>)["slice-source"];
+    }
+    // A gate this entry holds takes the suggested relation and keeps the gate; Undo puts the gate back. An `in` link
+    // onto an entry holding a gate toward this one isn't written (that writer never replaces a value), so alone it's 409.
+    (source.relationships as Record<string, string>)["slice-target"] = "needs_any";
+    const gateMerge = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "slice-source",
+      entryName: "Slice source",
+      patch: { addLinks: [{ key: "slice-target", relation: "leads", name: "Slice target" }] },
+      source: "scribe_weaver",
+    });
+    const merged = await applyProposal(runtime, gateMerge.id);
+    assert.equal((source.relationships as Record<string, string>)["slice-target"], "leads, needs_any");
+    await undoProposal(runtime, merged.id);
+    assert.equal((source.relationships as Record<string, string>)["slice-target"], "needs_any");
+    delete (source.relationships as Record<string, string>)["slice-target"];
+    (target.relationships as Record<string, string>)["slice-source"] = "needs";
+    const inOntoGate = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "slice-source",
+      entryName: "Slice source",
+      patch: { addLinks: [{ key: "slice-target", relation: "leads", name: "Slice target", direction: "in" }] },
+      source: "loresmith",
+    });
+    await assert.rejects(applyProposal(runtime, inOntoGate.id), { statusCode: 409 });
+    assert.equal((target.relationships as Record<string, string>)["slice-source"], "needs");
+    delete (target.relationships as Record<string, string>)["slice-source"];
+    // A Scribe summary that was written meanwhile drops out; with the only link refused too, nothing is written (409).
+    (target.relationships as Record<string, string>)["slice-source"] = "part_of";
+    const emptied = await createProposal(documents, {
+      kind: "update_entry",
+      lorebookId: "court",
+      targetEntryId: "slice-source",
+      entryName: "Slice source",
+      patch: {
+        description: "Suggested",
+        addLinks: [{ key: "slice-target", relation: "ally_of", name: "Slice target" }],
+      },
+      source: "scribe_weaver",
+    });
+    await assert.rejects(applyProposal(runtime, emptied.id), { statusCode: 409 });
+    assert.equal(source.description, "Original");
+    delete (target.relationships as Record<string, string>)["slice-source"];
     const invalid = await makeSliceProposal();
     for (const bad of [
       null,

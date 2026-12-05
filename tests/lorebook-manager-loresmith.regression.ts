@@ -1464,10 +1464,11 @@ async function main() {
     );
     assert.equal(statusCode, 200);
     assert.equal((autoEntry().relationships as Record<string, string>).unseelie, "member_of");
-    assert.equal((routeTarget.relationships as Record<string, string>).syliveera, "member_of");
+    // A pair holds one link (Ylli, 2026-12-05): an old "both" writes this entry's link only.
+    assert.equal((routeTarget.relationships as Record<string, string> | undefined)?.syliveera, undefined);
     await undoProposal(runtime, routeProposal.id);
     assert.deepEqual(autoEntry(), { ...routeBefore, relationships: routeBefore.relationships ?? null });
-    assert.deepEqual(routeTarget, { ...targetBefore, relationships: targetBefore.relationships ?? {} });
+    assert.deepEqual(routeTarget, targetBefore);
 
     // Empty sheets use prose, including lore/concept and unknown categories; event uses quest fields.
     await saveSettings(documents, { loresmith: { mode: "suggest" }, sheets: { character: [] } });

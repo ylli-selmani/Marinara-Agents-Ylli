@@ -155,6 +155,39 @@ export function representedPersonaIds(relationships: Readonly<Record<string, str
   ];
 }
 
+interface PairEnd {
+  ref: string;
+  relationships: Readonly<Record<string, string>>;
+}
+
+/**
+ * The relation `from` stores toward `to`: keyed by `to`'s ref or by a card or persona `to` represents (a link to a card
+ * is a link to its linked entry). A gate-only `needs` value and `represents` are not links. Null when it stores none.
+ */
+export function relationToward(from: PairEnd, to: PairEnd): string | null {
+  const refs = new Set([to.ref, ...representedEntityRefs(to.relationships).map((entity) => entity.ref)]);
+  for (const [key, raw] of Object.entries(from.relationships)) {
+    const ref = parseEntityRef(key)?.ref;
+    if (!ref || !refs.has(ref)) continue;
+    const relation = parseRelationshipValue(raw).relation;
+    if (relation && relation !== "needs" && relation !== "represents") return relation;
+  }
+  return null;
+}
+
+/**
+ * A pair of entries holds one link, stored on either of them (Ylli, 2026-12-05): the link `a` or `b` already stores
+ * toward the other, or null. Laterals count both ways anyway; a directed relation back would pull like the old ↔, and
+ * Pin replaces that. Two relations on one pair (rivals who are also family) give way to the main one.
+ */
+export function pairLink(a: PairEnd, b: PairEnd): { holder: "a" | "b"; relation: string } | null {
+  if (a.ref === b.ref) return null;
+  const out = relationToward(a, b);
+  if (out) return { holder: "a", relation: out };
+  const back = relationToward(b, a);
+  return back ? { holder: "b", relation: back } : null;
+}
+
 /** All Character Card or Persona refs represented by an entry (`char:<id>` or `persona:<id>`). */
 export function representedEntityRefs(
   relationships: Readonly<Record<string, string>>,

@@ -1,7 +1,9 @@
 import {
   entryNeedsGates,
   formatRelationshipValue,
+  pairLink,
   parseEntityRef,
+  relationToward,
   parseRelationshipValue,
   toRelationshipKey,
   type LmLinkPull,
@@ -140,16 +142,36 @@ export function computeRemovedLinkUpdates(copies: readonly LinkCopy[]): Relation
 }
 
 /**
- * Why a new link can't be added from `owner` to `target`, or null. A lateral the target already stores back is the same
- * link (it counts both ways), so a second copy is refused.
+ * Why a new link can't be added between `owner` and `target`, or null: a pair holds one link, whichever entry stores
+ * it, so a second one (a lateral copy, the same relation the other way, another relation back) is refused. A needs gate
+ * is not a link; gates are set in the link editor.
  */
-export function duplicateLateralError(owner: LmEntryNode, target: LmEntryNode, relation: string): string | null {
-  const rel = relation.trim().toLowerCase();
-  if (!isLateralRelation(rel)) return null;
-  const back = parseRelationshipValue(target.relationships[findRawRelationshipKey(target, owner.ref) ?? ""] ?? "");
-  return back.relation === rel
-    ? `${target.name} already links to ${owner.name} as ${rel}, and that link counts both ways.`
-    : null;
+export function pairLinkError(owner: LmEntryNode, target: LmEntryNode): string | null {
+  const link = pairLink(owner, target);
+  if (!link) return null;
+  const [from, to] = link.holder === "a" ? [owner, target] : [target, owner];
+  return `${from.name} already links to ${to.name} as ${link.relation}. Two entries hold one link: edit that one instead.`;
+}
+
+/**
+ * `entry`'s relationships with a new link to `targetRef`, or null when its key there already holds a link (or a gate,
+ * for a new gate). A needs gate stored there is not a link: the relation joins it and the gate stays. Relation `needs`
+ * adds a gate in the entry's AND/OR mode.
+ */
+export function withAddedLink(
+  entry: LmEntryNode,
+  targetRef: string,
+  relation: string,
+  pull: LmLinkPull | null,
+): Record<string, string> | null {
+  const key = findRawRelationshipKey(entry, targetRef);
+  const existing = parseRelationshipValue(key ? (entry.relationships[key] ?? "") : "");
+  if (key && (existing.relation || (relation === "needs" && existing.needs))) return null;
+  const value =
+    relation === "needs"
+      ? formatRelationshipValue(null, entryNeedsGates(entry.relationships).mode, null)
+      : formatRelationshipValue(relation, existing.needs, pullFor(relation, pull));
+  return { ...entry.relationships, [key ?? toRelationshipKey(targetRef)]: value };
 }
 
 /**
@@ -175,9 +197,15 @@ export function computeFlippedLinkUpdates({
   const targetKey = findRawRelationshipKey(targetEntry, sourceEntry.ref) ?? toRelationshipKey(sourceEntry.ref);
   const target = parseRelationshipValue(targetEntry.relationships[targetKey] ?? "");
   const gateOnly = relation === "needs";
-  if (!gateOnly && target.relation && target.relation !== relation) {
+  // A link the target holds through the source's card is the pair's link too.
+  const { [targetKey]: _flipped, ...otherTargetRels } = targetEntry.relationships;
+  const back =
+    target.relation && target.relation !== relation
+      ? target.relation
+      : relationToward({ ref: targetEntry.ref, relationships: otherTargetRels }, sourceEntry);
+  if (!gateOnly && back) {
     return {
-      error: `${targetEntry.name} already links to ${sourceEntry.name} as ${target.relation}. Edit or remove that link first.`,
+      error: `${targetEntry.name} already links to ${sourceEntry.name} as ${back}. Edit or remove that link first.`,
     };
   }
   const movedPull = pull !== undefined ? pullFor(relation, pull) : (source.pull ?? target.pull);

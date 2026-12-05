@@ -441,7 +441,12 @@ async function storeCases() {
   flip = await card("flip", "a", "b", "b");
   assert.equal(await refused(applyProposal(runtime, flip.id, undefined, undefined, "automatic"), /waits in Review/), 0);
   assert.equal(await refused(applyProposal(runtime, flip.id, { relation: "leads" }, flip.revision), /pull setting/), 0);
-  assert.equal(await refused(applyProposal(runtime, flip.id, undefined, undefined, "manual", []), /no extra links/), 0);
+  // Review sends an empty list for a card without extras (Apply all); any link in it is refused.
+  const extra = [{ key: "c", relation: "ally_of" }];
+  assert.equal(
+    await refused(applyProposal(runtime, flip.id, undefined, undefined, "manual", extra), /no extra links/),
+    0,
+  );
 
   // Stale on the other entry (a gate added there since): refused before any write.
   set("b", { a: "needs_any", c: "is_a" });

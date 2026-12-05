@@ -36,6 +36,7 @@ import {
 } from "./api";
 import { confirmWithHostOrBrowser } from "./host-components";
 import { ForbiddenNames } from "./ForbiddenNames";
+import { LinkChangeCard } from "./LinkChangeCard";
 import { LinkTargetPicker, type LinkTargetOption } from "./pickers";
 import { tagGroupLabel } from "./tag-options";
 import { useCompactViewport } from "./useCompactViewport";
@@ -1141,20 +1142,38 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
         </div>
       ) : (
         <div className="space-y-1.5">
-          {proposals.map((proposal) => (
-            <ProposalCard
-              draftCache={draftCache}
-              key={`${proposal.id}:${proposal.revision}`}
-              proposal={proposal}
-              current={proposal.targetEntryId ? (entriesById.get(proposal.targetEntryId) ?? null) : null}
-              entriesById={entriesById}
-              lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
-              linkTargets={linkTargets}
-              busy={applyingAll || dismissingAll || busyId === proposal.id}
-              onDecide={(decision, patch, extraLinks) => void decide(proposal, decision, patch, extraLinks)}
-              onInspectNode={onInspectNode}
-            />
-          ))}
+          {proposals.map((proposal) =>
+            proposal.kind === "change_links" ? (
+              <LinkChangeCard
+                key={`${proposal.id}:${proposal.revision}`}
+                proposal={proposal}
+                lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
+                busy={applyingAll || dismissingAll || busyId === proposal.id}
+                pickedPull={draftCache.get(draftKey(proposal))?.draft.pull === "pin" ? "pin" : null}
+                onPickPull={(pull) => {
+                  // Kept like a trimmed card, so Apply all sends it too.
+                  if (pull === "pin")
+                    draftCache.set(draftKey(proposal), { draft: { pull }, dropped: [], extraLinks: [] });
+                  else draftCache.delete(draftKey(proposal));
+                }}
+                onDecide={(decision, patch) => void decide(proposal, decision, patch)}
+                onInspectNode={onInspectNode}
+              />
+            ) : (
+              <ProposalCard
+                draftCache={draftCache}
+                key={`${proposal.id}:${proposal.revision}`}
+                proposal={proposal}
+                current={proposal.targetEntryId ? (entriesById.get(proposal.targetEntryId) ?? null) : null}
+                entriesById={entriesById}
+                lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
+                linkTargets={linkTargets}
+                busy={applyingAll || dismissingAll || busyId === proposal.id}
+                onDecide={(decision, patch, extraLinks) => void decide(proposal, decision, patch, extraLinks)}
+                onInspectNode={onInspectNode}
+              />
+            ),
+          )}
         </div>
       )}
     </div>

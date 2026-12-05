@@ -1840,9 +1840,15 @@ ${content}`)
     const appliedHuman = await applyProposal(runtime, humanCard.id);
     assert.deepEqual(anna.relationships, { "lk-human": "is_a" }, "Apply saves the link on its source, Anabelle");
     const callsBeforeRecheck = prompts.length;
+    answer = () => '{"entries": []}';
     const recheck = await runScribeWeaver(linkWorld.id, { entryIds: ["lk-human"], targeted: true, mode: "weaver" });
     assert.equal(recheck.status, "done");
-    assert.equal(prompts.length, callsBeforeRecheck, "Anabelle now links to Human: not offered to it again");
+    // Node tools list the stored link for correction (R1 Part 2), so the call is made; Anabelle is no target.
+    assert.equal(prompts.length, callsBeforeRecheck + 1, "a stored link to check: the links call is made");
+    const recheckPrompt = linksPrompt();
+    assert.match(recheckPrompt, /\] Human\nsummary: [^\n]*\ntag: [^\n]*\nstored links:\n- l1 Anabelle is_a Human\n/);
+    assert.ok(!/- t\d+ Anabelle /.test(recheckPrompt), "Anabelle now links to Human: not offered to it again");
+    assert.equal(recheck.run!.proposals, 0, "no correction answered, no card");
     await undoProposal(runtime, appliedHuman.id);
     assert.deepEqual(anna.relationships ?? {}, {}, "Undo takes the link off Anabelle again");
 
@@ -1962,6 +1968,118 @@ ${content}`)
     assert.deepEqual(watchPending.find((p) => p.targetEntryId === "wt-harbor")?.patch.addLinks, [
       { key: "wt-city", relation: "located_in", name: "City" },
     ]);
+
+    // R1 slice 8: Node tools list an entry's stored links both ways, an id on each the Weaver may correct (not
+    // part_of, not one a locked entry holds); each correction becomes a change card on the entry that stores the link.
+    books.push({
+      id: "fix-book",
+      data: { name: "Fleet lore", category: "world" },
+      entries: [
+        {
+          ...place("fx-ship", "Ship", "The Ship sails with the Fleet.", {
+            relationships: { "fx-fleet": "leads", "fx-dock": "located_in" },
+          }),
+        },
+        { ...place("fx-fleet", "Fleet", "The Fleet is based at the Port."), tag: "faction" },
+        place("fx-port", "Port", "The Port is the Fleet's home.", { relationships: { "fx-fleet": "located_in" } }),
+        { ...place("fx-crew", "Crew", "The Crew.", { relationships: { "fx-ship": "ally_of" } }), tag: "faction" },
+        place("fx-temple", "Temple", "A shrine aboard.", { relationships: { "fx-ship": "part_of" } }),
+        place("fx-vault", "Vault", "The Ship's vault.", { relationships: { "fx-ship": "belongs_to" }, locked: true }),
+        place("fx-dock", "Dock", "The Dock.", { locked: true }),
+      ],
+    });
+    const fleetWorld = await createCompendium(documents, { name: "Fleet lore", lorebookIds: ["fix-book"] });
+    const linkIdOf = (prompt: string, line: string) => new RegExp(`- (l\\d+) ${line}\\n`).exec(prompt)?.[1] ?? "l?";
+    answer = (prompt) => {
+      if (!isLinks(prompt)) return '{"entries": []}';
+      const shipLeads = linkIdOf(prompt, "Ship leads Fleet");
+      return JSON.stringify({
+        entries: [
+          {
+            id: shortId(prompt, "Ship"),
+            links: [],
+            corrections: [
+              { link: shipLeads, action: "retype", relation: "member_of" },
+              { link: shipLeads, action: "merge" },
+              { link: linkIdOf(prompt, "Crew ally_of Ship"), action: "remove" },
+              { link: "l99", action: "remove" },
+              // Turned around, Dock (locked) would hold the link.
+              { link: linkIdOf(prompt, "Ship located_in Dock"), action: "flip" },
+            ],
+          },
+          {
+            id: shortId(prompt, "Fleet"),
+            links: [],
+            corrections: [
+              { link: linkIdOf(prompt, "Port located_in Fleet"), action: "flip" },
+              { link: shipLeads, action: "flip" },
+              // Listed under Ship only, so not Fleet's to correct.
+              { link: linkIdOf(prompt, "Crew ally_of Ship"), action: "remove" },
+            ],
+          },
+        ],
+      });
+    };
+    const fixRun = await runScribeWeaver(fleetWorld.id, {
+      entryIds: ["fx-ship", "fx-fleet"],
+      targeted: true,
+      mode: "weaver",
+    });
+    assert.equal(fixRun.status, "done");
+    const fixPrompt = linksPrompt();
+    assert.match(
+      fixPrompt,
+      /\] Ship\n[^[]*stored links:\n- l\d+ Ship leads Fleet\n- l\d+ Ship located_in Dock\n- l\d+ Crew ally_of Ship\n/,
+    );
+    assert.match(fixPrompt, /\n- Temple part_of Ship\n/, "part_of is listed without an id");
+    assert.match(fixPrompt, /\n- Vault belongs_to Ship\n/, "a link a locked entry holds has no id");
+    assert.match(fixPrompt, /\] Fleet\n[^[]*stored links:\n[^[]*targets:\n/, "Fleet is listed for its stored links");
+    assert.equal(
+      linkIdOf(fixPrompt, "Ship leads Fleet"),
+      /\] Fleet\n[^[]*- (l\d+) Ship leads Fleet\n/.exec(fixPrompt)?.[1],
+      "one id per link, under both entries",
+    );
+    assert.ok(
+      fixRun.run!.skipped.some(({ name, why }) => name === "Ship: l99" && why === "not a listed link"),
+      JSON.stringify(fixRun.run!.skipped),
+    );
+    const crewId = linkIdOf(fixPrompt, "Crew ally_of Ship");
+    assert.ok(
+      fixRun.run!.skipped.some(({ name, why }) => name === `Fleet: ${crewId}` && why === "not a listed link"),
+      JSON.stringify(fixRun.run!.skipped),
+    );
+    assert.ok(
+      fixRun.run!.skipped.some(({ name, why }) => name === "Ship located_in Dock" && why === "Dock is locked"),
+      JSON.stringify(fixRun.run!.skipped),
+    );
+    assert.ok(
+      fixRun.run!.skipped.some(({ name, why }) => name === "Ship leads Fleet" && why === 'unknown correction "merge"'),
+      JSON.stringify(fixRun.run!.skipped),
+    );
+    const fixCards = (await listProposals(documents, "pending")).filter((p) => p.kind === "change_links");
+    const writesOn = (holder: string) => fixCards.find((p) => p.targetEntryId === holder)?.patch.writes;
+    assert.equal(fixCards.length, 3, "the second correction of one link is left out");
+    assert.deepEqual(writesOn("fx-ship"), [{ entryId: "fx-ship", key: "fx-fleet", from: "leads", to: "member_of" }]);
+    assert.deepEqual(writesOn("fx-crew"), [{ entryId: "fx-crew", key: "fx-ship", from: "ally_of", to: null }]);
+    assert.deepEqual(writesOn("fx-port"), [
+      { entryId: "fx-fleet", key: "fx-port", from: null, to: "located_in" },
+      { entryId: "fx-port", key: "fx-fleet", from: "located_in", to: null },
+    ]);
+    assert.equal(fixRun.run!.proposals, 3);
+    // Asked again, a link whose correction waits isn't corrected twice.
+    const again = await runScribeWeaver(fleetWorld.id, { entryIds: ["fx-ship"], targeted: true, mode: "weaver" });
+    assert.ok(again.run!.skipped.some(({ why }) => why === "a correction of it already waits in Review"));
+    assert.equal(again.run!.proposals, 0);
+    // A change card applies through Review like any other, and Undo puts the link back.
+    const portCard = fixCards.find((p) => p.targetEntryId === "fx-port")!;
+    const portApplied = await applyProposal(runtime, portCard.id);
+    const fleetEntry = books.find((book) => book.id === "fix-book")!.entries.find((e) => e.id === "fx-fleet")!;
+    const portEntry = books.find((book) => book.id === "fix-book")!.entries.find((e) => e.id === "fx-port")!;
+    assert.deepEqual(fleetEntry.relationships, { "fx-port": "located_in" });
+    assert.deepEqual(portEntry.relationships, {});
+    await undoProposal(runtime, portApplied.id);
+    assert.deepEqual(portEntry.relationships, { "fx-fleet": "located_in" });
+    assert.deepEqual(fleetEntry.relationships ?? {}, {});
 
     // No cap on links per entry (D3b-6): a hub keeps every grounded link the answer names.
     const members = ["Ada", "Bram", "Cole", "Dora", "Esk"];

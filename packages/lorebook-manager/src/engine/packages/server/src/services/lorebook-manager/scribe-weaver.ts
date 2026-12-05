@@ -14,6 +14,11 @@ import {
   toRelationshipKey,
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
+  buildLinkChange,
+  readLinkChangePatch,
+  type LinkChangeEnd,
+} from "../../../../shared/src/features/agents/lorebook-manager/link-changes.js";
+import {
   composePrompt,
   WEAVER_RELATION_DEFS,
 } from "../../../../shared/src/features/agents/lorebook-manager/prompts.js";
@@ -27,6 +32,8 @@ import type {
   LmPlacementSettings,
   LmProposal,
   LmNodeToolMode,
+  LmLinkChange,
+  LmLinkWrite,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveEntryPlacementGroup } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
@@ -68,6 +75,8 @@ const MAX_TARGETS = 800;
 const DESCRIPTION_CHARS = 240;
 /** The Weaver links call reads a shorter text: the summary carries most of it. */
 const LINKS_CONTENT_CHARS = 800;
+/** Node tools: the stored links listed under an entry for the Weaver to correct (R1 Part 2). */
+const MAX_STORED_LINKS = 40;
 const TARGET_SUMMARY_CHARS = 160;
 /** Extra link targets from the meaning index, on top of what the text names. */
 const MAX_SIMILAR_TARGETS = 4;
@@ -543,10 +552,16 @@ export function weaverLinksPrompt(
   draftSummaryIds?: ReadonlySet<string>,
   /** The entries that link to this one, with their relation, so the model doesn't add the same link backwards. */
   linkedFrom?: (entry: LmEntryNode) => string,
+  /**
+   * Node tools: the entry's stored links both ways, an id on each one the Weaver may correct. They replace the links
+   * and linked from lines, and an entry with one to correct is listed without targets too.
+   */
+  storedLinks?: ReadonlyMap<string, { lines: readonly string[]; correctable: number }>,
 ): string {
   const blocks = batch.flatMap((entry, index) => {
     const targets = linkTargets.get(entry.ref) ?? [];
-    if (targets.length === 0) return [];
+    const stored = storedLinks?.get(entry.ref);
+    if (targets.length === 0 && !stored?.correctable) return [];
     const content =
       entry.content.length > LINKS_CONTENT_CHARS ? `${entry.content.slice(0, LINKS_CONTENT_CHARS)}…` : entry.content;
     const targetLines = targets.map(({ shortId, node }) => {
@@ -571,10 +586,11 @@ export function weaverLinksPrompt(
         `[e${index + 1}] ${entryName}`,
         `summary: ${summaryOf(entry) || "(none)"}`,
         `tag: ${entry.tag.trim() || "(none)"}`,
-        `links: ${shownLinks(entry, nameOf) || "(none)"}`,
-        `linked from: ${linkedFrom?.(entry) || "(none)"}`,
+        ...(stored
+          ? ["stored links:", ...(stored.lines.length > 0 ? stored.lines : ["(none)"])]
+          : [`links: ${shownLinks(entry, nameOf) || "(none)"}`, `linked from: ${linkedFrom?.(entry) || "(none)"}`]),
         "targets:",
-        ...targetLines,
+        ...(targetLines.length > 0 ? targetLines : ["(none)"]),
         content.trim(),
       ].join("\n"),
     ];
@@ -626,6 +642,11 @@ export interface ScribeWeaverRunOptions {
   targeted?: boolean;
   /** Node tools' model calls: weaver skips Scribe, duo runs both. */
   mode?: LmNodeToolMode;
+  /**
+   * Node tools: the entries whose stored links the Weaver is shown for correction (R1 Part 2): the chosen entry, not
+   * its neighbours. Left out, every targeted entry's are.
+   */
+  correctLinksOf?: readonly string[];
 }
 
 /**
@@ -1065,7 +1086,10 @@ export async function runScribeWeaver(
   // What already links to each entry, from the entries' own links (the graph's edges merge a pair into one): the prompt
   // shows them, and a target linked either way isn't offered again (D3b-5 item 10).
   // A bare "needs" gate counts as linked (its pair isn't offered: a new link would replace the gate) but isn't shown.
-  const incomingByRef = new Map<string, Array<{ sourceRef: string; relation: string | null }>>();
+  const incomingByRef = new Map<
+    string,
+    Array<{ sourceRef: string; relation: string | null; holder: LmEntryNode; key: string }>
+  >();
   for (const node of payload.nodes) {
     if (node.nodeType !== "lore") continue;
     for (const [key, relation] of Object.entries(node.relationships)) {
@@ -1073,7 +1097,7 @@ export async function runScribeWeaver(
       if (!ref || ref === node.ref) continue;
       let list = incomingByRef.get(ref);
       if (!list) incomingByRef.set(ref, (list = []));
-      list.push({ sourceRef: node.ref, relation: storyRelation(relation) });
+      list.push({ sourceRef: node.ref, relation: storyRelation(relation), holder: node, key });
     }
   }
   const linkedFrom = (entry: LmEntryNode): string =>
@@ -1175,10 +1199,85 @@ export async function runScribeWeaver(
     linkTargets.set(entry.ref, targets);
   }
 
-  if ([...linkTargets.values()].some((targets) => targets.length > 0)) {
+  // Node tools (R1 Part 2): each entry's stored links, both ways, with an id on the ones the Weaver may correct: not
+  // part_of or represents (a person's call), not one whose holder is locked or outside this Compendium.
+  type StoredLink = { holder: LmEntryNode; key: string; other: LmEntryNode | null; otherRef: string; label: string };
+  const storedById = new Map<string, StoredLink>();
+  const storedIdAt = new Map<string, string>();
+  const storedShown = new Map<string, Set<string>>();
+  const storedLines = new Map<string, { lines: string[]; correctable: number }>();
+  // Declared before the links call: collectLinks (hoisted) reaches them through collectCorrections.
+  const corrections: Array<{ holder: LmEntryNode; change: LmLinkChange; writes: LmLinkWrite[] }> = [];
+  const correctedAt = new Set<string>();
+  // A link with a correction already waiting isn't corrected twice.
+  const waitingCorrections = new Set(
+    everyPending.flatMap((proposal) => {
+      const stored = proposal.kind === "change_links" ? readLinkChangePatch(proposal.patch) : null;
+      return stored ? [`${stored.change.holderId}\u0000${stored.change.key}`] : [];
+    }),
+  );
+  if (targeted) {
+    const correctFor = options.correctLinksOf ? new Set(options.correctLinksOf) : null;
+    for (const entry of linkBatch) {
+      if (correctFor && !correctFor.has(entry.id)) continue;
+      const rows = [
+        ...Object.keys(entry.relationships).map((key) => ({ holder: entry, key })),
+        ...(incomingByRef.get(entry.ref) ?? []).map(({ holder, key }) => ({ holder, key })),
+      ];
+      const lines: string[] = [];
+      const shown = new Set<string>();
+      for (const { holder, key } of rows) {
+        if (lines.length >= MAX_STORED_LINKS) break;
+        const relation = storyRelation(holder.relationships[key]);
+        const keyRef = parseEntityRef(key)?.ref;
+        if (!relation || !keyRef) continue;
+        const farRef = loreRefOf(key) ?? keyRef;
+        if (farRef === holder.ref) continue;
+        const label = `${freshName.get(holder.id) ?? holder.name} ${relation} ${nameOf(farRef)}`;
+        const correctable =
+          relation !== "part_of" && relation !== "represents" && !holder.locked && ownBooks.has(holder.lorebookId);
+        if (!correctable) {
+          lines.push(`- ${label}`);
+          continue;
+        }
+        const at = `${holder.id}\u0000${key}`;
+        let id = storedIdAt.get(at);
+        if (!id) {
+          id = `l${storedIdAt.size + 1}`;
+          storedIdAt.set(at, id);
+          const far = nodesByRef.get(farRef);
+          storedById.set(id, {
+            holder,
+            key,
+            other: far?.nodeType === "lore" ? far : null,
+            otherRef: keyRef,
+            label,
+          });
+        }
+        shown.add(id);
+        lines.push(`- ${id} ${label}`);
+      }
+      storedShown.set(entry.ref, shown);
+      storedLines.set(entry.ref, { lines, correctable: shown.size });
+    }
+  }
+
+  if (
+    [...linkTargets.values()].some((targets) => targets.length > 0) ||
+    [...storedLines.values()].some((stored) => stored.correctable > 0)
+  ) {
     const linksAnswer = await ask(
       composePrompt("weaver", settings.prompts),
-      weaverLinksPrompt(batch, linkTargets, nameOf, summaryOf, freshName, draftSummaryIds, linkedFrom),
+      weaverLinksPrompt(
+        batch,
+        linkTargets,
+        nameOf,
+        summaryOf,
+        freshName,
+        draftSummaryIds,
+        linkedFrom,
+        targeted ? storedLines : undefined,
+      ),
     );
     if (linksAnswer.ok) {
       collectLinks(linksAnswer.parsed.entries as unknown[]);
@@ -1202,6 +1301,63 @@ export async function runScribeWeaver(
     if (index < 0) continue;
     tidied.splice(index, 1);
     tried.push(entry);
+  }
+
+  /** Node tools: the Weaver's corrections of stored links listed under this entry, each a change card for Review. */
+  function collectCorrections(entry: LmEntryNode, entryName: string, raw: unknown) {
+    const changeEnd = (node: LmEntryNode): LinkChangeEnd => ({
+      id: node.id,
+      name: freshName.get(node.id) ?? node.name,
+      relationships: node.relationships,
+    });
+    for (const rawFix of Array.isArray(raw) ? raw : []) {
+      const fix = asRecord(rawFix);
+      const linkId = cleanText(fix.link, 12);
+      const stored = storedById.get(linkId);
+      if (!stored || !storedShown.get(entry.ref)?.has(linkId)) {
+        if (linkId) skipped.push({ name: `${entryName}: ${linkId}`, why: "not a listed link" });
+        continue;
+      }
+      const action = cleanText(fix.action, 12).toLowerCase();
+      if (action !== "retype" && action !== "flip" && action !== "remove") {
+        skipped.push({ name: stored.label, why: `unknown correction "${action}"` });
+        continue;
+      }
+      const at = `${stored.holder.id}\u0000${stored.key}`;
+      if (correctedAt.has(at)) continue;
+      if (waitingCorrections.has(at)) {
+        skipped.push({ name: stored.label, why: "a correction of it already waits in Review" });
+        continue;
+      }
+      const relation = cleanText(fix.relation, 30).toLowerCase();
+      const built = buildLinkChange({
+        action,
+        holder: changeEnd(stored.holder),
+        key: stored.key,
+        other: stored.other ? changeEnd(stored.other) : null,
+        ...(relation ? { relation } : {}),
+        otherName: nameOf(stored.otherRef),
+      });
+      if ("error" in built) {
+        skipped.push({ name: stored.label, why: built.error });
+        continue;
+      }
+      // Written only on unlocked entries of this Compendium, as an incoming link is.
+      let blocked: string | null = null;
+      for (const write of built.writes) {
+        const node = loreById.get(write.entryId);
+        if (!node) blocked = "an entry it writes is missing";
+        else if (node.locked) blocked = `${node.name} is locked`;
+        else if (!ownBooks.has(node.lorebookId)) blocked = `${node.name} is outside this Compendium's lorebooks`;
+        if (blocked) break;
+      }
+      if (blocked) {
+        skipped.push({ name: stored.label, why: blocked });
+        continue;
+      }
+      correctedAt.add(at);
+      corrections.push({ holder: stored.holder, change: built.change, writes: built.writes });
+    }
   }
 
   function collectLinks(items: unknown[]) {
@@ -1246,6 +1402,7 @@ export async function runScribeWeaver(
       if (item.links !== undefined && !Array.isArray(item.links)) continue;
       linksAnswered.add(entry.id);
       const entryName = freshName.get(entry.id) ?? entry.name;
+      collectCorrections(entry, entryName, item.corrections);
       const allowed = new Map((linkTargets.get(entry.ref) ?? []).map((target) => [target.shortId, target.node]));
       type Candidate = WeaverLink & { ref: string; incoming: boolean; label: string };
       const addLinks: Candidate[] = [];
@@ -1345,6 +1502,21 @@ export async function runScribeWeaver(
       entryName: entry.name,
       patch,
       reason: "Scribe & Weaver: what the entry was missing",
+      source: "scribe_weaver",
+      compendiumId: compendium.id,
+      chatId: options.chatId ?? null,
+    });
+    proposalIds.push(proposal.id);
+  }
+  // Corrections wait in Review as change cards, one per link, on the entry that stores it (never applied automatically).
+  for (const fix of corrections) {
+    const proposal = await createProposal(documents, {
+      kind: "change_links",
+      lorebookId: fix.holder.lorebookId,
+      targetEntryId: fix.holder.id,
+      entryName: fix.holder.name,
+      patch: { change: fix.change, writes: fix.writes },
+      reason: "Weaver: a stored link looks wrong",
       source: "scribe_weaver",
       compendiumId: compendium.id,
       chatId: options.chatId ?? null,

@@ -1049,7 +1049,9 @@ async function applyLinkChange(
   extraLinks: unknown,
 ): Promise<LmProposal> {
   if (appliedBy === "automatic") throw new CompendiumStoreError("A link change always waits in Review", 409);
-  if (extraLinks !== undefined) throw new CompendiumStoreError("A link change takes no extra links", 400);
+  if (extraLinks !== undefined && !(Array.isArray(extraLinks) && extraLinks.length === 0)) {
+    throw new CompendiumStoreError("A link change takes no extra links", 400);
+  }
   const stored = readLinkChangePatch(loaded.patch);
   if (!stored) throw new CompendiumStoreError("This suggestion can't be read; dismiss it", 400);
   const edit = edits === undefined ? {} : asRecord(edits);
@@ -1064,7 +1066,9 @@ async function applyLinkChange(
   const entries = await entriesById(runtime);
   const holder = entries.get(change.holderId);
   if (!holder) throw new CompendiumStoreError("The entry that stores this link no longer exists", 404);
-  const other = linkedEntryOf(change.otherRef, entries);
+  // The far end the card was made with; the builder checks it still answers to the key (a card it no longer links to
+  // refuses). A card that had no linked entry and has one now is a change too.
+  const other = change.otherId ? (entries.get(change.otherId) ?? null) : linkedEntryOf(change.otherRef, entries);
   const changed = "These links changed since this suggestion was made; dismiss it and look again";
   if ((other ? String(other.id) : null) !== change.otherId) throw new CompendiumStoreError(changed, 409);
   const build = (override?: "pin" | "weak" | null) =>

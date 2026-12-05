@@ -126,6 +126,12 @@ const WEAVER_INSTRUCTIONS = [
   "is_a Steam Alchemy gets no is_a Alchemy as well. links lists what the entry links to, linked from what",
   "links to it; don't repeat either, either way round.",
   "",
+  "Stored links: an entry may list its stored links both ways instead, those you may correct with an id (l1). They",
+  "are saved already: never suggest one again as a new link. Check each against both entries and the rules above, and",
+  "correct only one that is plainly wrong: retype it (the relation is wrong), flip it (it points the wrong way; give",
+  "the relation too when that changes), or remove it (nothing in either text supports it, or the pair holds a second",
+  "link). Leave a right link alone.",
+  "",
   'Example: {"entries": [{"id": "e1", "links": [{"from": "e1", "relation": "member_of", "to": "t3"},',
   '{"from": "t4", "relation": "located_in", "to": "e1"}]}, {"id": "e2", "links": []}]}',
 ].join("\n");
@@ -134,6 +140,8 @@ const WEAVER_FORMAT = [
   "Answer with JSON only, one item per entry (links may be empty). Each link names both ends: one is the item's own",
   "id, the other a target listed under it.",
   '{"entries": [{"id": "e1", "links": [{"from": "e1", "relation": "member_of", "to": "t3"}]}]}',
+  'An entry listing stored links with ids may add "corrections": [{"link": "l1", "action": "retype", "relation":',
+  '"leads"}]; action is retype, flip or remove.',
 ].join("\n");
 
 const LORESMITH_INSTRUCTIONS = [

@@ -494,6 +494,12 @@ async function main() {
       "only the Weaver prompt is sent",
     );
     assert.match(jobPrompts[0]!, /\[e1\] Ashen Crown/, "the root is alone in its first call");
+    // R1 slice 8: the chosen entry's stored links are listed for correction, both ways; its neighbours' are not.
+    assert.match(
+      jobPrompts[0]!,
+      /\] Ashen Crown\n[^[]*stored links:\n- l1 Ashen Crown owns Vault Keeper\n[^[]*- l\d+ Ledger related_to Ashen Crown\n/,
+    );
+    assert.ok(!jobPrompts.slice(1).some((prompt) => prompt.includes("stored links:")), "not the neighbours'");
     assert.ok(!jobPrompts[0]!.includes("[e2]"), "neighbours wait for their own batches");
     assert.match(
       jobPrompts[0]!,

@@ -344,6 +344,8 @@ async function executeJob(state: NodeToolJobState, plan: LmNodeToolPlan, fill?: 
       trigger: "manual",
       targeted: true,
       mode: job.mode,
+      // Corrections are for the chosen entry's links, not its neighbours' (R1 Part 2).
+      correctLinksOf: plan.entries[0] ? [plan.entries[0].id] : [],
       signal: state.controller.signal,
     });
     // A Stop arriving during persistence must still report the batch whose suggestions were saved.

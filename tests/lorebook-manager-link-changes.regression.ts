@@ -167,6 +167,21 @@ function builderCases() {
       { entryId: "h", key: "char:c1", from: "member_of", to: null },
     ],
   );
+  // Two entries bound to one card: the other's binding is not a key toward the holder, so a flip never lands on it.
+  assert.deepEqual(
+    writesOf(
+      buildLinkChange({
+        action: "flip",
+        holder: end("h", { "char:c1": "represents", stub: "leads" }),
+        key: "stub",
+        other: stub,
+      }),
+    ),
+    [
+      { entryId: "stub", key: "h", from: null, to: "leads" },
+      { entryId: "h", key: "stub", from: "leads", to: null },
+    ],
+  );
   assert.match(
     errorOf(
       buildLinkChange({
@@ -480,12 +495,19 @@ async function storeCases() {
   assert.deepEqual(rels("b"), { a: "needs", c: "is_a" });
   documents.failNextUpdate = false;
 
-  // Undo after B's link was retyped by hand: restoring only A would leave two links, so it is refused.
+  // Undo is all or nothing: after B's link was retyped by hand it is refused (half of it would leave two links).
   const flipped = await applyProposal(runtime, flip.id);
+  const flippedB = rels("b");
   set("b", { a: "leads, needs", c: "is_a" });
+  assert.equal(await refused(undoProposal(runtime, flipped.id), /overwrite newer edits/), 0);
+  // A gate added on A since: putting back B alone would leave the pair with no link, so it is refused too.
+  set("b", flippedB);
+  set("a", { b: "needs" });
+  assert.equal(await refused(undoProposal(runtime, flipped.id), /overwrite newer edits/), 0);
+  // Every key as Apply left it, but A has linked B again under another key: Undo would make two links.
+  set("a", { "lore:b": "ally_of" });
   assert.equal(await refused(undoProposal(runtime, flipped.id), /two links/), 0);
-  // After B's link was removed by hand, Undo restores A's alone.
-  set("b", { a: "needs", c: "is_a" });
+  set("a", {});
   await undoProposal(runtime, flipped.id);
   assert.deepEqual(rels("a"), { b: "member_of, pin" });
   assert.deepEqual(rels("b"), { a: "needs", c: "is_a" });
@@ -508,6 +530,16 @@ async function storeCases() {
   );
   await undoProposal(runtime, nearApplied.id);
   assert.deepEqual(rels("a"), { b: "located_in, weak" });
+
+  // A link to a card with no linked entry, removed; the card gets an entry linked to the holder since. Undo counts the
+  // pair through that entry, as Apply does, so it won't make two links.
+  set("h", { "char:cz": "ally_of" });
+  const toCard = await applyProposal(runtime, (await card("remove", "h", "char:cz", null)).id);
+  set("z", { "char:cz": "represents", h: "member_of" });
+  assert.equal(await refused(undoProposal(runtime, toCard.id), /two links/), 0);
+  set("z", { "char:cz": "represents" });
+  await undoProposal(runtime, toCard.id);
+  assert.deepEqual(rels("h"), { "char:cz": "ally_of" });
 
   // Tidying an old two-link pair; its Undo may bring both back (that is how the pair was).
   set("s", { g: "ally_of" });

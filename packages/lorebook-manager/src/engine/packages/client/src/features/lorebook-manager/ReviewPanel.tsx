@@ -1148,7 +1148,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
                 key={`${proposal.id}:${proposal.revision}`}
                 proposal={proposal}
                 lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
-                busy={applyingAll || dismissingAll || busyId === proposal.id}
+                busy={applyingAll || dismissingAll || busyId !== null}
                 pickedPull={draftCache.get(draftKey(proposal))?.draft.pull === "pin" ? "pin" : null}
                 onPickPull={(pull) => {
                   // Kept like a trimmed card, so Apply all sends it too.
@@ -1168,7 +1168,7 @@ export function ReviewPanel({ payload, compendium, onInspectNode, draftCache: pr
                 entriesById={entriesById}
                 lorebookName={bookNames.get(proposal.lorebookId) ?? "Lorebook"}
                 linkTargets={linkTargets}
-                busy={applyingAll || dismissingAll || busyId === proposal.id}
+                busy={applyingAll || dismissingAll || busyId !== null}
                 onDecide={(decision, patch, extraLinks) => void decide(proposal, decision, patch, extraLinks)}
                 onInspectNode={onInspectNode}
               />

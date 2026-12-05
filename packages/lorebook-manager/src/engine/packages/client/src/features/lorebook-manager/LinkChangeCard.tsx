@@ -130,7 +130,8 @@ export function LinkChangeCard({
                   <button
                     key={choice ?? "default"}
                     type="button"
-                    className="mari-chrome-control mari-chrome-control--small"
+                    disabled={busy}
+                    className="mari-chrome-control mari-chrome-control--small disabled:opacity-45"
                     aria-pressed={pull === choice}
                     onClick={() => pick(choice)}
                   >

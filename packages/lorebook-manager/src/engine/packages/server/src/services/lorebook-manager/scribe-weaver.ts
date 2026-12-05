@@ -15,6 +15,7 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/entity-ref.js";
 import {
   buildLinkChange,
+  isLateralRelation,
   readLinkChangePatch,
   type LinkChangeEnd,
 } from "../../../../shared/src/features/agents/lorebook-manager/link-changes.js";
@@ -395,7 +396,9 @@ function untidied(
 ): LmEntryNode[] {
   const books = new Set(compendium.lorebookIds);
   const waiting = new Set(
-    pending.filter((proposal) => proposal.source === "scribe_weaver").map((proposal) => proposal.targetEntryId),
+    pending
+      .filter((proposal) => proposal.source === "scribe_weaver" && proposal.kind === "update_entry")
+      .map((proposal) => proposal.targetEntryId),
   );
   const tries = (entry: LmEntryNode) => triesOf(state, entry, sheets, placement);
   return payload.nodes
@@ -453,7 +456,9 @@ export async function untidiedEntryIds(lorebookIds: readonly string[], compendiu
     getSettings(documents),
   ]);
   const waiting = new Set(
-    pending.filter((proposal) => proposal.source === "scribe_weaver").map((proposal) => proposal.targetEntryId),
+    pending
+      .filter((proposal) => proposal.source === "scribe_weaver" && proposal.kind === "update_entry")
+      .map((proposal) => proposal.targetEntryId),
   );
   const tidiedAs = new Map<string, Set<string>>();
   for (const doc of stateDocs) {
@@ -1200,16 +1205,21 @@ export async function runScribeWeaver(
   }
 
   // Node tools (R1 Part 2): each entry's stored links, both ways, with an id on the ones the Weaver may correct: not
-  // part_of or represents (a person's call), not one whose holder is locked or outside this Compendium.
-  type StoredLink = { holder: LmEntryNode; key: string; other: LmEntryNode | null; otherRef: string; label: string };
+  // part_of or represents (a person's call), not one whose holder is locked or outside this Compendium, and only when
+  // the far end is an entry of this Compendium (Apply reads it again; a card whose linked entry sits outside the
+  // Compendium would make a card that never applies). A link to something the graph doesn't hold isn't listed; an
+  // identical lateral copy is the same link and listed once.
+  type StoredLink = { holder: LmEntryNode; key: string; other: LmEntryNode; otherRef: string; label: string };
   const storedById = new Map<string, StoredLink>();
   const storedIdAt = new Map<string, string>();
   const storedShown = new Map<string, Set<string>>();
   const storedLines = new Map<string, { lines: string[]; correctable: number }>();
   // Declared before the links call: collectLinks (hoisted) reaches them through collectCorrections.
   const corrections: Array<{ holder: LmEntryNode; change: LmLinkChange; writes: LmLinkWrite[] }> = [];
+  // Keys (`entry\0key`) a correction in this answer writes, so a second one touching any of them is left out.
   const correctedAt = new Set<string>();
-  // A link with a correction already waiting isn't corrected twice.
+  // The keys whose links have a correction waiting. A new correction that writes any of them (the link itself, or its
+  // lateral copy, which clears the waiting card's key) is left out.
   const waitingCorrections = new Set(
     everyPending.flatMap((proposal) => {
       const stored = proposal.kind === "change_links" ? readLinkChangePatch(proposal.patch) : null;
@@ -1226,17 +1236,29 @@ export async function runScribeWeaver(
       ];
       const lines: string[] = [];
       const shown = new Set<string>();
+      const lateralPairs = new Set<string>();
       for (const { holder, key } of rows) {
         if (lines.length >= MAX_STORED_LINKS) break;
         const relation = storyRelation(holder.relationships[key]);
         const keyRef = parseEntityRef(key)?.ref;
         if (!relation || !keyRef) continue;
         const farRef = loreRefOf(key) ?? keyRef;
-        if (farRef === holder.ref) continue;
+        const far = nodesByRef.get(farRef);
+        if (farRef === holder.ref || !far) continue;
+        if (isLateralRelation(relation)) {
+          const pair = `${[holder.ref, farRef].sort().join("\u0000")}\u0000${relation}`;
+          if (lateralPairs.has(pair)) continue;
+          lateralPairs.add(pair);
+        }
         const label = `${freshName.get(holder.id) ?? holder.name} ${relation} ${nameOf(farRef)}`;
-        const correctable =
-          relation !== "part_of" && relation !== "represents" && !holder.locked && ownBooks.has(holder.lorebookId);
-        if (!correctable) {
+        const farEntry = far.nodeType === "lore" && ownBooks.has(far.lorebookId) ? far : null;
+        if (
+          !farEntry ||
+          relation === "part_of" ||
+          relation === "represents" ||
+          holder.locked ||
+          !ownBooks.has(holder.lorebookId)
+        ) {
           lines.push(`- ${label}`);
           continue;
         }
@@ -1245,14 +1267,7 @@ export async function runScribeWeaver(
         if (!id) {
           id = `l${storedIdAt.size + 1}`;
           storedIdAt.set(at, id);
-          const far = nodesByRef.get(farRef);
-          storedById.set(id, {
-            holder,
-            key,
-            other: far?.nodeType === "lore" ? far : null,
-            otherRef: keyRef,
-            label,
-          });
+          storedById.set(id, { holder, key, other: farEntry, otherRef: keyRef, label });
         }
         shown.add(id);
         lines.push(`- ${id} ${label}`);
@@ -1305,9 +1320,10 @@ export async function runScribeWeaver(
 
   /** Node tools: the Weaver's corrections of stored links listed under this entry, each a change card for Review. */
   function collectCorrections(entry: LmEntryNode, entryName: string, raw: unknown) {
+    // Stored names: a change card doesn't apply a rename waiting in this run, and its header names the entry as stored.
     const changeEnd = (node: LmEntryNode): LinkChangeEnd => ({
       id: node.id,
-      name: freshName.get(node.id) ?? node.name,
+      name: node.name,
       relationships: node.relationships,
     });
     for (const rawFix of Array.isArray(raw) ? raw : []) {
@@ -1323,18 +1339,12 @@ export async function runScribeWeaver(
         skipped.push({ name: stored.label, why: `unknown correction "${action}"` });
         continue;
       }
-      const at = `${stored.holder.id}\u0000${stored.key}`;
-      if (correctedAt.has(at)) continue;
-      if (waitingCorrections.has(at)) {
-        skipped.push({ name: stored.label, why: "a correction of it already waits in Review" });
-        continue;
-      }
       const relation = cleanText(fix.relation, 30).toLowerCase();
       const built = buildLinkChange({
         action,
         holder: changeEnd(stored.holder),
         key: stored.key,
-        other: stored.other ? changeEnd(stored.other) : null,
+        other: changeEnd(stored.other),
         ...(relation ? { relation } : {}),
         otherName: nameOf(stored.otherRef),
       });
@@ -1342,6 +1352,14 @@ export async function runScribeWeaver(
         skipped.push({ name: stored.label, why: built.error });
         continue;
       }
+      // Every key it writes, the link's own always among them: one a waiting card or an earlier correction in this
+      // answer holds (the same link, its lateral copy) means the link is being corrected already.
+      const writeKeys = built.writes.map((write) => `${write.entryId}\u0000${write.key}`);
+      if (writeKeys.some((key) => waitingCorrections.has(key))) {
+        skipped.push({ name: stored.label, why: "a correction of it already waits in Review" });
+        continue;
+      }
+      if (writeKeys.some((key) => correctedAt.has(key))) continue;
       // Written only on unlocked entries of this Compendium, as an incoming link is.
       let blocked: string | null = null;
       for (const write of built.writes) {
@@ -1355,7 +1373,7 @@ export async function runScribeWeaver(
         skipped.push({ name: stored.label, why: blocked });
         continue;
       }
-      correctedAt.add(at);
+      for (const key of writeKeys) correctedAt.add(key);
       corrections.push({ holder: stored.holder, change: built.change, writes: built.writes });
     }
   }

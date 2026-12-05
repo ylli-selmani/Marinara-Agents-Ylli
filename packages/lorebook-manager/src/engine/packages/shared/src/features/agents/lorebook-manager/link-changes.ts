@@ -63,9 +63,16 @@ function refsOf(end: LinkChangeEnd): Set<string> {
   return new Set([`lore:${end.id}`, ...representedEntityRefs(end.relationships).map((entity) => entity.ref)]);
 }
 
-/** Every key `relationships` holds toward one of `refs` (`x` and `lore:x` both count), not only the first. */
+/**
+ * Every key `relationships` holds toward one of `refs` (`x` and `lore:x` both count), not only the first. A
+ * `represents` key is the entry's own card binding, never a link toward the other end, even when both entries
+ * represent the same card: a flip must not land on it.
+ */
 function keysToward(relationships: Readonly<Record<string, string>>, refs: ReadonlySet<string>): string[] {
-  return Object.keys(relationships).filter((key) => refs.has(parseEntityRef(key)?.ref ?? ""));
+  return Object.keys(relationships).filter(
+    (key) =>
+      refs.has(parseEntityRef(key)?.ref ?? "") && parseRelationshipValue(relationships[key]!).relation !== "represents",
+  );
 }
 
 /**

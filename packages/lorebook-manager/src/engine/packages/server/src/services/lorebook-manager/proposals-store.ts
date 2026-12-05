@@ -1106,9 +1106,10 @@ async function applyLinkChange(
 }
 
 /**
- * Undo a link change: each key goes back to its value before, only where it still reads what Apply wrote (a later
- * edit stays). Refused when no key does, when an entry is gone or locked, or when the pair would end with more links
- * than it held before the change (at least one may stay).
+ * Undo a link change: every key goes back to its value before, and only when every key still reads what Apply wrote.
+ * A later edit on any of them refuses it (putting back half a change could leave a flipped pair with no link, or drop
+ * the pin a cleared copy held). Also refused when an entry is gone or locked, or when the pair would end with more
+ * links than it held before the change (at least one may stay).
  */
 async function undoLinkChange(runtime: LorebookManagerRuntimeHost, proposal: LmProposal): Promise<LmProposal> {
   const stored = readLinkChangePatch(proposal.patch);
@@ -1117,10 +1118,11 @@ async function undoLinkChange(runtime: LorebookManagerRuntimeHost, proposal: LmP
   const entries = await entriesById(runtime);
   assertWritable(entries, stored.writes, "Changed since: an entry this change wrote no longer exists");
   const valueNow = (write: LmLinkWrite) => stringRelationships(entries.get(write.entryId)!)[write.key] ?? null;
-  const back = reversedLinkWrites(stored.writes.filter((write) => valueNow(write) === write.to));
-  if (back.length === 0) throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
-  const restored = (entryId: string | null): LinkChangeEnd | null => {
-    const entry = entryId ? entries.get(entryId) : undefined;
+  if (stored.writes.some((write) => valueNow(write) !== write.to)) {
+    throw new CompendiumStoreError("Changed since: Undo would overwrite newer edits", 409);
+  }
+  const back = reversedLinkWrites(stored.writes);
+  const restored = (entry: Record<string, unknown> | null | undefined): LinkChangeEnd | null => {
     if (!entry) return null;
     const end = changeEnd(entry);
     const relationships = { ...end.relationships };
@@ -1131,8 +1133,10 @@ async function undoLinkChange(runtime: LorebookManagerRuntimeHost, proposal: LmP
     }
     return { ...end, relationships };
   };
-  const holder = restored(change.holderId);
-  if (holder && pairLinkCount(holder, restored(change.otherId), change.otherRef) > Math.max(1, change.pairLinks)) {
+  // The far end as Apply finds it: a card that has a linked entry now counts through it.
+  const otherNow = change.otherId ? entries.get(change.otherId) : linkedEntryOf(change.otherRef, entries);
+  const holder = restored(entries.get(change.holderId));
+  if (holder && pairLinkCount(holder, restored(otherNow), change.otherRef) > Math.max(1, change.pairLinks)) {
     throw new CompendiumStoreError(
       `Changed since: Undo would leave ${change.holderName} and ${change.otherName} with two links`,
       409,

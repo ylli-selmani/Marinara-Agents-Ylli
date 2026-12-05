@@ -1981,7 +1981,9 @@ ${content}`)
           }),
         },
         {
-          ...place("fx-fleet", "Fleet", "The Fleet is based at the Port.", { relationships: { "fx-banner": "owns" } }),
+          ...place("fx-fleet", "Fleet", "The Fleet is based at the Port.", {
+            relationships: { "fx-banner": "owns", "fx-rival": "rival_of", "far-isle": "near" },
+          }),
           tag: "faction",
         },
         { ...place("fx-banner", "Banner", "The Fleet's banner."), tag: "item" },
@@ -1990,7 +1992,17 @@ ${content}`)
         place("fx-temple", "Temple", "A shrine aboard.", { relationships: { "fx-ship": "part_of" } }),
         place("fx-vault", "Vault", "The Ship's vault.", { relationships: { "fx-ship": "belongs_to" }, locked: true }),
         place("fx-dock", "Dock", "The Dock.", { locked: true }),
+        {
+          ...place("fx-rival", "Rival Fleet", "A rival navy.", { relationships: { "fx-fleet": "rival_of" } }),
+          tag: "faction",
+        },
       ],
+    });
+    // A book outside the Compendium: a link into it is not shown to the Weaver.
+    books.push({
+      id: "far-book",
+      data: { name: "Far lore", category: "world" },
+      entries: [place("far-isle", "Far Isle", "An island.")],
     });
     const fleetWorld = await createCompendium(documents, { name: "Fleet lore", lorebookIds: ["fix-book"] });
     const linkIdOf = (prompt: string, line: string) => new RegExp(`- (l\\d+) ${line}\\n`).exec(prompt)?.[1] ?? "l?";
@@ -2021,7 +2033,13 @@ ${content}`)
               { link: linkIdOf(prompt, "Fleet owns Banner"), action: "flip", relation: "belongs_to" },
               // Listed under Ship only, so not Fleet's to correct.
               { link: linkIdOf(prompt, "Crew ally_of Ship"), action: "remove" },
+              { link: linkIdOf(prompt, "Fleet rival_of Rival Fleet"), action: "remove" },
             ],
+          },
+          {
+            id: shortId(prompt, "Rival Fleet"),
+            links: [],
+            corrections: [{ link: linkIdOf(prompt, "Rival Fleet rival_of Fleet"), action: "remove" }],
           },
         ],
       });
@@ -2063,10 +2081,21 @@ ${content}`)
       JSON.stringify(fixRun.run!.skipped),
     );
     const fixCards = (await listProposals(documents, "pending")).filter((p) => p.kind === "change_links");
-    const writesOn = (holder: string) => fixCards.find((p) => p.targetEntryId === holder)?.patch.writes;
-    assert.equal(fixCards.length, 4, "the second correction of one link is left out");
+    const writesOn = (holder: string, key?: string) =>
+      fixCards.find((p) => p.targetEntryId === holder && (!key || (p.patch.change as { key: string }).key === key))
+        ?.patch.writes;
+    assert.equal(fixCards.length, 5, "the second correction of one link is left out");
+    assert.doesNotMatch(fixPrompt, /Far Isle|far-isle/, "a link outside the Compendium isn't listed");
+    assert.match(fixPrompt, /\n- l\d+ Fleet rival_of Rival Fleet\n/);
+    assert.doesNotMatch(fixPrompt, /Rival Fleet rival_of Fleet/, "an identical lateral copy is listed once");
+    assert.deepEqual(writesOn("fx-fleet", "fx-rival"), [
+      { entryId: "fx-rival", key: "fx-fleet", from: "rival_of", to: null },
+      { entryId: "fx-fleet", key: "fx-rival", from: "rival_of", to: null },
+    ]);
+    // A waiting change card doesn't keep its entry from ordinary tidying.
+    assert.ok((await untidiedEntryIds(["fix-book"], fleetWorld.id)).includes("fx-crew"));
     assert.match(fixPrompt, /\] Fleet\n[^[]*stored links:\n- l\d+ Fleet owns Banner\n/, "an inert owns gets an id");
-    assert.deepEqual(writesOn("fx-fleet"), [
+    assert.deepEqual(writesOn("fx-fleet", "fx-banner"), [
       { entryId: "fx-banner", key: "fx-fleet", from: null, to: "belongs_to" },
       { entryId: "fx-fleet", key: "fx-banner", from: "owns", to: null },
     ]);
@@ -2076,21 +2105,37 @@ ${content}`)
       { entryId: "fx-fleet", key: "fx-port", from: null, to: "located_in" },
       { entryId: "fx-port", key: "fx-fleet", from: "located_in", to: null },
     ]);
-    assert.equal(fixRun.run!.proposals, 4);
+    assert.equal(fixRun.run!.proposals, 5);
     // Asked again, a link whose correction waits isn't corrected twice.
     const again = await runScribeWeaver(fleetWorld.id, { entryIds: ["fx-ship"], targeted: true, mode: "weaver" });
     assert.ok(again.run!.skipped.some(({ why }) => why === "a correction of it already waits in Review"));
     assert.equal(again.run!.proposals, 0);
+    // From Rival Fleet, its copy of the rival_of link is the same link: the card waiting on Fleet's copy blocks it.
+    const fromRival = await runScribeWeaver(fleetWorld.id, { entryIds: ["fx-rival"], targeted: true, mode: "weaver" });
+    assert.match(linksPrompt(), /\] Rival Fleet\n[^[]*stored links:\n- l\d+ Rival Fleet rival_of Fleet\n/);
+    assert.ok(
+      fromRival.run!.skipped.some(
+        ({ name, why }) =>
+          name === "Rival Fleet rival_of Fleet" && why === "a correction of it already waits in Review",
+      ),
+      JSON.stringify(fromRival.run!.skipped),
+    );
+    assert.equal(fromRival.run!.proposals, 0);
     // A change card applies through Review like any other, and Undo puts the link back.
     const portCard = fixCards.find((p) => p.targetEntryId === "fx-port")!;
     const portApplied = await applyProposal(runtime, portCard.id);
     const fleetEntry = books.find((book) => book.id === "fix-book")!.entries.find((e) => e.id === "fx-fleet")!;
     const portEntry = books.find((book) => book.id === "fix-book")!.entries.find((e) => e.id === "fx-port")!;
-    assert.deepEqual(fleetEntry.relationships, { "fx-banner": "owns", "fx-port": "located_in" });
+    assert.deepEqual(fleetEntry.relationships, {
+      "fx-banner": "owns",
+      "fx-rival": "rival_of",
+      "far-isle": "near",
+      "fx-port": "located_in",
+    });
     assert.deepEqual(portEntry.relationships, {});
     await undoProposal(runtime, portApplied.id);
     assert.deepEqual(portEntry.relationships, { "fx-fleet": "located_in" });
-    assert.deepEqual(fleetEntry.relationships, { "fx-banner": "owns" });
+    assert.deepEqual(fleetEntry.relationships, { "fx-banner": "owns", "fx-rival": "rival_of", "far-isle": "near" });
 
     // No cap on links per entry (D3b-6): a hub keeps every grounded link the answer names.
     const members = ["Ada", "Bram", "Cole", "Dora", "Esk"];

@@ -74,7 +74,7 @@ Details:
 | --- | --- |
 | Keyword match | An entry's primary keys. With **selective** and secondary keys, its logic: AND ANY (default) needs a primary and any secondary key, AND ALL a primary and every secondary key, NOT ANY a primary and none of them, NOT ALL a primary and not all of them, OR ANY a primary or any secondary key. |
 | Key settings | The entry's own **Case sensitive**, **Match whole words** and **Use regex**. A key written `/pattern/flags` is always a regex and ignores case unless **Case sensitive** is on; a regex ignores **Match whole words**. A regex key over 300 characters never matches, and a regex reads at most the first 20,000 characters of the text. |
-| Location text | Matches a location entry (its first tag or a secondary tag) by its name, or by a key whose secondary keys hold too, as whole words and ignoring case. At most 3 places, the longest match first; entries the map already links are left out. With World Maps this is the map's path text, with World State the tracker's text. |
+| Location text | Matches a location entry (its first tag or a secondary tag) by its name, or by a key that passes the entry's keyword logic (an OR ANY entry by a secondary key alone), as whole words and ignoring case. An entry whose NOT ANY or NOT ALL words are in the text is no match, by its name either. At most 3 places, the longest match first (a key counted without its spaces); entries the map already links are left out. With World Maps this is the map's path text, with World State the tracker's text. |
 | Shared words | Words of 2 or more letters or digits, common words and **Words to skip** left out, `{{macros}}` removed. An entry's name counts 2.5×, its keys 2×, its summary 1.5× and its text 1×. |
 | Shared-word bar | The score a shared-word pick needs, set by **Shared-word strictness**: Loose 1.5 for a one-word text, else 3.0 or 35% of the best score, whichever is higher; Normal 1.8, else 4.0 or 45%; Strict 2.2, else 5.0 or 55%. |
 | Shared words on a found entry | An entry a constant, keyword or location found adds its shared-word score when it is 2.0 or more, and its meaning score (× 2) when it passes **Min. similarity**. |
@@ -271,6 +271,8 @@ Names and summaries each have a share of the token budget, a whole number of tok
 | **Keep room for them** (default) | Both shares are set aside first | Unused room goes back to full entries ([the refill](#the-refill)) |
 | **Only if room is left** | Full entries take what they need | Each share up to its percentage, both together no more than what's left |
 
+Either way, the Links blocks never push the total past the token budget (with both shares at 50%, full entries keep 1 token before the refill).
+
 **Source:** `shared/…/related-summaries.ts` → `planRelatedSummaries`, `rankChildren`, `summariesToNames`; `relations.ts` → `summarizesLink`, `LINK_LABELS`; `retrieval.ts` → the shares and `linksEnabled`.
 
 ## The refill
@@ -279,9 +281,9 @@ Names and summaries each have a share of the token budget, a whole number of tok
 
 | Rule | Value |
 | --- | --- |
-| What it adds | Entries the first pass left out, in packing order, that now fit the whole token budget and their book budget (counting the tokens their own summary line gives back), the one-hop cap and their needs; a 2-hop section only with its parent; for a group with no winner yet, its best member that fits. It repeats until nothing more fits. |
+| What it adds | Entries the first pass left out, in packing order, that now fit the whole token budget and their book budget (counting the tokens their own summary line gives back), the one-hop cap and their needs; a 2-hop section only with its parent; for a group with no winner yet, its best member that fits (a card's **Links only** entry is no winner: it holds only links). It repeats until nothing more fits. |
 | What it keeps | Everything already in, and every group's winner: it only adds. |
-| A summary's child comes in | Its summary line becomes a name. On a line that already names 8, it takes the place of the last name for the rest; with none, or with the names off, the line goes. |
+| A summary's child comes in | Its summary line becomes a name. On a line that already names 8, it takes the place of the last name for the rest (never one whose entry has come into the prompt since: that is a cross-reference now); with none, or with the names off, the line goes. |
 | New entries' Links blocks | None: the blocks were written before |
 | Skip text (Simulate, and Activity's **Skipped by budget**) | `Fits once the unused reserve was given back, but another rule kept it out (…)` for an entry that would fit the whole budget |
 

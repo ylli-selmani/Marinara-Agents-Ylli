@@ -1554,6 +1554,93 @@ function shrinkTakesTheLastNameForTheRest() {
   shrinkRelatedSummaryChild(refilled.relatedSummaries!, "lore:cellar");
   assert.deepEqual(linesOf(refilled, "lore:hub", "in_prompt"), ["lore:cellar"], "the refill the same way");
   assert.deepEqual(linesOf(refilled, "lore:hub", "pointer"), pointers.slice(0, 7));
+
+  // R3 review fix: a name for the rest whose entry came into the prompt since is a cross-reference now; the summary
+  // takes the place of the last name that is still outside.
+  const lastRef = pointers[7]!;
+  const lastRoom = entries.find((item) => item.ref === lastRef)!;
+  const lastItem: LmRetrievalActivatedItem = { ...cellarItem, entry: lastRoom, tokens: estimateEntryTokens(lastRoom) };
+  const both = finalizeRelatedSummaries(
+    { ...base, activated: [...base.activated, lastItem, cellarItem] },
+    payloadOf(entries),
+  );
+  assert.deepEqual(
+    linesOf(both, "lore:hub", "pointer"),
+    [...pointers.slice(0, 6), lastRef],
+    "the name of an entry now in the prompt stays",
+  );
+  const refilledBoth = run(entries, options);
+  refilledBoth.activated.push(lastItem);
+  shrinkRelatedSummaryChild(refilledBoth.relatedSummaries!, "lore:cellar");
+  assert.deepEqual(
+    linesOf(refilledBoth, "lore:hub", "pointer"),
+    [...pointers.slice(0, 6), lastRef],
+    "in the refill too",
+  );
+}
+
+/** R3 review fix: both shares at 50% in reserved mode floor the base budget at 1; the links still keep the total. */
+function bothSharesAtHalfHoldTheBudget() {
+  const anchor = entry("anchor", { name: "", content: "", keys: ["zz"] });
+  assert.equal(estimateEntryTokens(anchor), 1, "precondition: a one-token entry packs in the floor");
+  const children = Array.from({ length: 12 }, (_, index) =>
+    entry(`c${index}`, { name: `C${index}`, description: "Ab.", relationships: { anchor: "located_in" } }),
+  );
+  const relations = ["member_of", "belongs_to", "near", "ally_of", "rival_of", "family_of"];
+  const pointers = Array.from({ length: 36 }, (_, index) =>
+    entry(`p${index}`, { name: `P${index}`, relationships: { anchor: relations[index % relations.length]! } }),
+  );
+  const result = run([anchor, ...children, ...pointers], {
+    queryText: "zz",
+    tokenBudget: 40,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetPercent: 50, namesBudgetPercent: 50 }),
+  });
+  assert.ok(
+    result.activated.some((item) => item.entry.ref === "lore:anchor"),
+    "precondition: the anchor is in",
+  );
+  assert.ok((result.relatedSummaries?.usedTokens ?? 0) >= 36, "precondition: the links fill both shares");
+  assert.ok(result.totalTokens <= 40, `the whole budget holds (${result.totalTokens})`);
+  tokensAddUp(result, "tokens at 50% + 50%");
+}
+
+/** R3 review fix: a card's fragment holds only links, so its exclusive group stays open to the refill. */
+function fragmentTakesNoGroup() {
+  const stub = entry("stub", {
+    name: "Mina",
+    content: "STUB BODY.",
+    keys: [],
+    group: "g",
+    characterFilterMode: "exclude",
+    characterFilterIds: ["mina"],
+    relationships: { "char:mina": "represents" },
+  });
+  const mother = entry("mother", { name: "Mother", keys: ["nobody says this"], relationships: { stub: "family_of" } });
+  const filler = entry("filler", { name: "Filler", constant: true, content: "x".repeat(270) });
+  const rival = entry("rival", { name: "Rival", keys: ["rival"], group: "g", content: "r".repeat(30) });
+  const budget = 100;
+  assert.ok(
+    estimateEntryTokens(filler) + estimateEntryTokens(rival) > budget * 0.75,
+    "precondition: the rival waits for the unused reserve",
+  );
+  const result = run([stub, mother, filler, rival, castNode("character", "mina", "Mina")], {
+    queryText: "rival",
+    activeCharacterIds: ["mina"],
+    tokenBudget: budget,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings(),
+  });
+  assert.ok(
+    result.activated.some((item) => item.entry.ref === "lore:stub"),
+    "precondition: the fragment is in",
+  );
+  assert.ok(
+    result.activated.some((item) => item.entry.ref === "lore:rival"),
+    "the refill still brings the rival",
+  );
+  assert.ok(result.totalTokens <= budget);
+  tokensAddUp(result, "tokens with a fragment");
 }
 
 function main() {
@@ -1589,6 +1676,8 @@ function main() {
   leftoverCeilingCoversBothShares();
   reserveHoldsBothShares();
   shrinkTakesTheLastNameForTheRest();
+  bothSharesAtHalfHoldTheBudget();
+  fragmentTakesNoGroup();
   console.log("lorebook-manager-related-summaries regression passed");
 }
 

@@ -2066,6 +2066,36 @@ assert.ok(
     ["lore:aprida", "lore:gate", "lore:paddock"],
     "at most 3 places, the longest match first, then the ref",
   );
+  // R3 review fixes: NOT logic holds for the name too, OR ANY matches by a secondary key alone, and keys are measured
+  // trimmed.
+  const placesIn = (extra: LmEntryNode[], activeLocationText: string) =>
+    simulateLorebookRetrieval(
+      { ...simPayload, nodes: extra },
+      { queryText: "They walk on.", activeLocationText, activeCharacterIds: [], tokenBudget: 2000, maxOneHop: 0 },
+    )
+      .activated.filter((item) => item.reasons.some((reason) => reason.kind === "location"))
+      .map((item) => item.entry.ref);
+  const mill = place("mill", "Old Mill", { selective: true, selectiveLogic: "notAny", secondaryKeys: ["ruins"] });
+  assert.deepEqual(placesIn([mill], "the Old Mill"), ["lore:mill"]);
+  assert.deepEqual(placesIn([mill], "the Old Mill ruins"), [], "NOT logic keeps the name out too");
+  const fort = place("fort", "Northern Stronghold", {
+    keys: ["Stronghold"],
+    selective: true,
+    selectiveLogic: "orAny",
+    secondaryKeys: ["Fortress"],
+  });
+  assert.deepEqual(placesIn([fort], "the old Fortress"), ["lore:fort"], "OR ANY: a secondary key alone matches");
+  const padded = [
+    place("zquay", "Quay", { keys: ["      Mill      "] }),
+    place("bridge", "Bridge"),
+    place("pier", "Pier"),
+    place("tower", "Tower"),
+  ];
+  assert.deepEqual(
+    placesIn(padded, "Mill, Bridge, Pier, Tower").sort(),
+    ["lore:bridge", "lore:pier", "lore:tower"],
+    "a padded key counts by its trimmed length",
+  );
 
   // R3 S3: a primed entry's secondary key alone fires it only as a whole word, whatever the entry's own setting
   // (Halfling Street's imported "st" fired inside "west").

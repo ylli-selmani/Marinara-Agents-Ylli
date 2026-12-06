@@ -361,14 +361,17 @@ function asName(line: LmRelatedSummaryLine): LmRelatedSummaryLine {
  * Turn the summaries `shrink` picks into names: the link is still true, only the description goes. A name already on
  * the line takes no slot. A line that already names 8 gives up its last name for the rest, so the cross-reference
  * stays and the cap holds (R3: hub lines sit at 8); with no such name to give up, the summary goes. With the names off
- * (`namesOn` false) the summaries just go. Either way the block only gets shorter.
+ * (`namesOn` false) the summaries just go. Either way the block only gets shorter. A name for the rest whose entry
+ * has come into the prompt since (`inPrompt`) is a cross-reference now and never gives up its slot.
  */
 function summariesToNames(
   lines: readonly LmRelatedSummaryLine[],
   shrink: (line: LmRelatedSummaryLine) => boolean,
   namesOn = true,
+  inPrompt: (ref: string) => boolean = () => false,
 ): LmRelatedSummaryLine[] {
   if (!namesOn) return lines.filter((line) => line.kind !== "summary" || !shrink(line));
+  const restName = (other: LmRelatedSummaryLine) => other.kind === "pointer" && !inPrompt(other.childRef);
   let out = [...lines];
   for (const line of lines) {
     if (line.kind !== "summary" || !shrink(line)) continue;
@@ -381,17 +384,13 @@ function summariesToNames(
       // Only a name every line of which is a name for the rest frees a slot when it goes.
       const evict = [...onLine]
         .reverse()
-        .find(
-          (other) =>
-            other.kind === "pointer" && onLine.every((same) => same.name !== other.name || same.kind === "pointer"),
-        )?.name;
+        .find((other) => restName(other) && onLine.every((same) => same.name !== other.name || restName(same)))?.name;
       if (evict === undefined) {
         out = out.filter((other) => other !== line);
         continue;
       }
       out = out.filter(
-        (other) =>
-          !(other.kind === "pointer" && other.name === evict && linkLineKey(other.relation, other.direction) === key),
+        (other) => !(restName(other) && other.name === evict && linkLineKey(other.relation, other.direction) === key),
       );
     }
     out = out.map((other) => (other === line ? asName(line) : other));
@@ -718,9 +717,16 @@ interface ParentShrink {
 /** Every block that describes this child, with its summary turned into a name. */
 function childShrinks(state: SummaryPlanState, childRef: string): ParentShrink[] {
   const shrinks: ParentShrink[] = [];
+  // The refill adds to the same `activated` the plan holds, so it says what is in the prompt now.
+  const inPrompt = new Set([childRef, ...state.activated.map((item) => item.entry.ref)]);
   for (const parent of state.parents.values()) {
     if (!parent.lines.some((line) => line.childRef === childRef && line.kind === "summary")) continue;
-    const lines = summariesToNames(parent.lines, (line) => line.childRef === childRef, state.namesOn);
+    const lines = summariesToNames(
+      parent.lines,
+      (line) => line.childRef === childRef,
+      state.namesOn,
+      (ref) => inPrompt.has(ref),
+    );
     const block = renderBlock(lines, parent.header);
     const suffix = appendedSuffix(parent.baseText, block);
     const appendedTokens = textTokenCost(suffix);
@@ -858,7 +864,12 @@ export function finalizeRelatedSummaries(result: LmRetrievalResult, payload: LmG
   // A summary whose child is now in the prompt becomes a name (with the names off, it goes).
   const namesOn = info.namesAllocatedTokens !== 0;
   const finalLines = (lines: readonly LmRelatedSummaryLine[]) =>
-    summariesToNames(lines.filter(keepLine), (line) => active.has(line.childRef), namesOn);
+    summariesToNames(
+      lines.filter(keepLine),
+      (line) => active.has(line.childRef),
+      namesOn,
+      (ref) => active.has(ref),
+    );
 
   const replacements = new Map<string, LmRetrievalActivatedItem>();
   const removed = new Set<string>();

@@ -322,12 +322,16 @@ const LOCATION_MATCH = { matchWholeWords: true, caseSensitive: false, useRegex: 
  * How the World State's location names a place: by the entry's name, or by a key whose secondary keys hold too, read
  * like a keyword hit against the location text (Ylli, 2026-12-05: every Aprida place has the key "Aprida" plus a
  * second key, and "Aprida — western paddock hollow" pulled them all in). Returns the longest name or key that
- * matched, so the most specific places can go first.
+ * matched, so the most specific places can go first. An entry whose NOT-logic exclusion words are in the text is no
+ * match, by its name either; an OR ANY entry can match by a secondary key alone.
  */
 function locationMatch(entry: LmEntryNode, text: string): string | null {
+  const asPlace = { ...entry, ...LOCATION_MATCH };
+  if (selectiveExclusionHit(asPlace, text)) return null;
   const said = (token: string) => tokenMatchesText(token, text, LOCATION_MATCH);
   const matched = [entry.name.trim()].filter(said);
-  if (findMatchingKey({ ...entry, ...LOCATION_MATCH }, text)) matched.push(...entry.keys.filter(said));
+  const keyHit = findMatchingKey(asPlace, text);
+  if (keyHit) matched.push(keyHit.trim(), ...entry.keys.filter(said).map((key) => key.trim()));
   return matched.reduce<string | null>((best, token) => (!best || token.length > best.length ? token : best), null);
 }
 
@@ -1498,6 +1502,9 @@ export function simulateLorebookRetrieval(
       entityNames.set(`persona:${activePersonaId}`, personaNamesById.get(activePersonaId) ?? activePersonaId);
     }
     for (const [ref, cardName] of deferredCardSeeds) entityNames.set(ref, cardName);
+    // A card's linked entry with no item in the pool (excluded by its card with no state lines, or unmatched) lists
+    // its links in a fragment of its own. One with an item, even one the budget dropped, gets none.
+    const fragmentRefs = new Set([...cardInheritedSeeds.keys()].filter((ref) => !pooledRefs.has(ref)));
     const plannedSummaries = planRelatedSummaries({
       activated,
       adjacency,
@@ -1518,16 +1525,16 @@ export function simulateLorebookRetrieval(
       queryText,
       settings: summarySettings,
       cardParents: cardInheritedSeeds,
-      // A card's linked entry with no item in the pool (excluded by its card with no state lines, or unmatched) lists
-      // its links in a fragment of its own. One with an item, even one the budget dropped, gets none.
-      summaryOnlyRefs: new Set([...cardInheritedSeeds.keys()].filter((ref) => !pooledRefs.has(ref))),
+      summaryOnlyRefs: fragmentRefs,
       entityLinks,
       entityNames,
       bookTokenBudgets: bookBudgetsById,
       bookUsed,
       allocatedTokens,
       namesAllocatedTokens,
-      ...(reserved ? {} : { maxTotalTokens: leftover }),
+      // Reserved mode too: with both shares at 50% the base budget floors at 1, and the links must not push the
+      // total past the budget.
+      maxTotalTokens: leftover,
     });
     summaryInfo = plannedSummaries;
     totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
@@ -1535,8 +1542,10 @@ export function simulateLorebookRetrieval(
     // Append-only refill: the base winners stay, the scan only adds entries that now fit. A child becoming a full
     // entry first gives back its summary line, and no new parent starts a second planning pass.
     const selectedRefs = new Set(activated.map((item) => item.entry.ref));
+    // A card's fragment holds only links, never the entry: it doesn't take its exclusive group.
     const selectedGroups = new Set(
       activated
+        .filter((item) => !fragmentRefs.has(item.entry.ref))
         .map((item) => item.entry.group?.trim().toLowerCase())
         .filter((group): group is string => Boolean(group)),
     );

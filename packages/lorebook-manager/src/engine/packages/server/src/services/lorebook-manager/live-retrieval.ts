@@ -151,7 +151,7 @@ function degraded(semantic: LmSemanticRunInfo, gate: LmGateRunInfo | null): bool
   );
 }
 
-/** Package-owned mirror of Engine Capability API 1.840. */
+/** Package-owned mirror of Engine Capability API 1.850. */
 export interface LiveLorebookProviderRequest {
   chatId?: string;
   chatMeta?: Record<string, unknown>;

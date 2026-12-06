@@ -454,7 +454,7 @@ export function EntryReaderModal({
       try {
         const status = await fetchLiveStatus();
         if (status.canUpdateEntries === false) {
-          toast.error("Moving entries while preserving ID links needs Marinara Engine Capability API 1.839 or newer.");
+          toast.error("Moving entries while preserving ID links needs Marinara Engine Capability API 1.849 or newer.");
           setTransferring(false);
           return;
         }

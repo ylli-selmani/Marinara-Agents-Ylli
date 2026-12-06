@@ -5,7 +5,8 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 
 // A Character Card's or Persona's fields, read one way for the graph and for Fill (H2-5.5). Each caller keeps its own
-// budget: Fill cuts every field for the prompt, the graph scans the whole text for mentions.
+// budget: Fill cuts every field for the prompt, the graph scans the whole text for mentions. A persona arrives as a
+// card too (Capability API 1.838): its appearance sits in `extensions`, its comment on the record beside `data`.
 
 export interface CardField {
   label: string;
@@ -31,7 +32,8 @@ export interface CardFields {
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
-export function cardFields(rawData: unknown, kind: "char" | "persona"): CardFields {
+/** `comment`: a persona record's comment, which the graph scans for mentions. */
+export function cardFields(rawData: unknown, kind: "char" | "persona", comment?: unknown): CardFields {
   // A card fetched by id arrives with its data still as JSON text.
   const top = asJsonRecord(rawData);
   const inner = asRecord(top.data);
@@ -53,7 +55,7 @@ export function cardFields(rawData: unknown, kind: "char" | "persona"): CardFiel
       : [
           ["Name", name],
           ["Description", description],
-          ["Appearance", text(source.appearance)],
+          ["Appearance", text(extensions.appearance)],
         ];
   const fields = labelled.filter(([, value]) => value).map(([label, value]) => ({ label, value }));
   const aliases = [
@@ -65,7 +67,7 @@ export function cardFields(rawData: unknown, kind: "char" | "persona"): CardFiel
   ];
   const scanText = [
     ...fields.filter((field) => field.label !== "Name").map((field) => field.value),
-    ...(kind === "persona" ? [text(source.comment)] : []),
+    ...(kind === "persona" ? [text(comment)] : []),
   ]
     .filter(Boolean)
     .join("\n");

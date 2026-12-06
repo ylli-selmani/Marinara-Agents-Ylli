@@ -209,7 +209,10 @@ async function main() {
     "anything beyond a name counts, also without a name",
   );
   assert.equal(
-    cardSourceText({ name: "Me", description: "The player.", appearance: "Tall", comment: SENTINEL }, "persona"),
+    cardSourceText(
+      { name: "Me", description: "The player.", extensions: { appearance: "Tall" }, comment: SENTINEL },
+      "persona",
+    ),
     "Name: Me\nDescription: The player.\nAppearance: Tall",
   );
   const mentionMatcher = (terms: string[]) => {

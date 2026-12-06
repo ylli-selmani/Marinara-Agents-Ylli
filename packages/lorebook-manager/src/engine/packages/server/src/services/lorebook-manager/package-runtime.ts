@@ -119,14 +119,15 @@ export interface LorebookManagerRuntimeHost {
   };
   resources: {
     listCharacters(characterIds?: string[]): Promise<Array<{ id: string; data: unknown; comment: string }>>;
-    listPersonas(personaIds?: string[]): Promise<Array<{ id: string; data: unknown }>>;
+    /** A persona's card as `data`, its comment on the record (Capability API 1.838). */
+    listPersonas(personaIds?: string[]): Promise<Array<{ id: string; data: unknown; comment?: string }>>;
     listLorebooks(lorebookIds?: string[]): Promise<Array<{ id: string; data: unknown; entries: unknown[] }>>;
-    /** Capability API 1.839. */
+    /** Capability API 1.849. */
     createLorebookEntry?(
       lorebookId: string,
       entry: Record<string, unknown>,
     ): Promise<{ id: string; lorebookId: string; data: Record<string, unknown> }>;
-    /** Capability API 1.839. Refuses a locked entry. */
+    /** Capability API 1.849. Refuses a locked entry. */
     updateLorebookEntry?(
       entryId: string,
       patch: Record<string, unknown>,

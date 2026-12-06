@@ -4,7 +4,7 @@ Lorebook Manager adds an interactive graph workbench over your existing Marinara
 
 ## Before you start
 
-Lorebook Manager requires Marinara Engine `>=2.5.2 <4.0.0` (Capability API `1.840`) and supports Conversation, Roleplay, and Game modes (`agents.json`).
+Lorebook Manager requires Marinara Engine `>=2.5.2 <4.0.0` (Capability API `1.850`) and supports Conversation, Roleplay, and Game modes (`agents.json`).
 
 Add Lorebook Manager to a chat and bind a Compendium to enable live retrieval over its books. The package selects entries and hands their placement to Engine, which resolves macros, includes, preset outlets and wrappers. World Maps location state can activate linked location entries. Loresmith runs after turns when enabled in Settings.
 

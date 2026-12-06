@@ -125,7 +125,7 @@ async function main() {
   assert.doesNotMatch(entrySource, /registerPromptContext|world_info/u);
   assert.equal(
     JSON.parse(readFileSync("packages/lorebook-manager/engine-boundary.json", "utf8")).capabilityApi.minor,
-    840,
+    850,
   );
   const documents = makeMemoryDocStore();
   const lorebookCalls: Array<string[] | undefined> = [];
@@ -521,7 +521,7 @@ async function main() {
     );
 
     const oldEngine = { ...runtime, resources: { ...runtime.resources, updateLorebookEntry: undefined } };
-    await assert.rejects(() => applyProposal(oldEngine, locked.id), /Capability API 1\.839/u);
+    await assert.rejects(() => applyProposal(oldEngine, locked.id), /Capability API 1.849/u);
 
     // Location. World Maps first: the entries the map links to the current place (and `loc:` links to it) join
     // the Location tier, though nothing in the chat names them.

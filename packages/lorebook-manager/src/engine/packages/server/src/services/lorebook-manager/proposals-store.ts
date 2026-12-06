@@ -599,7 +599,7 @@ export async function applyProposal(
     const documents = runtime.persistence.documents;
     const { createLorebookEntry, updateLorebookEntry, listLorebooks } = runtime.resources;
     if (typeof createLorebookEntry !== "function" || typeof updateLorebookEntry !== "function") {
-      throw new CompendiumStoreError("Applying suggestions needs a newer Marinara Engine (Capability API 1.839)", 501);
+      throw new CompendiumStoreError("Applying suggestions needs a newer Marinara Engine (Capability API 1.849)", 501);
     }
     const loaded = await loadPending(documents, id);
     if (
@@ -997,7 +997,7 @@ async function writeLinkWrites(
 ): Promise<Array<{ entryId: string; relationships: Record<string, string> }>> {
   const update = runtime.resources.updateLorebookEntry;
   if (typeof update !== "function") {
-    throw new CompendiumStoreError("Changing links needs a newer Marinara Engine (Capability API 1.839)", 501);
+    throw new CompendiumStoreError("Changing links needs a newer Marinara Engine (Capability API 1.849)", 501);
   }
   const written: Array<{ entryId: string; relationships: Record<string, string> }> = [];
   try {

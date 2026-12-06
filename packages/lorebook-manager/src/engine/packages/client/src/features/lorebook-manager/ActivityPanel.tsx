@@ -11,7 +11,7 @@ import { REASON_BADGE_STYLE, TIER_LABEL, linksCountLabel } from "./SimulatePanel
 export interface ActivityPanelProps {
   /** The chat the agent page was opened from, preselected when it has runs. */
   currentChatId: string | null;
-  /** False on Engines without Capability API 1.840: live retrieval is off there. */
+  /** False on Engines without Capability API 1.850: live retrieval is off there. */
   liveRetrieval: boolean | undefined;
   onInspectNode: (ref: string) => void;
   /** An entry's text from the open graph, for the rows whose sent text was the entry as stored. */
@@ -342,7 +342,7 @@ export function ActivityPanel({ currentChatId, liveRetrieval, onInspectNode, ent
     <div className="space-y-3 pr-1" ref={fillRef} style={compact ? undefined : { overflowY: "auto" }}>
       {liveRetrieval === false ? (
         <div className="rounded border border-[var(--border)] p-3 text-xs text-[var(--muted-foreground)]">
-          Live retrieval needs a newer Marinara Engine (Capability API 1.840). Until then the Engine injects your
+          Live retrieval needs a newer Marinara Engine (Capability API 1.850). Until then the Engine injects your
           lorebooks itself, and Simulate shows what Lorebook Manager would pick.
         </div>
       ) : null}

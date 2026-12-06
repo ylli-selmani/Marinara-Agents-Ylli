@@ -22,7 +22,7 @@ type ActivationContext = {
       contributor: (request: LiveLorebookProviderRequest) => Promise<LiveLorebookProviderResult>,
       options?: { timeoutMs?: number },
     ): () => void;
-    /** Capability API 1.840. */
+    /** Capability API 1.850. */
     registerLorebookClaims?(
       resolver: (request: { chatId: string; chatMeta?: Record<string, unknown> }) => readonly string[] | null,
     ): () => void;
@@ -32,12 +32,12 @@ type ActivationContext = {
 let ready = false;
 
 /**
- * Live retrieval needs lorebook claims (Capability API 1.840): without them the Engine would inject the bound
+ * Live retrieval needs lorebook claims (Capability API 1.850): without them the Engine would inject the bound
  * Compendium's books a second time. On older Engines it stays off; the graph, Simulate and Compendiums still work.
  */
 async function registerLiveRetrieval(api: ActivationContext["api"], releases: Array<() => void>) {
   if (typeof api.registerLorebookClaims !== "function" || typeof api.registerLorebookProvider !== "function") {
-    api.runtime.logger.info("[lorebook-manager] Live retrieval needs Capability API 1.840; it stays off");
+    api.runtime.logger.info("[lorebook-manager] Live retrieval needs Capability API 1.850; it stays off");
     return;
   }
   releases.push(api.registerLorebookClaims(claimLorebooksForChat));

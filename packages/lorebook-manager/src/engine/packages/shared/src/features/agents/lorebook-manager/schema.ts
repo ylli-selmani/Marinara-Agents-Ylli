@@ -398,7 +398,7 @@ export type LmWorldSettings = {
   sheets: LmSheetOverrides;
 };
 
-/** Package-owned mirror of the Engine 1.840 contribution contract. */
+/** Package-owned mirror of the Engine 1.850 contribution contract. */
 export interface LiveLorebookProviderContribution {
   entryId?: string;
   id?: string;
@@ -876,7 +876,7 @@ export interface LmProposal extends Required<
 }
 
 export interface LmLiveStatus {
-  /** Capability API 1.840: lorebook claims and native placement. */
+  /** Capability API 1.850: lorebook claims and native placement. */
   liveRetrieval: boolean;
   canUpdateEntries?: boolean;
 }

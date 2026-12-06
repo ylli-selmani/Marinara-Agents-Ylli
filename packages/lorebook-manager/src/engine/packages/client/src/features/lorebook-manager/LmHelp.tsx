@@ -2,7 +2,7 @@ import { useState } from "react";
 import { getHostComponents } from "./host-components";
 
 /**
- * The Engine's `?` help icon (host `HelpTooltip`, capability API 1.841). Older hosts get a small `?` button that
+ * The Engine's `?` help icon (host `HelpTooltip`, capability API 1.851). Older hosts get a small `?` button that
  * shows the text below it on click or tap, so the help never disappears on phones or for keyboard users.
  */
 export function LmHelp({ text, label, wide }: { text: string; label?: string; wide?: boolean }) {

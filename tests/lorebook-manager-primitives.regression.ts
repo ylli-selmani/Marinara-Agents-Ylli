@@ -132,7 +132,7 @@ async function cardsReadOneWay() {
     data: { name: "Wren", personality: "Kind", extensions: { appearance: "Freckles", nameAliases: ["Little Wren"] } },
   };
   const ilsa = JSON.stringify({ name: "Ilsa", description: "A ferrywoman.", nameAliases: "Ils, Ferry" });
-  const me = { name: "Me", description: "The player.", appearance: "Tall", comment: "Main persona" };
+  const me = { name: "Me", description: "The player.", extensions: { appearance: "Tall" } };
   const runtime = {
     logger: { debug() {}, info() {}, warn() {}, error() {} },
     resources: {
@@ -146,7 +146,7 @@ async function cardsReadOneWay() {
         ];
       },
       async listPersonas() {
-        return [{ id: "me", data: me }];
+        return [{ id: "me", data: me, comment: "Main persona" }];
       },
     },
   } as unknown as LorebookManagerRuntimeHost;

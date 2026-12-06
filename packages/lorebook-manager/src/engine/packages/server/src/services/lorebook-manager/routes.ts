@@ -281,7 +281,7 @@ export async function buildLorebookManagerGraph(
   const personaNodes: LmEntityNode[] = rawPersonas
     .filter((row) => requestedPersonaIds == null || requestedPersonaIds.has(row.id))
     .map((row) => {
-      const fields = cardFields(row.data, "persona");
+      const fields = cardFields(row.data, "persona", row.comment);
       const ref = formatEntityRef("persona", row.id);
       if (fields.scanText) extraScanTextByRef.set(ref, fields.scanText);
       return {
@@ -388,7 +388,7 @@ function sendRouteError(reply: FastifyReply, error: unknown) {
   return reply.code(500).send({ error: "Unexpected server error" });
 }
 
-/** Set by the server entry once claims and the contributor are registered (Capability API 1.839). */
+/** Set by the server entry once claims and the contributor are registered (Capability API 1.849). */
 let liveRetrievalRegistered = false;
 export function setLiveRetrievalRegistered(value: boolean): void {
   liveRetrievalRegistered = value;
@@ -407,7 +407,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       }
       const runtime = getLorebookManagerRuntime();
       if (!runtime.resources.updateLorebookEntry) {
-        throw new CompendiumStoreError("Updating entries needs a newer Marinara Engine (Capability API 1.839)", 501);
+        throw new CompendiumStoreError("Updating entries needs a newer Marinara Engine (Capability API 1.849)", 501);
       }
       const books = await runtime.resources.listLorebooks();
       const candidates: Array<{ bookId: string; id: string }> = [];
@@ -488,7 +488,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       if (!lorebookId || !name) throw new CompendiumStoreError("lorebookId and name are required", 400);
       const runtime = getLorebookManagerRuntime();
       if (!runtime.resources.createLorebookEntry) {
-        throw new CompendiumStoreError("Creating entries needs a newer Marinara Engine (Capability API 1.839)", 501);
+        throw new CompendiumStoreError("Creating entries needs a newer Marinara Engine (Capability API 1.849)", 501);
       }
       const patch: Record<string, unknown> = {
         name,
@@ -571,7 +571,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
           throw new CompendiumStoreError(`This ${entityKind} already has a linked lore entry in the Compendium`, 409);
         if (!runtime.resources.createLorebookEntry)
           throw new CompendiumStoreError(
-            "Creating linked lore entries needs a newer Marinara Engine (Capability API 1.839)",
+            "Creating linked lore entries needs a newer Marinara Engine (Capability API 1.849)",
             501,
           );
         try {

@@ -116,7 +116,7 @@ export interface HostPickerListFieldProps {
 
 type HostComponentsRecord = {
   Modal?: ComponentType<HostModalProps>;
-  /** Capability API 1.841. */
+  /** Capability API 1.851. */
   HelpTooltip?: ComponentType<HostHelpTooltipProps>;
   Select?: <T extends string>(props: HostSelectProps<T>) => ReactNode;
   CharacterSelect?: ComponentType<HostCharacterSelectMultiProps>;

@@ -36,6 +36,9 @@
 //   scene recalls the pool for everyone in its nodes and saves the ones it sent on the chapter (`memories`, a
 //   revision-checked write that keeps what an earlier call saved); every later scene, Confrontation and Closer of the
 //   chapter sends exactly those (S/story/canon.ts `pool`). A memory made meanwhile waits for the next chapter.
+// - Long-term recall (S/story/canon.ts): every scene of a chapter sends exactly the earlier chapters its plan chose
+//   (`recalled`). #2615: a Character Story with no plan call (a Moment, a first-wear scene) chooses them in its first
+//   scene, as a plan would, and saves them the same way, so a scene that writes it again sends the same ones.
 // - A date's beat (M5, chapter kind "date") has exactly one small choice whose options each carry a hidden `score`
 //   (−1/0/1, how the date's love interest takes it; at least one scores 1), read by index like the effects and saved
 //   as `beat.scores`. A date never ends on a big choice, and an option opens a grievance only on a date planned to go
@@ -105,6 +108,7 @@ import {
 import { heldAgainst, type DateScore } from "../../../../../client/src/features/otome-forge/shared/dates.js";
 import { SIDE_WITH_AFFECTION } from "../../../../../client/src/features/otome-forge/shared/economy.js";
 import { LIMIT_IDS, type LimitId } from "../../../../../client/src/features/otome-forge/shared/content.js";
+import { costumeItemId } from "../../../../../client/src/features/otome-forge/shared/costumes.js";
 import {
   FACES,
   MUSIC_MOODS,
@@ -112,6 +116,7 @@ import {
   type MusicMood,
 } from "../../../../../client/src/features/otome-forge/shared/faces.js";
 import { hapticsOn, normalizeHapticCues } from "../../../../../client/src/features/otome-forge/shared/haptics.js";
+import { MEMORY_TOKENS_DEFAULT } from "../../../../../client/src/features/otome-forge/shared/memory.js";
 import { generateJson, readOrGenerate, runForeground } from "../generation.js";
 import type { OtomeArt } from "../art/expressions.js";
 import type { OtomeHaptics } from "../haptics.js";
@@ -147,6 +152,7 @@ import {
   frozenContext,
   chapterScenes,
   chapterSoFar,
+  isCharacterStory,
   readBeat,
   readChapter,
   recallText,
@@ -193,6 +199,7 @@ import {
   ConfrontationReplySchema,
   sideWithCast,
   type BeatReply,
+  segmentIndex,
 } from "./replies.js";
 
 export interface BeatDeps extends ChapterDeps, Pick<SideCastDeps, "background" | "images" | "cutouts"> {
@@ -255,6 +262,8 @@ export interface BeatContext {
   haptics?: boolean;
   /** 0.34.0: the world's Emotion cues are on: a spoken line keeps its bracketed cues in `voiced`, never in `text`. */
   cues?: boolean;
+  /** #2585: the world's Sound cues are on: a narration line keeps its first bracketed cue in `sound`, never in `text`. */
+  sounds?: boolean;
 }
 
 interface NormalizeOptions {
@@ -340,25 +349,75 @@ const REPEAT_MIN = 12;
 const REPEAT_SHARE = 0.85;
 
 /**
- * 0.34.0: one delivery cue in a spoken line ("[hushed whisper]", "[gasps]"), written when the world's Emotion cues are
- * on, with the blanks before it and any punctuation right after it. The voice model performs it; the reader never shows
- * it (withoutCues).
+ * How a line's cues of at most `max` characters between their brackets are read: `each` is one cue with the blanks
+ * before it and any punctuation right after it, `first` a line's first cue and the words between its brackets, `opens`
+ * a cue that opens the line.
  */
-const CUE = /[ \t]*\[[^\[\]\n]{1,80}\]([.!?,;:…]*)/gu;
-const HAS_CUE = /\[[^\[\]\n]{1,80}\]/u;
+const cuesUpTo = (max: number) => {
+  const words = String.raw`[^\[\]\n]{1,${max}}`;
+  return {
+    each: new RegExp(String.raw`[ \t]*\[${words}\]([.!?,;:…]*)`, "gu"),
+    first: new RegExp(String.raw`\[(${words})\]`, "u"),
+    opens: new RegExp(String.raw`^\s*\[${words}\]`, "u"),
+  };
+};
+
+/**
+ * 0.34.0: a delivery cue in a spoken line ("[hushed whisper]", "[gasps]"), written when the world's Emotion cues are
+ * on. The voice model performs it; the reader never shows it (withoutCues).
+ */
+const CUES = cuesUpTo(80);
+
+/**
+ * #2585: a sound cue in narration ("[rain against the window]"), written when the world's Sound cues are on: the
+ * reader plays its words as a sound effect (soundCue) and never shows it either. It says what the sound is and what
+ * makes it, so it runs longer than a delivery cue; S/schemas/story.ts SegmentSchema keeps `sound` to this length.
+ * ponytail: a cue longer than this stays in the narration and plays nothing; raise it, and the schema with it, if
+ * writers run past it.
+ * #2587: a goodnight reads every bracket of its lines at this length (S/home/goodnight.ts), a sound's or a delivery
+ * cue's, so no line it shows keeps one.
+ */
+const SOUND_CUE_MAX = 200;
+export const SOUND_CUES = cuesUpTo(SOUND_CUE_MAX);
+
+/**
+ * #2585: the words of a line's first sound cue, as a narration line's `sound` keeps them: trimmed, every run of blanks
+ * one space. "" when the line has no cue, or its first one holds only blanks; a later cue of the line is never read.
+ */
+export const soundCue = (text: string) => (SOUND_CUES.first.exec(text)?.[1] ?? "").replace(/\s+/gu, " ").trim();
+
+/**
+ * #2610: the mark a delivery cue after a line's last words stands for when those words end with none ("…on the clear
+ * understanding that [breaks off]"): an ellipsis for a cue that trails, fades or pauses, a dash for one that breaks or
+ * cuts the line off, stops the speaker short or interrupts them, or either mark written inside the brackets. "" for any
+ * other cue ("[gasps]", "[laughs it off]", "[stops smiling]").
+ * ponytail: English cue words only, as the Emotion cues rule asks for; add a word here if models close lines with others.
+ */
+const closingMark = (cue: string) =>
+  /trail|fad(?:e|ing)|paus|…|\.{3}/iu.test(cue)
+    ? "…"
+    : /\b(?:break|broke|cut)\w*\s+(?:\w+\s+)?off\b|\bstop\w*\s+(?:short|\w+sel(?:f|ves))\b|interrupt|[—–]/iu.test(cue)
+      ? "—"
+      : "";
 
 /**
  * The line as shown: its cues dropped. Punctuation right after a cue (or a run of them) stays only when the words before
  * it need it ("No [whispers]..." keeps its dots; "Dottore. [gasps] [moans]." loses the second full stop). A cue between
- * two words with no space leaves one; a cue between dashes leaves one dash.
+ * two words with no space leaves one; a cue between dashes leaves one dash. #2585: `sound` drops a narration line's
+ * sound cues, at their own length (SOUND_CUES). #2610: read as delivery cues (`delivery`, unless they are sounds), the
+ * cues after the line's last words leave the mark they stand for when those words end with none (closingMark).
  */
-export function withoutCues(text: string): string {
+export function withoutCues(text: string, sound = false, delivery = !sound): string {
+  const cues = sound ? SOUND_CUES : CUES;
   let shown = "";
   let at = 0;
-  for (const match of text.matchAll(CUE)) {
+  let closing = "";
+  for (const match of text.matchAll(cues.each)) {
     const index = match.index ?? 0;
+    if (text.slice(at, index).trim()) closing = "";
     shown += text.slice(at, index);
     at = index + match[0].length;
+    if (delivery) closing ||= closingMark(match[0]);
     const after = match[1] ?? "";
     const before = shown.trimEnd();
     const next = text.slice(at);
@@ -369,11 +428,12 @@ export function withoutCues(text: string): string {
       at += next.length - next.replace(/^\s*[—–-]/u, "").length;
     } else if (/\S$/u.test(shown) && /^[^\s.!?,;:…—–-]/u.test(next)) shown += " ";
   }
-  shown += text.slice(at);
-  shown = shown.replace(/ {2,}/gu, " ");
-  // Punctuation left at the start goes only when a cue opened the line ("[softly], you came back."); a line's own
-  // opening ("…and then [sighs] nothing.") stays.
-  return (/^\s*\[[^\[\]\n]{1,80}\]/u.test(text) ? shown.replace(/^[\s.!?,;:…]+/u, "") : shown).trim();
+  const tail = text.slice(at);
+  shown = (shown + tail).replace(/ {2,}/gu, " ");
+  // Punctuation left at the start goes only when a cue opened the line ("[softly] , you came back."); a line's own
+  // opening stays, there too: "…and then [sighs] nothing." and "[whispers] …and then I" keep their ellipsis (or dash).
+  shown = (cues.opens.test(text) ? shown.replace(/^\s*(?:[,;:!?]|\.(?!\.))*\s*/u, "") : shown).trim();
+  return closing && !tail.trim() && /[\p{L}\p{N}]$/u.test(shown) ? shown + closing : shown;
 }
 
 /** A line's letters and digits, lower case: what two lines are compared by (spaces, punctuation and cues aside). */
@@ -515,13 +575,22 @@ export function normalizeBeatBody(raw: unknown, options: NormalizeOptions): Beat
     const source = entry as Record<string, unknown>;
     const written = str(source.text, SEGMENT_TEXT_MAX);
     if (!written) continue;
+    const { cues, sounds } = options.context;
+    const speaker = str(source.speaker, NAME_MAX);
+    const thought = source.thought === true || source.thought === "true";
+    // #2585: with Sound cues on, narration's cues are sound cues, read at their own length.
+    const soundLine = !!sounds && !speaker && !thought;
     // A line that is only a cue ("[gasps]") stays a line, shown as "…", so no choice's `at` moves.
-    const cued = !!options.context.cues && HAS_CUE.test(written);
-    const text = cued ? withoutCues(written) || "…" : written;
-    const segment: Segment = { speaker: str(source.speaker, NAME_MAX), text };
-    if (source.thought === true || source.thought === "true") segment.thought = true;
+    const cued = !!(cues || sounds) && (soundLine ? SOUND_CUES : CUES).first.test(written);
+    const text = cued ? withoutCues(written, soundLine) || "…" : written;
+    const segment: Segment = { speaker, text };
+    if (thought) segment.thought = true;
     // Narration and thoughts are never voiced, so their cues are only dropped.
-    if (cued && segment.speaker && !segment.thought) segment.voiced = written;
+    if (cued && cues && speaker && !thought) segment.voiced = written;
+    // #2585: narration keeps its first cue's words as its sound. A spoken line or a thought never has one: with only
+    // Sound cues on, a cue written there is dropped.
+    const sound = cued && soundLine ? soundCue(written) : "";
+    if (sound) segment.sound = sound;
     const expression = segment.speaker ? normalizeForgeStoryExpression(source.expression, FACES) : "";
     if (expression) segment.expression = expression as Segment["expression"];
     const exits = exitsOf(options.context, source.exits);
@@ -542,8 +611,9 @@ export function normalizeBeatBody(raw: unknown, options: NormalizeOptions): Beat
   const body: BeatBody = { segments, places: [...used.values()], musicMood: mood };
   const cg = reply.cg as Record<string, unknown> | undefined;
   // 0.50.0: the scene writer only marks the key image; its prompt is written from the scene (S/art/cg-writer.ts).
-  // Only a mark with the segment it opens on is one: an empty {} or [] is no key image, and pays for nothing.
-  const at = Number(cg && typeof cg === "object" && !Array.isArray(cg) ? cg.at : Number.NaN);
+  // Only a mark with the segment it opens on is one: an empty {} or [], or an `at` of null, is no key image, and
+  // pays for nothing.
+  const at = cg && typeof cg === "object" && !Array.isArray(cg) ? segmentIndex(cg.at) : Number.NaN;
   if (options.cgOpen && cg && Number.isInteger(at)) {
     body.cg = {
       at: Math.max(0, Math.min(segments.length - 1, at)),
@@ -644,7 +714,7 @@ function unmasked(reply: BeatReply, context: BeatContext): BeatReply {
     ...reply,
     segments: main.segments as unknown[],
     choices,
-    ...(cg ? { cg: { ...cg, at: Number.isInteger(Number(cg.at)) ? main.at(cg.at) : undefined } } : {}),
+    ...(cg ? { cg: { ...cg, at: Number.isInteger(segmentIndex(cg.at)) ? main.at(cg.at) : undefined } } : {}),
   };
 }
 
@@ -718,8 +788,9 @@ export function normalizeBeatReply(written: BeatReply, context: BeatContext): No
     ].join("");
   }
   const choices = (beat.choices ?? []) as ForgeChoice[];
-  // The protagonist's own words are shown, never voiced: a cue there is only dropped (Dottore on #2325).
-  if (context.cues) {
+  // The protagonist's own words are shown, never voiced: a cue there is only dropped (Dottore on #2325), with Sound
+  // cues on too (#2585).
+  if (context.cues || context.sounds) {
     for (const choice of choices) {
       for (const option of choice.options) {
         option.text = withoutCues(option.text) || option.text;
@@ -740,8 +811,9 @@ export function normalizeBeatReply(written: BeatReply, context: BeatContext): No
 
 /**
  * #2509: the reply's `wear` as the beat keeps it: who changes into which of their offered looks, by look id. Names are
- * matched as the riddle's answer is (case, accents and punctuation never count); an unknown person or look, someone not
- * in the node, or a look they already wear is dropped. Never a reason to refuse the scene.
+ * matched as the riddle's answer is (case, accents and punctuation never count, nor the list's "(underwear)" tag copied
+ * after one); an unknown person or look, someone not in the node, or a look they already wear is dropped. Never a
+ * reason to refuse the scene.
  */
 function wearOf(
   raw: unknown,
@@ -753,7 +825,9 @@ function wearOf(
   for (const [name, look] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof look !== "string" || !riddleKey(look)) continue;
     const wearer = wearers.find((entry) => riddleKey(entry.name) === riddleKey(name));
-    const id = wearer?.looks.find((entry) => riddleKey(entry.name) === riddleKey(look))?.id;
+    const id = wearer?.looks.find(
+      (entry) => riddleKey(entry.name) === riddleKey(look.trim().replace(/\s*\(underwear\)$/i, "")),
+    )?.id;
     if (wearer && id && id !== lookOf(now, wearer.who)) wear[wearer.who] = id;
   }
   return Object.keys(wear).length ? wear : undefined;
@@ -767,7 +841,7 @@ export function segmentLists(context: BeatContext): SegmentLists {
       return typeof places === "string" ? places : "";
     },
     list: (raw, start) => normalizeBeatBody(raw, { start, context }),
-    shown: (text) => (context.cues ? withoutCues(text) || text : text),
+    shown: (text) => (context.cues || context.sounds ? withoutCues(text) || text : text),
     thoughts: (raw, counts) => thoughtProblem(context, raw, counts),
     unmask: (raw) => withoutMaskedThoughts(context, raw),
   };
@@ -1115,6 +1189,15 @@ async function generateBeat(
   // #2458: a friend's own story (or a hangout) is theirs: they are in every scene of it, as a love interest is in his.
   const friendly = chapter.friendStory?.friends ?? [];
   const everyone = [...new Set([...chapter.nodes.flatMap((entry) => entry.cast), ...friendly])];
+  // #2614: the chapter's saved lists are fitted to the run's memory size by the scene that saves its context, in place
+  // of one not current at that size (read at a larger size, or while the upkeep owed the timeline) or, #2615, of none:
+  // a plan saves the earlier chapters it chose with no context (but a main chapter's), at a size that may have been
+  // lowered since.
+  const fit = !currentContext(chapter.context, run.world.memoryTokens ?? MEMORY_TOKENS_DEFAULT);
+  // #2615: a Character Story with no plan call (S/items/character-story.ts singleStoryChapter: a Moment, a first-wear
+  // scene) chooses its earlier chapters in its first scene, by what its plan would (its title and premise, him), saved
+  // below.
+  const choosing = !chapter.recalled && !chapter.context && !chapter.connectionId && isCharacterStory(chapter);
   const recall = (memories: readonly string[] | undefined): Promise<StoryContext> =>
     recallText(deps, runId, {
       job: "narration",
@@ -1128,8 +1211,10 @@ async function generateBeat(
       // Long-term recall: exactly the earlier chapters its plan chose, in their order (S/story/canon.ts), its Lead's
       // route and repair chapters among them (#2304).
       ...(chapter.recalled ? { recalled: chapter.recalled } : {}),
+      ...(choosing ? { chooseBy: [chapter.title, node.guide] } : {}),
       ...(chapter.kind === "main" && chapter.recalled ? { recallLed: chapter.lead } : {}),
       pool: { cast: everyone, ...(memories ? { ids: memories } : {}) },
+      ...(fit ? { fit: true } : {}),
       query: {
         cues: [storySoFar.join("\n\n").slice(-2000), node.guide].filter(Boolean),
         plan: node.guide,
@@ -1156,6 +1241,14 @@ async function generateBeat(
     const kept = saved?.memories;
     if (kept && kept.join("\n") !== chosen.join("\n")) memory = await recall(kept);
   }
+  // #2615: the earlier chapters it chose (above), saved as a plan saves them; the first save wins, as the context's
+  // below does, so every scene sends the context that holds them.
+  if (choosing && memory.recalled) {
+    const chosen = memory.recalled;
+    await deps.store.updateDoc(runDocTarget("chapter", chapterId(runId, key)), normalizeChapter, (current) =>
+      !current || current.recalled ? current : { ...current, recalled: chosen },
+    );
+  }
   // 0.24.2, the maintainer's rule: what the chapter was planned with is what each of its scenes gets. recallText reads
   // the story as it is NOW, so background upkeep finishing mid-chapter (a summary saved, the timeline folded, his side
   // read) would hand the later scenes a different context from the earlier ones' — the same chapter, told two ways,
@@ -1165,23 +1258,42 @@ async function generateBeat(
   // 0.34.0: one exception, once: a context read from an earlier timeline form (or saved while its rebuild ran) is
   // replaced by the first scene that reads the rebuilt timeline whole (StoryContext `settled`), so a chapter in progress
   // learns what the earlier timeline had lost. Until then it keeps its own; after, the new one is kept as before.
+  // #2614 (the maintainer's, 2026-12-03): so is a context read at a larger memory size than the run's now (a size
+  // lowered in Settings; one saved before counts as the default's), by the first scene that reads the timeline once
+  // the upkeep owes it nothing at the new size (`settled`, S/memory/timeline.ts owedAt). That scene's small memories
+  // and recalled chapters are the chapter's saved ones fitted to the new size (recallText `fit`), saved with the new
+  // context, so every later scene sends the same: one cache miss for each lowering, and nothing changes at an
+  // unchanged or raised size. #2615: a chapter whose plan saved the earlier chapters it chose and no context (all but a
+  // main chapter's) has them fitted the same way by the scene that saves its first settled context, so a size lowered
+  // between its plan and that scene reaches them too.
   if (!told) {
     const live = memory;
-    const keeps = (context: ChapterContext | undefined) => !!context && (currentContext(context) || !live.settled);
+    const keeps = (context: ChapterContext | undefined) =>
+      !!context && (currentContext(context, live.memoryTokens) || !live.settled);
     const saved =
       (keeps(chapter.context) ? chapter.context : undefined) ??
       (live.text
         ? // Another scene wrote first: the first save wins, so every scene sends that one.
           ((
             await deps.store.updateDoc(runDocTarget("chapter", chapterId(runId, key)), normalizeChapter, (current) =>
-              !current || keeps(current.context) ? current : { ...current, context: chapterContextOf(live) },
+              !current || keeps(current.context)
+                ? current
+                : {
+                    ...current,
+                    context: chapterContextOf(live),
+                    // #2614: the lists it was read with, fitted to the size (`fit`). A pool that could not be read
+                    // fits nothing, so its ids go and the next scene chooses again at the new size, as a first
+                    // scene's does (S/story/canon.ts).
+                    ...(fit ? { recalled: live.recalled, memories: live.memories } : {}),
+                  },
             )
           )?.context ?? chapter.context)
         : chapter.context);
     // ponytail: the chapter keeps its context even when a later, longer scene cannot fit what of it cannot give way
     // (the summaries that always stay, the previous chapter's first and last scenes); that scene answers `capacity`
-    // until the connection is larger, where before upkeep folding the backlog could have rescued it. Ceiling: a
-    // chapter opened on a connection already at its limit. Upgrade path: on `capacity`, retry once with `live`.
+    // until the connection is larger or (#2614) the memory size is lowered, from the next scene after the upkeep, where
+    // before upkeep folding the backlog could have rescued it. Ceiling: a chapter opened on a connection already at its
+    // limit. Upgrade path: on `capacity`, retry once with `live`.
     if (saved) memory = frozenContext(saved, live);
   }
   // #2509: what everyone wears in this node, from the chapter's wardrobe (picked and saved by its first scene, S/story/
@@ -1211,6 +1323,7 @@ async function generateBeat(
           name,
           now: own.find((look) => look.id === lookOf(looksNow, who))?.name ?? EVERYDAY,
           can: own.map((look) => look.name),
+          underwear: own.find((look) => look.id === costumeItemId("underwear", who))?.name,
         })),
         // A date's love interests choose what they wear for it, in its first scene.
         ...(chapter.kind === "date"
@@ -1233,6 +1346,7 @@ async function generateBeat(
     cgExplicit,
     ...(hapticsOn(run.world) ? { haptics: true } : {}),
     ...(run.world.audio.emotionCues && run.world.audio.tts ? { cues: true } : {}),
+    ...(run.world.audio.soundCues ? { sounds: true } : {}),
     ...(chapter.kind === "date" ? { date: { goesWrong: chapter.date?.goesWrong ?? false } } : {}),
     ...(side ? { sideWith: side } : {}),
     ...(pov ? { pov } : {}),

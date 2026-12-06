@@ -7,6 +7,7 @@
 // Showing a love interest one of her looks pays affection once per look and love interest (SH/economy.ts showHim,
 // within the day's activity cap). A love interest may be any gender: the client names them or uses their pronouns.
 import type { Favorite, LiId, Noticed, Outfit, Paint, SoundtrackTrack, TimelineEntry } from "./api-types";
+import type { CostumeId } from "./costumes";
 import type { Face, MusicMood } from "./faces";
 import type { KittenView } from "./kitty";
 import type { GiftId, OwnedFigurineView } from "./shop";
@@ -38,8 +39,8 @@ export interface ChapterWardrobe {
 
 /** #2509: beside the everyday look, at most this many of someone's owned looks of each rarity, chosen at random. */
 export const SCENE_LOOKS: Record<Rarity, number> = { 3: 3, 4: 2, 5: 1 };
-/** #2509: the most looks a chapter offers one person: the everyday look and SCENE_LOOKS. */
-export const SCENE_OFFERED_MAX = 1 + SCENE_LOOKS[3] + SCENE_LOOKS[4] + SCENE_LOOKS[5];
+/** #2509: the most looks a chapter offers one person: the everyday look, SCENE_LOOKS and their Underwear. */
+export const SCENE_OFFERED_MAX = 2 + SCENE_LOOKS[3] + SCENE_LOOKS[4] + SCENE_LOOKS[5];
 
 /** P19: what a love interest says on noticing her new look, at most this many words. */
 export const NOTICED_WORDS_MAX = 20;
@@ -93,6 +94,11 @@ export interface LookView {
   shownTo?: LiId[];
   /** 0.21.0: won from Wish and not looked at yet (a dot by it until it is clicked). */
   new?: true;
+  /**
+   * #2583: the costume this look is (SH/costumes.ts). Until its first open has written its look, `name` is "" and it has
+   * no `description`: the client names it by this.
+   */
+  costume?: CostumeId;
 }
 
 /**

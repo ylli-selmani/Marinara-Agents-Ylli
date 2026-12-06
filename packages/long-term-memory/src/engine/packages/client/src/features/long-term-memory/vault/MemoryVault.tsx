@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Ellipsis,
   FileText,
+  GitCommitHorizontal,
   Link2,
   List,
   ListFilter,
@@ -48,6 +49,7 @@ import {
   errorMessage,
   invalidateLtmQueries,
   derivedNotesQueryOptions,
+  MAX_NOTE_IDS_PER_REQUEST,
   queryKeys,
   request,
   requestAllNotes,
@@ -74,6 +76,7 @@ import type { LongTermMemoryDestinationProps } from "../types";
 import { readSetupProgress } from "../onboarding/progress";
 import { SetupSprite } from "../onboarding/Sprite";
 import {
+  conflictMatchesSection,
   humanizeLabel,
   labelKeys,
   localizedLabel,
@@ -85,6 +88,7 @@ import { selectLtmPluralForm, useLtmTranslation, type LtmTranslationFunction } f
 import { LtmWorkspace, type LtmWorkspacePane } from "../LtmWorkspace";
 import { LinkedMemories } from "./LinkedMemories";
 import { MemoryGraph } from "./MemoryGraph";
+import { MemoryTimeline } from "./MemoryTimeline";
 import {
   buildScopeIndexes,
   buildScopeMemoryPresence,
@@ -625,7 +629,7 @@ export default function MemoryVault({
   const [inspectorMount, setInspectorMount] = useState<HTMLDivElement | null>(null);
   const navigatorScrollRef = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [view, setView] = useState<"list" | "graph">("list");
+  const [view, setView] = useState<"list" | "graph" | "timeline">("list");
   const [draft, setDraft] = useState<LtmNote | null>(null);
   const [availabilityOpen, setAvailabilityOpen] = useState<"single" | "bulk" | null>(null);
   // Refine holds the rarer filters. A second place or a mode filter opens it, and closing it stays the user's choice.
@@ -1026,6 +1030,19 @@ export default function MemoryVault({
         (!query || searchIndex.get(note.id)?.includes(query)),
     );
   }, [activeBranchFilter, deferredSearch, inheritedFrom, notes.data?.displayed, searchIndex]);
+  // The Timeline lays out the same notes as the Graph, but a search dims what it misses instead of removing it, so the
+  // order of the rest stays readable.
+  const timelineNotes = useMemo(
+    () =>
+      (notes.data?.displayed ?? []).filter(
+        (note) => !activeBranchFilter || inheritedFrom?.get(note.id)?.chatId === activeBranchFilter,
+      ),
+    [activeBranchFilter, inheritedFrom, notes.data?.displayed],
+  );
+  const timelineMatchIds = useMemo(
+    () => (deferredSearch.trim() ? new Set(graphNotes.map((note) => note.id)) : null),
+    [deferredSearch, graphNotes],
+  );
   // soup/tour: with nothing of the user's to draw, Mari's Graph stop draws an example instead of an empty box.
   // Sources do not count: the Graph hides them by default, so a place holding only sources draws nothing.
   const exampleNotes = useMemo(
@@ -2451,8 +2468,7 @@ export default function MemoryVault({
       const availabilityScope = bulkAvailabilityScope(
         adding ? bulkAvailabilityTargets : withWholeChatBranches(bulkAvailabilityTargets, availabilityTargets.chats),
       );
-      const result = await request<LtmBulkNoteResult>("/notes/batch", "POST", {
-        noteIds: ids,
+      const batchBody = {
         ...(action === "archive" ? { archive: "notes_only" } : {}),
         ...(action === "edit"
           ? {
@@ -2469,7 +2485,39 @@ export default function MemoryVault({
                 : {}),
             }
           : {}),
-      });
+      };
+      // The route takes 100 memories at a time, so a bigger edit goes out in groups, one after another.
+      const groupSize = action === "edit" ? MAX_NOTE_IDS_PER_REQUEST : ids.length;
+      const groups: string[][] = [];
+      for (let offset = 0; offset < ids.length; offset += groupSize) groups.push(ids.slice(offset, offset + groupSize));
+      const result: LtmBulkNoteResult = {
+        status: "complete",
+        requestedNoteIds: [],
+        updatedNoteIds: [],
+        affectedNoteIds: [],
+        skippedNoteIds: [],
+        failedNoteIds: [],
+      };
+      for (const [index, group] of groups.entries()) {
+        let groupResult: LtmBulkNoteResult;
+        try {
+          groupResult = await request<LtmBulkNoteResult>("/notes/batch", "POST", { noteIds: group, ...batchBody });
+        } catch (cause) {
+          if (!index) throw cause;
+          // Stop here: the groups already sent stay changed, and the rest stay selected and count as failed.
+          const notSent = groups.slice(index).flat();
+          result.requestedNoteIds.push(...notSent);
+          result.failedNoteIds.push(...notSent);
+          result.status = "partial";
+          break;
+        }
+        result.requestedNoteIds.push(...groupResult.requestedNoteIds);
+        result.updatedNoteIds.push(...groupResult.updatedNoteIds);
+        result.affectedNoteIds.push(...groupResult.affectedNoteIds);
+        result.skippedNoteIds.push(...groupResult.skippedNoteIds);
+        result.failedNoteIds.push(...groupResult.failedNoteIds);
+        if (groupResult.status !== "complete") result.status = groups.length === 1 ? groupResult.status : "partial";
+      }
       if (session !== editorSession.current) {
         await refreshAfterBatch(result.affectedNoteIds);
         return;
@@ -2849,7 +2897,8 @@ export default function MemoryVault({
       aria-label={localizeUi("ui.longTermMemory.memoryvault.memoryVault")}
     >
       <style>{`
-        [data-ltm-surface="vault"][data-ltm-vault-view="graph"] [data-ltm-workspace-container] {
+        [data-ltm-surface="vault"][data-ltm-vault-view="graph"] [data-ltm-workspace-container],
+        [data-ltm-surface="vault"][data-ltm-vault-view="timeline"] [data-ltm-workspace-container] {
           display: none;
         }
         [data-ltm-surface="vault"] details[open] > summary [data-ltm-availability-chevron] {
@@ -2906,6 +2955,15 @@ export default function MemoryVault({
           <Button chip aria-pressed={view === "graph"} onClick={() => setView("graph")} data-ltm-vault-view-graph>
             <Network aria-hidden="true" size="0.875rem" />
             {localizeUi("ui.longTermMemory.memorygraph.graph")}
+          </Button>
+          <Button
+            chip
+            aria-pressed={view === "timeline"}
+            onClick={() => setView("timeline")}
+            data-ltm-vault-view-timeline
+          >
+            <GitCommitHorizontal aria-hidden="true" size="0.875rem" />
+            {localizeUi("ui.longTermMemory.memorygraph.timeline")}
           </Button>
         </div>
         {setupInviteShown || setupInvitePending ? null : (
@@ -3000,6 +3058,23 @@ export default function MemoryVault({
           memoryLabel={memoryLabel}
           onOpenInEditor={(noteId) => void (exampleNotes || openInEditor(noteId))}
           onOpenLinks={(noteId) => void (exampleNotes || openInEditorLinks(noteId))}
+        />
+      ) : null}
+      {view === "timeline" ? (
+        <MemoryTimeline
+          chatId={props.chatId}
+          notes={timelineNotes}
+          lookupNotes={linkContextNotes}
+          matchIds={timelineMatchIds}
+          titleOf={(note) => (note ? memoryLabel(note) : "")}
+          typeLabel={noteTypeLabel}
+          relationLabel={relationLabel}
+          memoryLabel={memoryLabel}
+          busy={Boolean(busy)}
+          onFindStoryDates={() => setStoryDatesOpen(true)}
+          onStoryDateSaved={applyStoryDate}
+          onOpenInEditor={(id) => void openInEditor(id)}
+          onOpenLinks={(id) => void openInEditorLinks(id)}
         />
       ) : null}
       <LtmWorkspace
@@ -3927,7 +4002,7 @@ export default function MemoryVault({
                                 ) : null}
                               </fieldset>
                               {draft.conflicts?.map((conflict, index) =>
-                                conflict.resolution === "pending" && conflict.field.includes(key) ? (
+                                conflict.resolution === "pending" && conflictMatchesSection(conflict.field, key) ? (
                                   <section
                                     key={`${conflict.field}-${index}`}
                                     className="space-y-2 border-t border-[var(--destructive)]/35 pt-2"
@@ -3938,7 +4013,7 @@ export default function MemoryVault({
                                     </p>
                                     <p className="text-xs text-[var(--muted-foreground)]">{conflict.proposed}</p>
                                     <Button onClick={() => updateConflict(index, section.text)}>
-                                      {localizeUi("ui.longTermMemory.memoryvault.resolve")}
+                                      {localizeUi("ui.longTermMemory.reviewqueue.keepExistingText")}
                                     </Button>
                                   </section>
                                 ) : null,

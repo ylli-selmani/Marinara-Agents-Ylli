@@ -33,10 +33,14 @@ export const STARLIGHT_EARNINGS = {
   kittyGame: 20,
   /** More for a Kitty Cards game she won. */
   kittyWin: 20,
+  /** #2542: a finished Cook together round at home, whatever came out of it (the maintainer's: like Kitty Cards). */
+  cookRound: 20,
+  /** More for a dish that came out delicious. */
+  cookDelicious: 20,
 } as const;
 /**
- * Starlight from activities (dates, Read Him, Read Me, Tarot night, Claw, Kitty Cards, Show him) per local day (the
- * maintainer's, 2026-11-17: 300, was 400).
+ * Starlight from activities (dates, Read Him, Read Me, Tarot night, Claw, Kitty Cards, Cook together, Show him) per
+ * local day (the maintainer's, 2026-11-17: 300, was 400).
  */
 export const ACTIVITY_STARLIGHT_DAILY_CAP = 300;
 
@@ -72,7 +76,10 @@ export function levelFloor(level: number): number {
   return LEVEL_FLOORS[Math.min(BOND_MAX_LEVEL, Math.max(MIN_LEVEL, Math.trunc(level))) - MIN_LEVEL]!;
 }
 
-/** Affection points per earning. Story earnings are never capped; the rest share OUTSIDE_AFFECTION_DAILY_CAP. */
+/**
+ * Affection points per earning. Story earnings and a date's (#2608) are never capped; the rest share
+ * OUTSIDE_AFFECTION_DAILY_CAP.
+ */
 export const AFFECTION_EARNINGS = {
   /** The chapter's Foil, when its last node is read (the maintainer's, 2026-11-13: 50, was 60). The Lead's: LEAD_AFFECTION. */
   foil: 50,
@@ -88,6 +95,8 @@ export const AFFECTION_EARNINGS = {
   clawRound: 30,
   /** A finished Kitty Cards game, whatever its result (0.35.0, the maintainer's: like the Claw). */
   kittyGame: 30,
+  /** #2542: a finished Cook together round at home (the maintainer's: like Kitty Cards). */
+  cookRound: 30,
   /** A phone thread closed with "Close and remember", for an exchange with words from both of them (the maintainer's). */
   closeAndRemember: 5,
   /** The first Show him for a look (the maintainer's, 2026-11-03: 5, was 20). */
@@ -103,7 +112,8 @@ export const LEAD_AFFECTION = { won: 150, tie: 100, lost: 50 } as const;
 
 /**
  * Affection from outside the story, per love interest per local day (the maintainer's, 2026-11-06, #2133: 150, was
- * 300): one Date Night's 100 and a little more.
+ * 300): the games, Cook together, Close and remember and Show him, and a friend's hangouts. #2608 (the maintainer's): a
+ * date's affection is never capped and never counts toward it.
  */
 export const OUTSIDE_AFFECTION_DAILY_CAP = 150;
 
@@ -226,7 +236,8 @@ export function affectionFloorOf(points: number, open = false, played = 0): numb
 
 /**
  * Where an earning comes from. Story sources (a beat, a chapter, a route chapter, and its Lead and Foil affection) are
- * never capped; every other source is an activity, capped per local day.
+ * never capped; every other source is an activity, capped per local day, but for the affection a date pays a love
+ * interest (#2608).
  */
 export const REWARD_SOURCES = [
   "beat",
@@ -238,6 +249,7 @@ export const REWARD_SOURCES = [
   "tarot",
   "claw",
   "kitty",
+  "cook",
   "close-and-remember",
   "show-him",
 ] as const;

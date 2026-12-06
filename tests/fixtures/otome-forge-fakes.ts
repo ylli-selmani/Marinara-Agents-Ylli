@@ -12,6 +12,8 @@ import type {
   CapabilityRuntimeHost,
 } from "@marinara-engine/shared";
 
+import type { PlayerBible } from "../../packages/otome-forge/src/engine/packages/client/src/features/otome-forge/shared/api-types.ts";
+
 type Integrations = NonNullable<CapabilityRuntimeHost["integrations"]>;
 type Admission = NonNullable<Integrations["admission"]>;
 
@@ -168,6 +170,11 @@ export interface FakeRuntimeOptions {
   admissionRun?: <T>(operation: () => Promise<T>, mode: { kind: string }) => Promise<T>;
   characters?: Array<{ id: string; data: unknown; comment?: string }>;
   personas?: Array<{ id: string; data: unknown }>;
+  /**
+   * #2637: the Engine's lorebooks with their entries, as resources.listLorebooks lists them; a newer Engine's record
+   * also lists the folders switched off (disabledFolderIds).
+   */
+  lorebooks?: Array<{ id: string; data: unknown; entries: unknown[]; disabledFolderIds?: unknown }>;
   /** The connection's own output cap (the resolved model's maxOutputTokens); 4096 by default, null for none. */
   maxOutputTokens?: number | null;
   /** The connection's context window (the resolved model's maxContext); 32768 by default, null for unknown. */
@@ -176,6 +183,35 @@ export interface FakeRuntimeOptions {
   embeddings?: CapabilityEmbeddingHost;
   /** Capability API 1.818's runtime.embeddingsFor; absent, the runtime has none (an older Engine). */
   embeddingsFor?: (connectionId: string | null) => Promise<CapabilityEmbeddingHost | null>;
+}
+
+/** #2570: a protagonist's bible that keeps every rule, as the fake model writes it for the `player-bible` call. */
+export function fakePlayerBible(changes: Partial<PlayerBible> = {}): PlayerBible {
+  return {
+    age: 27,
+    description: "MC-DESCRIPTION: a cartographer who came back to the harbour she left.",
+    appearance: "MC-APPEARANCE: short dark hair, ink on her fingers.",
+    personality: "MC-PERSONALITY: dry, watchful, kinder than she lets on.",
+    temperament: ["keeps to herself", "slow to trust", "plans every step"],
+    backstory: "MC-BACKSTORY: raised by the lighthouse keeper's widow.",
+    traumas: ["the night the north light went dark"],
+    fears: ["being left behind"],
+    strengths: ["patient"],
+    flaws: ["proud"],
+    likes: ["salt air"],
+    dislikes: ["crowds"],
+    goal: "MC-GOAL: learn who puts the lanterns out.",
+    love: {
+      gives: "small acts of care.",
+      wants: "to be chosen first",
+      whenDrawn: "she finds reasons to stay near",
+      whenHurt: "she goes quiet",
+      inConflict: "she turns cold and exact",
+    },
+    voice: { register: "plain and low", tics: ["hm"] },
+    look: { identityLine: "short dark hair, grey eyes", outfitLine: "oilskin coat, boots", presentation: "woman" },
+    ...changes,
+  };
 }
 
 /** True for a personality quiz call (#2174): the love interests' answers, or new statements with theirs. */
@@ -347,6 +383,11 @@ export function createFakeRuntime(options: FakeRuntimeOptions = {}) {
           .map((character) => ({ comment: "", ...character })),
       listPersonas: async (ids?: string[]) =>
         (options.personas ?? []).filter((persona) => !ids || ids.includes(persona.id)),
+      // As the Engine lists them: in the order asked, an unknown id left out.
+      listLorebooks: async (ids?: string[]) =>
+        (ids ?? (options.lorebooks ?? []).map((book) => book.id)).flatMap((id) =>
+          (options.lorebooks ?? []).filter((book) => book.id === id),
+        ),
     }),
     integrations: notInFake<Integrations>("runtime.integrations", {
       admission: notInFake<Admission>("runtime.integrations.admission", {

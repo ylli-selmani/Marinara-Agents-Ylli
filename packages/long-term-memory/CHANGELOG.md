@@ -1,5 +1,49 @@
 # Long-Term Memory changelog
 
+## 1.6.20 — 2026-12-05
+
+- Editing more than 100 selected memories at once now works. The edit goes out in groups of 100 instead of failing.
+
+## 1.6.19 — 2026-12-04
+
+- You can now settle a conflict with a saved memory on the Review page by choosing which text to keep.
+- Risky suggestions on the Review page now say why they are risky.
+- "Add to memory" now adds on the first press, and says what is stopping it when it can't.
+- The Review page can show only blocked suggestions, and marks the sources that hold one.
+- Rejected suggestions now look and work the same everywhere on the Review page.
+- Rejection reasons on the Review page are written in plain words.
+- Rejected suggestions that need extracting again now carry the Re-extract button.
+- When a name matches two characters, the Review page shows enough of each to tell them apart.
+
+## 1.6.18 — 2026-12-04
+
+- Review no longer asks you to discard unsaved changes after you add or discard suggestions, or re-extract a source. Leaving Review asks only when an identity choice is unsaved or an edit could not be stored.
+
+## 1.6.17 — 2026-12-04
+
+- A later piece of a chat import now adds to the character, relationship, world and tone memories earlier pieces saved instead of creating a second one, even when it calls someone by first name, and for world and tone memories still in Review. A first name two of those characters share is left for you to choose.
+- A later piece can now continue or close a thread any earlier piece opened. A new thread that depends only on a dropped event is dropped too; you can still recover it in Review.
+- An event from a chat import now links the characters who take part in it and keeps one link to its message.
+- The built-in extraction prompt now saves one event for each moment that changes something, no character memory for someone who appears only once, a character's claim about someone as the speaker's belief unless the narration confirms it, and memories from before the story as backstory. Reset a copied prompt to get these changes.
+- A doubled full stop in memory text is now made single.
+
+## 1.6.16 — 2026-12-03
+
+- Keywords from extraction are saved as generated, so the Vault no longer labels them "Added manually", and keywords you typed stay manual after a later import.
+- A memory that many import pieces update no longer fails to save when its keywords pass 30.
+- A memory is found by its own keywords instead of up to 30 words from its text, so ordinary words in a chat no longer recall it; one with no keywords gets a few from its text. The memory index rebuilds once after the update.
+- One ordinary word, or a word on many memories such as a main character's name, no longer recalls a memory by itself; it takes a second uncommon keyword or a name. A keyword phrase that appears whole in the chat, such as "music box", counts as a full match.
+- A character's name alone recalls that character's own memory instead of every memory that mentions the name, and a word is no longer treated as a name just because it starts with a capital letter.
+
+## 1.6.15 — 2026-12-02
+
+- The Memory Vault has a Timeline view: memories laid out in the order they were added, or by story date.
+
+## 1.6.14 — 2026-12-01
+
+- Sources, Chat Messages now lists messages hidden from the AI, such as the ones a chat hides after summarising them. Messages you hid yourself are listed apart, one row for each unbroken run of them, marked "Hidden from AI" and not ticked, and Import all new and auto-import leave them out. A Hidden messages button lists those runs and shows them to the AI again, one run or the ticked ones at a time. A branch's message piece shows as already saved when another chat of its conversation holds memories of all its messages, none of them is hidden by hand there now, and none is long enough to be split into parts. A part of a split message doesn't show as saved this way either. Pieces imported earlier around such hidden messages may show as changed and be read once more.
+- In the Hidden messages window, each row now opens to show who sent each message and what it says. Show full text reads a cut message whole. Rows start closed.
+
 ## 1.6.13 — 2026-11-28
 
 - In Sources, filtering Chat Messages to a branch now also lists the imported pieces from a parent chat whose messages are hidden in that branch. You can extract them again or delete them from there. A piece that skips messages now names only the message numbers it holds in its title, such as "messages 1-4, 9-12". The count and range on its row still run from its first message to its last.

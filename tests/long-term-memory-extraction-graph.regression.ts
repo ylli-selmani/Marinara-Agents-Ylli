@@ -44,7 +44,11 @@ async function main() {
   );
   const { ltmNoteIdSchema } =
     await import("../packages/long-term-memory/src/engine/packages/shared/src/features/agents/long-term-memory/schema.ts");
-  const { DEFAULT_LTM_EXTRACTION_PROMPT_CONVERSATION } =
+  const {
+    DEFAULT_LTM_EXTRACTION_PROMPT_CONVERSATION,
+    DEFAULT_LTM_EXTRACTION_PROMPT_GAME,
+    DEFAULT_LTM_STREAM_DESCRIPTIONS_BY_MODE,
+  } =
     await import("../packages/long-term-memory/src/engine/packages/shared/src/features/agents/long-term-memory/constants.ts");
 
   const timestamp = "2026-07-21T00:00:00.000Z";
@@ -459,6 +463,190 @@ async function main() {
   assert.equal(rawInvalidTimelineDrop?.recoveryCandidate?.text, flatSummaryTimeline.text);
   assert.equal(rawInvalidTimelineDrop?.recoveryCandidate?.sourceHash, flatSummaryTimeline.sourceHash);
   assert.deepEqual(rawInvalidTimelineDrop?.recoveryCandidate?.evidence, flatSummaryTimeline.evidence);
+
+  // Issue #2605: a thread whose only event was dropped is dropped with it. A thread with another kept event, or one
+  // that updates an existing thread, stays without the dropped link.
+  const droppedArgument = unit(chat, {
+    bucket: "timeline_event",
+    subjectId: "argument_strained_trust",
+    sectionKey: "facts",
+    text: "Alice and Rowan argued, straining their trust.",
+    links: [{ target: chat.id, relation: "extracted_from" }],
+  });
+  const keptLesson = unit(chat, {
+    bucket: "timeline_event",
+    subjectId: "mara_learned_script",
+    sectionKey: "event",
+    text: "Mara learned the observatory script.",
+    links: [{ target: chat.id, relation: "extracted_from" }],
+  });
+  const threadOn = (subjectId: string, targets: string[]) =>
+    unit(chat, {
+      bucket: "thread",
+      subjectId,
+      sectionKey: "summary",
+      text: "Whether Alice and Rowan can trust each other again after the argument.",
+      links: targets.map((target) => ({ target, relation: "evidenced_by" as const })),
+    });
+  const orphanThread = threadOn("alice_rowan_trust", ["timeline_argument_strained_trust"]);
+  const backedThread = threadOn("observatory_trust", [
+    "timeline_argument_strained_trust",
+    "timeline_mara_learned_script",
+  ]);
+  const listedThread = threadOn("listed_trust", ["timeline_argument_strained_trust"]);
+  const savedEventThread = threadOn("saved_trust", ["timeline_argument_strained_trust", "timeline_saved_quarrel"]);
+  const dependentThreads = validateLtmEvidenceUnits({
+    units: [droppedArgument, keptLesson, orphanThread, backedThread, listedThread, savedEventThread],
+    sourceText: chat.sections.source.text,
+    sourceNote: chat,
+    existingNotes: [
+      { id: "thread_listed_trust", type: "thread", sections: {} } as any,
+      { id: "timeline_saved_quarrel", type: "timeline_event", sections: {} } as any,
+    ],
+    expectedSourceHash: sourceHashForLtmSourceNote(chat),
+  });
+  assert.deepEqual(
+    dependentThreads.keptUnits.map((kept: any) => kept.subjectId),
+    ["mara_learned_script", "observatory_trust", "listed_trust", "saved_trust"],
+  );
+  const orphanDrop = dependentThreads.droppedCandidates.find((dropped: any) => dropped.index === 2);
+  assert.equal(orphanDrop?.validatorCode, "thread_event_dropped");
+  assert.equal(orphanDrop?.recoveryCandidate?.text, orphanThread.text);
+  assert.ok(
+    dependentThreads.diagnostics.some(
+      (diagnostic: any) =>
+        diagnostic.severity === "error" &&
+        diagnostic.noteId === "thread_alice_rowan_trust" &&
+        diagnostic.details?.validatorCode === "thread_event_dropped",
+    ),
+  );
+  assert.deepEqual(dependentThreads.keptUnits.find((kept: any) => kept.subjectId === "observatory_trust")?.links, [
+    { target: "timeline_mara_learned_script", relation: "evidenced_by" },
+  ]);
+  assert.deepEqual(dependentThreads.keptUnits.find((kept: any) => kept.subjectId === "listed_trust")?.links, []);
+
+  // Issue #2605: an event links a character an earlier piece saved with involves, and keeps one source link when the
+  // provider repeats it with an aspect. Only an event's involves link may target a listed character.
+  const listedCharacter = "char_mira_vale";
+  const participantEvent = (links: any[]) =>
+    unit(chat, {
+      bucket: "timeline_event",
+      subjectId: "mara_learned_from_mira",
+      sectionKey: "event",
+      text: "Mara learned the observatory script from Mira.",
+      links,
+    });
+  const compileWithParticipants = (units: ReturnType<typeof unit>[], existingNotes: any[] = []) =>
+    compileEvidenceUnitExtraction({
+      unitResponse: { summary: "Extraction graph regression", units },
+      providerCandidates: units.length,
+      sourceText: chat.sections.source.text,
+      sourceNote: chat,
+      existingNotes,
+      scope: {} as any,
+      modes: ["roleplay"],
+      mode: "roleplay",
+      sourceHash: sourceHashForLtmSourceNote(chat),
+      skipStructuredBackfill: true,
+      participantTargets: new Set([listedCharacter]),
+    });
+  const participantCompile = compileWithParticipants([
+    participantEvent([
+      { target: chat.id, relation: "extracted_from", aspect: "lesson" },
+      { target: chat.id, relation: "extracted_from" },
+      { target: listedCharacter, relation: "involves" },
+      { target: listedCharacter, relation: "affects_character" },
+      { target: "char_unlisted_stranger", relation: "involves" },
+    ]),
+    unit(chat, {
+      bucket: "world_fact",
+      subjectId: "observatory_script",
+      sectionKey: "facts",
+      text: "The observatory script is guarded.",
+      links: [{ target: listedCharacter, relation: "involves" }],
+    }),
+  ]);
+  const participantCreate = participantCompile.compiledResponse.mutations.find(
+    (mutation: any) =>
+      mutation.kind === "create_note" && mutation.note.id.startsWith("timeline_mara_learned_from_mira"),
+  );
+  const participantNote = participantCreate?.note;
+  assert.ok(participantNote, "the event with a listed participant compiles");
+  assert.equal(participantNote.links.filter((link: any) => link.relation === "extracted_from").length, 1);
+  assert.deepEqual(
+    participantNote.links.filter((link: any) => link.target.startsWith("char_")),
+    [{ target: listedCharacter, relation: "involves" }],
+  );
+  // Projection adds the draft's source link, so it must not add a second one next to the kept aspect link.
+  const participantProjection = projectLtmDraftMutationGroup({
+    existing: null,
+    mutations: [participantCreate],
+    context: {
+      source: { sourceNoteId: chat.id, sourceHash: sourceHashForLtmSourceNote(chat) },
+      scope: {},
+      modes: ["roleplay"],
+    },
+    timestamp,
+  });
+  assert.equal(
+    participantProjection.after.links.filter((link: any) => link.relation === "extracted_from").length,
+    1,
+    "the projected event keeps one source link",
+  );
+  // An involves link from a unit that is not an event (here the world fact) is removed like any unknown target.
+  for (const rejected of [
+    { target: listedCharacter, relation: "affects_character" },
+    { target: "char_unlisted_stranger", relation: "involves" },
+  ])
+    assert.ok(
+      participantCompile.diagnostics.some(
+        (diagnostic: any) =>
+          diagnostic.code === "unknown_link_target" &&
+          diagnostic.details?.linkTarget === rejected.target &&
+          diagnostic.details?.linkRelation === rejected.relation,
+      ),
+      `${rejected.relation} to ${rejected.target} is removed`,
+    );
+  // A saved event already linked to the source with an aspect gets no second source link.
+  const savedParticipantEvent = {
+    ...participantNote,
+    id: "timeline_mara_learned_from_mira",
+    links: [{ target: chat.id, relation: "extracted_from", aspect: "lesson" }],
+  };
+  const savedParticipantCompile = compileLtmEvidenceUnits({
+    units: [
+      participantEvent([
+        { target: chat.id, relation: "extracted_from" },
+        { target: listedCharacter, relation: "involves" },
+      ]),
+    ],
+    existingNotes: [savedParticipantEvent],
+    scope: {},
+    modes: ["roleplay"],
+    mode: "roleplay",
+  });
+  const savedParticipantLinks = savedParticipantCompile.mutations
+    .filter((mutation: any) => mutation.kind === "add_link" && mutation.noteId === savedParticipantEvent.id)
+    .map((mutation: any) => mutation.link);
+  assert.deepEqual(savedParticipantLinks, [{ target: listedCharacter, relation: "involves" }]);
+  // The prompt offers listed character ids as involves targets only when an earlier piece listed characters.
+  const participantPrompt = (characters: any[]) =>
+    String(
+      evidenceUnitMessages({
+        sourceNote: chat,
+        sourceText: chat.sections.source.text,
+        scope: {},
+        modes: ["roleplay"],
+        sourceHash: sourceHashForLtmSourceNote(chat),
+        mode: "roleplay",
+        resolveSubjectNames: true,
+        previousPiece: { tail: "", events: [], threads: [], characters, relationships: [] },
+      } as any)[0]?.content,
+    );
+  const listedRule = "a character listed under previousPiece.characters by its listed id";
+  assert.ok(participantPrompt([{ id: listedCharacter, title: "Mira Vale" }]).includes(listedRule));
+  assert.ok(!participantPrompt([]).includes(listedRule));
+  assert.ok(participantPrompt([]).includes("with involves (target char_<that unit's subjectId>)"));
 
   const relationshipWithEvent = compile(chat, [
     unit(chat, {
@@ -2457,7 +2645,7 @@ async function main() {
     );
   }
   // Chat messages are remembered as story: a transcript source says so in the request and gets the transcript rule,
-  // while a summary keeps the prose "every beat" rule and no transcript kind.
+  // while a summary keeps the prose "every state-changing beat" rule and no transcript kind.
   const transcript = sourceNote(
     "source_transcript_graph_regression",
     { kind: "chat_transcript", sourceId: "chat-a", entryId: "piece-a" },
@@ -2485,12 +2673,99 @@ async function main() {
     assert.match(transcriptSystem, /For chat_transcript:\n- Raw messages hold many small actions/);
     assert.match(
       transcriptSystem,
-      /For prose_summary:\n- A prose summary is already a selection of what mattered: account for every narrated beat/,
-      "a summary keeps the every-beat rule",
+      /For prose_summary:\n- A prose summary is already a selection of what mattered: account for every beat it contains that changes a state, a relationship, or a plan/,
+      "a summary keeps the every-beat rule, for beats that change a state, a relationship or a plan",
     );
+    // One event holds the small actions of one scene; separate scenes stay separate events.
+    assert.match(transcriptSystem, /keep the small actions and lines of one scene that lead to it inside that event/);
+    assert.match(
+      transcriptSystem,
+      /Keep beats of different scenes separate; never merge separate scenes into one event/,
+    );
+    assert.doesNotMatch(transcriptSystem, /anything said or done that a character would remember/);
+    // A walk-on gets no character memory, in the prompt contract and the stream description.
+    assert.match(
+      transcriptSystem,
+      /only for a character who recurs or matters to a main character; a walk-on who appears once gets no character_fact/,
+    );
+    // Reference sources (cards, lorebooks) keep their character facts: the walk-on limit names summaries and chats.
+    assert.match(
+      transcriptPayload.streamDescriptions.character_fact,
+      /from a summary or chat, only for a character who recurs or matters to a main character, not a walk-on/,
+    );
+    assert.match(transcriptSystem, /Omit beats that change nothing/);
+    assert.match(
+      transcriptSystem,
+      /For prose summaries, cover every beat that changes a state, a relationship, or a plan/,
+    );
+    assert.doesNotMatch(transcriptSystem, /prioritize beat coverage as for structured bullets/);
+    assert.match(
+      transcriptSystem,
+      /- timeline_event: specific past beat that changes a state, a relationship, or a plan/,
+    );
+    // The game descriptions carry the same event and walk-on rules.
+    assert.match(
+      DEFAULT_LTM_STREAM_DESCRIPTIONS_BY_MODE.game.timeline_event!,
+      /changes a state, relationship, or plan/,
+    );
+    assert.match(
+      DEFAULT_LTM_STREAM_DESCRIPTIONS_BY_MODE.game.character_fact!,
+      /from a session transcript, only for a character who recurs or matters to a main character, not a walk-on/,
+    );
+    // A character's claim about someone else is the speaker's belief, in the roleplay and game prompts and descriptions.
+    // Scoped to summaries and chats in roleplay, so a character card's own facts are not turned into beliefs.
+    assert.match(
+      transcriptSystem,
+      /- In a summary or chat, what a character says about someone else is the speaker's claim, not a fact about that person, unless the narration confirms it/,
+    );
+    for (const prompt of [transcriptSystem, DEFAULT_LTM_EXTRACTION_PROMPT_GAME]) {
+      assert.match(prompt, /record it as the speaker's belief in a character_fact with the speaker in subjectNames/);
+      // A walk-on gets no character memory for a claim either, and a claim that changed the story is still an event.
+      assert.match(prompt, /the speaker is not a walk-on[^"]*a walk-on's claim stays in the event where it was said/);
+      assert.match(
+        prompt,
+        /Never let an unconfirmed claim replace or contradict a narrated fact on the other person's memory/,
+      );
+      assert.match(prompt, /If saying it changed the story, the telling is still a timeline_event/);
+    }
+    assert.match(DEFAULT_LTM_EXTRACTION_PROMPT_GAME, /What a character says about someone else is the speaker's claim/);
+    const claimDescription =
+      /a character's claim about someone else is the speaker's belief unless the narration confirms it; an unconfirmed claim never goes on that person's memory/;
+    assert.match(transcriptPayload.streamDescriptions.character_fact, claimDescription);
+    assert.match(DEFAULT_LTM_STREAM_DESCRIPTIONS_BY_MODE.game.character_fact!, claimDescription);
+    // Something from before the story began is backstory (a static character_fact), not an event beside the
+    // current scenes, in the roleplay and game prompts and their timeline_event descriptions.
+    assert.match(
+      transcriptSystem,
+      /- In a summary or chat, anything from before the story began that a character remembers or tells about their own life, or that the narration recalls about their life, is that character's backstory: record it as a static character_fact for that character, not a timeline_event/,
+    );
+    assert.match(transcriptSystem, /An account of someone else's past is a claim, as above/);
+    // A lorebook's historical event stays a timeline_event: the contract's exclusion names summaries and chats.
+    assert.match(
+      transcriptSystem,
+      /subjectId names the event\. From a summary or chat, not something from before the story began/,
+    );
+    assert.match(
+      DEFAULT_LTM_EXTRACTION_PROMPT_GAME,
+      /- Backstory \(anything from before the story began[^)]*\) → static character_fact with sectionKey "facts", not timeline_event/,
+    );
+    for (const prompt of [transcriptSystem, DEFAULT_LTM_EXTRACTION_PROMPT_GAME]) {
+      // A walk-on still gets no character memory, a past bond stays a relationship, and a telling that changed the
+      // story is still an event.
+      assert.match(prompt, /A walk-on's backstory gets no character_fact/);
+      assert.match(prompt, /A past bond between two characters stays relationship_state/);
+      assert.match(
+        prompt,
+        /If telling it changed the story, the telling is still a timeline_event; the remembered past stays in the character_fact/,
+      );
+    }
+    const backstoryDescription =
+      /not something from before the story began, which is the character's backstory \(character_fact\)/;
+    assert.match(transcriptPayload.streamDescriptions.timeline_event, backstoryDescription);
+    assert.match(DEFAULT_LTM_STREAM_DESCRIPTIONS_BY_MODE.game.timeline_event!, backstoryDescription);
     assert.match(transcriptSystem, /For chat transcripts, prefer fewer, outcome-level events over beat coverage/);
     assert.match(transcriptPayload.unitFields.title, /^required short memory label/);
-    assert.match(transcriptPayload.streamDescriptions.timeline_event, /story-changing/);
+    assert.match(transcriptPayload.streamDescriptions.timeline_event, /changes a state, relationship, or plan/);
     assert.match(transcriptPayload.streamDescriptions.timeline_event, /not the live current scene/);
     // A single object is never a world memory: the prompt contract and the roleplay stream description both say so.
     assert.match(
@@ -4601,6 +4876,279 @@ async function main() {
       }),
     (error: any) => error.code === "subject_identity_mismatch",
   );
+
+  {
+    // Extracted keywords are generated; only keywords the user typed are manual.
+    const keywordContext = {
+      source: { sourceNoteId: chat.id, sourceHash: sourceHashForLtmSourceNote(chat) },
+      scope: {},
+      modes: ["roleplay" as const],
+    };
+    const keywordUnit = (keywords: string[]) => ({
+      ...unit(chat, {
+        bucket: "character_fact",
+        subjectId: "mara",
+        sectionKey: "abilities",
+        text: "Mara learned the observatory script.",
+        claimKind: "static",
+        subjectNames: ["Mara"],
+      }),
+      keywords,
+    });
+    const keywordKeys = (keywords: string[]) => keywords.map((keyword) => keyword.toLowerCase());
+    const created = compileLtmEvidenceUnits({
+      units: [keywordUnit(["observatory script", "brass gate"])],
+      existingNotes: [],
+      scope: {},
+      modes: ["roleplay"],
+    }).mutations.find((mutation: any) => mutation.kind === "create_note") as any;
+    assert.ok(created, "an extracted unit for a new subject must create a note");
+    assert.deepEqual(created.note.manualKeywords, [], "a compiled note must mark its keywords as generated");
+    const createdNote = projectLtmDraftMutationGroup({
+      existing: null,
+      mutations: [created],
+      context: keywordContext,
+      timestamp,
+    }).after;
+    assert.ok(keywordKeys(createdNote.keywords).includes("observatory script"));
+    assert.ok(keywordKeys(createdNote.keywords).includes("brass gate"));
+    assert.deepEqual(createdNote.manualKeywords, [], "a projected new note must keep extracted keywords generated");
+
+    const dataDir = await mkdtemp(join(tmpdir(), "marinara-ltm-generated-keywords-"));
+    const releaseHost = configurePackageRuntime({
+      isDebugAgentsEnabled: () => false,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      dataDir,
+      resources: { listCharacters: async () => [], listPersonas: async () => [], listLorebooks: async () => [] },
+      persistence: { getChat: async () => null, listChats: async () => [], updateChatMetadata: async () => {} },
+    });
+    try {
+      const storage = new LongTermMemoryStorage(join(dataDir, "long-term-memory"));
+      await storage.createNote({ ...createdNote, scope: { characterIds: ["mara"] } } as never);
+      const saved = (await storage.getNote(createdNote.id))!;
+      assert.deepEqual(saved.keywords, createdNote.keywords, "a saved compiled note must keep its generated keywords");
+      assert.deepEqual(saved.manualKeywords, [], "a saved compiled note must not mark extracted keywords manual");
+    } finally {
+      releaseHost();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+
+    // A later extraction stacks on a note whose "Moon Door" keyword the user typed.
+    const typedNote = { ...createdNote, keywords: ["observatory script"], manualKeywords: ["Moon Door"] };
+    const stackedCreate = projectLtmDraftMutationGroup({
+      existing: typedNote,
+      mutations: [
+        compileLtmEvidenceUnits({
+          units: [keywordUnit(["moon door", "cobalt ledger"])],
+          existingNotes: [],
+          scope: {},
+          modes: ["roleplay"],
+        }).mutations.find((mutation: any) => mutation.kind === "create_note"),
+      ],
+      context: keywordContext,
+      timestamp,
+    }).after;
+    assert.deepEqual(stackedCreate.manualKeywords, ["Moon Door"], "a stacked draft must keep the typed keyword manual");
+    assert.ok(keywordKeys(stackedCreate.keywords).includes("cobalt ledger"));
+    assert.ok(!keywordKeys(stackedCreate.manualKeywords).includes("cobalt ledger"));
+    assert.ok(
+      !keywordKeys(stackedCreate.keywords).includes("moon door"),
+      "a stacked draft must not copy a typed keyword into the generated list",
+    );
+
+    const keywordUpdate = (existing: any) => {
+      const mutations = compileLtmEvidenceUnits({
+        units: [keywordUnit(["moon door", "cobalt ledger"])],
+        existingNotes: [existing],
+        scope: {},
+        modes: ["roleplay"],
+      }).mutations.filter((mutation: any) => mutation.kind === "set_keywords");
+      assert.equal(mutations.length, 1, "an extraction for an existing note must add its keywords");
+      return projectLtmDraftMutationGroup({ existing, mutations, context: keywordContext, timestamp });
+    };
+    const stackedUpdate = keywordUpdate(typedNote).after;
+    assert.deepEqual(
+      stackedUpdate.manualKeywords,
+      ["Moon Door"],
+      "a keyword update must keep the typed keyword manual",
+    );
+    assert.ok(keywordKeys(stackedUpdate.keywords).includes("cobalt ledger"));
+    assert.ok(
+      !keywordKeys(stackedUpdate.keywords).includes("moon door"),
+      "a typed keyword must not be copied into the generated list",
+    );
+
+    // A note saved before origin tracking keeps its keywords manual; the new ones are generated.
+    const {
+      manualKeywords: _manual,
+      suppressedKeywords: _suppressed,
+      ...legacyNote
+    } = {
+      ...createdNote,
+      keywords: ["Moon Door", "observatory script"],
+    };
+    const legacyUpdate = keywordUpdate(legacyNote);
+    assert.deepEqual(legacyUpdate.after.manualKeywords, ["Moon Door", "observatory script"]);
+    assert.deepEqual(keywordKeys(legacyUpdate.after.keywords), ["cobalt ledger"]);
+    const legacyChange = legacyUpdate.mutations[0]!.changes[0]!;
+    assert.equal(legacyChange.before, "Moon Door, observatory script");
+    assert.ok(legacyChange.after.includes("Moon Door") && legacyChange.after.includes("cobalt ledger"));
+
+    // Six pieces stack on one memory, each adding 6 keywords: every piece saves and the memory keeps 30 keywords,
+    // the typed one first, then its own generated ones, then the new ones in arrival order.
+    // Extraction folds digits out of keywords, so the fixture keywords are word pairs.
+    const pairKeywords = ["amber", "birch", "cedar", "dune", "ember", "frost"].flatMap((first) =>
+      ["arch", "bell", "coil", "drum", "edge", "fern"].map((second) => `${first} ${second}`),
+    );
+    let stacked: any = typedNote;
+    for (let piece = 0; piece < 6; piece += 1) {
+      const create = compileLtmEvidenceUnits({
+        units: [keywordUnit(pairKeywords.slice(piece * 6, piece * 6 + 6))],
+        existingNotes: [],
+        scope: {},
+        modes: ["roleplay"],
+      }).mutations.find((mutation: any) => mutation.kind === "create_note");
+      stacked = projectLtmDraftMutationGroup({
+        existing: stacked,
+        mutations: [create],
+        context: keywordContext,
+        timestamp,
+      }).after;
+    }
+    assert.deepEqual(stacked.manualKeywords, ["Moon Door"], "stacked pieces must keep the typed keyword");
+    assert.equal(stacked.keywords.length, 29, "stacked pieces must trim generated keywords to the 30-keyword limit");
+    assert.equal(stacked.keywords[0], "observatory script", "the memory's own generated keywords must stay first");
+    assert.ok(keywordKeys(stacked.keywords).includes("amber arch"));
+    assert.ok(!keywordKeys(stacked.keywords).includes("frost fern"), "the newest keywords are the ones trimmed");
+
+    // A keyword update on a memory with many typed keywords keeps every typed one and stays within the limit.
+    const typedHeavy = {
+      ...createdNote,
+      keywords: pairKeywords.slice(0, 25),
+      manualKeywords: ["Moon Door", "Sun Gate", "Star Well", "Tide Bell", "Ash Road"],
+    };
+    const typedHeavyUpdate = keywordUpdate(typedHeavy).after;
+    assert.deepEqual(typedHeavyUpdate.manualKeywords, typedHeavy.manualKeywords);
+    assert.equal(
+      typedHeavyUpdate.keywords.length + typedHeavyUpdate.manualKeywords.length,
+      30,
+      "a keyword update must not take a memory past 30 keywords",
+    );
+
+    // A memory already past 30 in all keeps every stored keyword; only new ones are left out.
+    const crowded = {
+      ...createdNote,
+      keywords: pairKeywords.slice(0, 20),
+      manualKeywords: ["gold", "iron", "jade", "lime", "mist"].flatMap((first) =>
+        ["gate", "hall", "isle", "keep", "lake"].map((second) => `${first} ${second}`),
+      ),
+    };
+    const crowdedStack = projectLtmDraftMutationGroup({
+      existing: crowded,
+      mutations: [
+        compileLtmEvidenceUnits({
+          units: [keywordUnit(["cobalt ledger"])],
+          existingNotes: [],
+          scope: {},
+          modes: ["roleplay"],
+        }).mutations.find((mutation: any) => mutation.kind === "create_note"),
+      ],
+      context: keywordContext,
+      timestamp,
+    }).after;
+    assert.deepEqual(crowdedStack.keywords, crowded.keywords, "a stacked piece must not drop stored keywords");
+    assert.deepEqual(crowdedStack.manualKeywords, crowded.manualKeywords);
+
+    // Removed keywords stay listed but do not take room from new ones.
+    const withRemoved = { ...typedHeavy, suppressedKeywords: pairKeywords.slice(0, 3) };
+    const [removedBase] = compileLtmEvidenceUnits({
+      units: [keywordUnit(["cobalt ledger"])],
+      existingNotes: [withRemoved],
+      scope: {},
+      modes: ["roleplay"],
+    }).mutations.filter((mutation: any) => mutation.kind === "set_keywords");
+    const withRemovedUpdate = projectLtmDraftMutationGroup({
+      existing: withRemoved,
+      mutations: [{ ...removedBase, keywords: pairKeywords.slice(25, 29) }],
+      context: keywordContext,
+      timestamp,
+    }).after;
+    assert.deepEqual(withRemovedUpdate.keywords, pairKeywords.slice(0, 28), "removed keywords must not count");
+    const withRemovedTyped = { ...typedHeavy, suppressedKeywords: typedHeavy.manualKeywords.slice(0, 3) };
+    const withRemovedTypedUpdate = projectLtmDraftMutationGroup({
+      existing: withRemovedTyped,
+      mutations: [{ ...removedBase, keywords: pairKeywords.slice(25, 29) }],
+      context: keywordContext,
+      timestamp,
+    }).after;
+    assert.deepEqual(
+      withRemovedTypedUpdate.keywords,
+      pairKeywords.slice(0, 28),
+      "removed typed keywords must not count either",
+    );
+    // A stacked piece's removals past the 30-entry list are not counted, so no keyword they hide comes back.
+    const fullyRemoved = {
+      ...typedHeavy,
+      suppressedKeywords: ["gold", "iron", "jade", "lime", "mist"].flatMap((first) =>
+        ["gate", "hall", "isle", "keep", "lake", "moor"].map((second) => `${first} ${second}`),
+      ),
+    };
+    const removalCreate = compileLtmEvidenceUnits({
+      units: [keywordUnit(pairKeywords.slice(25, 28))],
+      existingNotes: [],
+      scope: {},
+      modes: ["roleplay"],
+    }).mutations.find((mutation: any) => mutation.kind === "create_note");
+    const fullyRemovedStack = projectLtmDraftMutationGroup({
+      existing: fullyRemoved,
+      mutations: [
+        {
+          ...removalCreate,
+          note: { ...removalCreate.note, suppressedKeywords: typedHeavy.manualKeywords.slice(0, 3) },
+        },
+      ],
+      context: keywordContext,
+      timestamp,
+    }).after;
+    const stillRemoved = new Set(keywordKeys(fullyRemovedStack.suppressedKeywords));
+    assert.ok(
+      keywordKeys([...fullyRemovedStack.manualKeywords, ...fullyRemovedStack.keywords]).filter(
+        (key: string) => !stillRemoved.has(key),
+      ).length <= 30,
+      "removals that are not kept must not make room for new keywords",
+    );
+
+    // A failed projection is logged on the server with its code and note id only.
+    const warnings: unknown[][] = [];
+    const releaseLogHost = configurePackageRuntime({
+      isDebugAgentsEnabled: () => false,
+      logger: { debug() {}, info() {}, warn: (...args: unknown[]) => warnings.push(args), error() {} },
+      dataDir: tmpdir(),
+      resources: { listCharacters: async () => [], listPersonas: async () => [], listLorebooks: async () => [] },
+      persistence: { getChat: async () => null, listChats: async () => [], updateChatMetadata: async () => {} },
+    });
+    try {
+      const [orphanUpdate] = compileLtmEvidenceUnits({
+        units: [keywordUnit(["cobalt ledger"])],
+        existingNotes: [typedNote],
+        scope: {},
+        modes: ["roleplay"],
+      }).mutations.filter((mutation: any) => mutation.kind === "set_keywords");
+      assert.throws(
+        () =>
+          projectLtmDraftMutationGroup({
+            existing: null,
+            mutations: [orphanUpdate],
+            context: keywordContext,
+            timestamp,
+          }),
+        (error: any) => error.code === "missing_target",
+      );
+      assert.deepEqual(warnings, [["[ltm] Draft projection failed for %s: %s", typedNote.id, "missing_target"]]);
+    } finally {
+      releaseLogHost();
+    }
+  }
 
   process.stdout.write(
     "Long-Term Memory extraction graph regression: static grounding, change linkage, relationship causes, and source-link normalization passed\n",

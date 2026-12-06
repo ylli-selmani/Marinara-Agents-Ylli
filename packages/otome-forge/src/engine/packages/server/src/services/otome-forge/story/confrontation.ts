@@ -64,6 +64,7 @@ import {
   CONFRONTATION_HIS_MAX,
   CONFRONTATION_OPENING_MAX,
   type ConfrontationReply,
+  segmentIndex,
 } from "./replies.js";
 
 const LABEL_MAX = 200;
@@ -153,7 +154,10 @@ export interface SegmentLists {
   thoughts(raw: unknown[], counts: Map<string, number>): string;
   /** The list without masked love interests' thought lines, and where an index into it moves (beats.ts withoutMaskedThoughts). */
   unmask(raw: unknown): { segments: unknown; at(index: unknown): unknown };
-  /** 0.34.0: the protagonist's own line as shown: without Emotion cues while they are on (beats.ts withoutCues). */
+  /**
+   * 0.34.0: the protagonist's own line as shown: without its cues while the world's Emotion cues or (#2585) Sound cues
+   * are on (beats.ts withoutCues).
+   */
   shown?(text: string): string;
 }
 
@@ -323,9 +327,10 @@ export function normalizeConfrontationReply(
   };
   const cg = record(reply.cg);
   // 0.50.0: the scene writer only marks the key image; its prompt is written from the scene (S/art/cg-writer.ts).
-  // Only a mark with the segment it opens on is one: an empty {} or [] is no key image, and pays for nothing.
+  // Only a mark with the segment it opens on is one: an empty {} or [], or an `at` of null, is no key image, and
+  // pays for nothing.
   const at =
-    reply.cg && typeof reply.cg === "object" && !Array.isArray(reply.cg) && Number.isInteger(Number(cg.at))
+    reply.cg && typeof reply.cg === "object" && !Array.isArray(reply.cg) && Number.isInteger(segmentIndex(cg.at))
       ? Number(unmaskedOpening.at(cg.at))
       : Number.NaN;
   if (cgOpen && Number.isInteger(at)) {

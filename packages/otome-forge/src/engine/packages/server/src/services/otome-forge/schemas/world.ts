@@ -36,11 +36,14 @@ import {
   type LimitId,
 } from "../../../../../client/src/features/otome-forge/shared/content.js";
 import { DAILY_MESSAGES_MAX, DATE_INVITES_MAX } from "../../../../../client/src/features/otome-forge/shared/home.js";
-import { PaintSchema, field, isRecord, readFields, text, validItems } from "./common.js";
+import { isMemoryTokens } from "../../../../../client/src/features/otome-forge/shared/memory.js";
+import { PaintSchema, ProviderFailureSchema, field, isRecord, readFields, text, validItems } from "./common.js";
 
 export const DEFAULT_LANGUAGE = "English";
 export const LANGUAGE_MAX = 60;
 const CONNECTION_ID_MAX = 200;
+/** #2637: the most Engine lorebooks one story may use. */
+export const LOREBOOKS_MAX = 100;
 
 // ── Request input (POST /runs, POST /runs/:run/settings): strict, a bad value is a 400 ──
 
@@ -58,6 +61,12 @@ export const ContentSchema: ZodType<ContentSettings> = z.object({
     .max(CUSTOM_LIMITS_MAX),
   mcRole: z.enum(MC_ROLES).optional(),
 });
+
+/**
+ * #2637: the Engine lorebooks a story uses, by id, in the order picked. Past LOREBOOKS_MAX the first ones are kept, so
+ * ticking more never fails the setup or the Settings save.
+ */
+export const LorebookIdsSchema = z.array(z.string().min(1).max(200)).transform((ids) => ids.slice(0, LOREBOOKS_MAX));
 
 /**
  * The world's connections: narration is required; an empty job falls back to narration (normalizeConnections). An
@@ -91,6 +100,7 @@ const ForgeStepSchema: ZodType<ForgeStep> = z.object({
   id: z.string().min(1).max(80),
   state: z.enum(["pending", "running", "done", "failed", "waiting-consent"]),
   error: z.string().optional(),
+  provider: ProviderFailureSchema.optional(),
   paid: z.boolean().optional(),
 });
 
@@ -222,6 +232,7 @@ export function normalizeWorld(data: unknown): World {
       openingSituation: z.string(),
       writingStyle: z.string().optional(),
       bannedPhrases: z.string().optional(),
+      lorebookIds: LorebookIdsSchema.optional(),
       content: normalizeContent,
       images: normalizeImages,
       connections: normalizeConnections,
@@ -238,6 +249,8 @@ export function normalizeWorld(data: unknown): World {
       friendInvites: z.number().int().min(0).max(DATE_INVITES_MAX).optional(),
       friendWeekly: PhoneDailySchema.optional(),
       friendInviteWeekly: PhoneDailySchema.optional(),
+      // #2571: a stored size that is none of the five reads as absent, so the story has the default.
+      memoryTokens: z.number().refine(isMemoryTokens).optional(),
     },
     defaultWorld,
     isRecord(data) ? data : undefined,

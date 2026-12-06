@@ -1,5 +1,6 @@
 // ──────────────────────────────────────────────
-// Otome Forge: the Engine's connections, characters and personas, for setup and Settings (Story Writer's pattern)
+// Otome Forge: the Engine's connections, characters, personas and lorebooks, for setup and Settings (Story Writer's
+// pattern)
 // ──────────────────────────────────────────────
 // Rows are read defensively: the Engine stores flags as "true"/"false" strings, and older routes return arrays where
 // newer ones page. Characters are paged until `hasMore` clears.
@@ -49,6 +50,7 @@ export const engineResourceKeys = {
   characters: ["otome-forge", "engine", "characters"] as const,
   personas: ["otome-forge", "engine", "personas"] as const,
   backgrounds: ["otome-forge", "engine", "backgrounds"] as const,
+  lorebooks: ["otome-forge", "engine", "lorebooks"] as const,
 };
 
 function isRecord(value: unknown): value is Row {
@@ -215,11 +217,13 @@ function toConnectionLists(rows: Row[]): ConnectionLists {
   return lists;
 }
 
+const fetchConnections = async () => rowsOf(await api.get<unknown>("/connections"));
+
 /** Text connections (for the story's jobs), image connections and music connections. */
 export function useConnections() {
   const query = useQuery({
     queryKey: engineResourceKeys.connections,
-    queryFn: async () => rowsOf(await api.get<unknown>("/connections")),
+    queryFn: fetchConnections,
     staleTime: STALE_TIME,
     select: toConnectionLists,
   });
@@ -227,6 +231,27 @@ export function useConnections() {
     ...(query.data ?? NO_CONNECTIONS),
     ...loadState(query),
   };
+}
+
+/** Each text and image connection's name by its id. */
+function connectionNames(rows: Row[]): Record<string, string> {
+  const { text: textConnections, image } = toConnectionLists(rows);
+  return Object.fromEntries([...textConnections, ...image].map(({ id, name }) => [id, name]));
+}
+
+/**
+ * #2594: the text and image connections' names by id, from the list useConnections loads (this asks for nothing), or
+ * undefined until it is here. The caller renders again when it arrives, so a provider failure shown before then names
+ * its connection.
+ */
+export function useConnectionNames(): Readonly<Record<string, string>> | undefined {
+  return useQuery({
+    queryKey: engineResourceKeys.connections,
+    queryFn: fetchConnections,
+    staleTime: STALE_TIME,
+    select: connectionNames,
+    enabled: false,
+  }).data;
 }
 
 /** The Engine's default text connection, else the first one. */
@@ -279,4 +304,36 @@ export function usePersonaOptions() {
     ...loadState(query),
     isSuccess: query.isSuccess,
   };
+}
+
+// ── Lorebooks (#2637) ──
+
+export interface LorebookOption {
+  id: string;
+  name: string;
+  /** Switched on in the Engine: a story skips one that is off. */
+  enabled: boolean;
+}
+
+/** The library's lorebooks by name (the Engine's own hidden ones left out, as Story Writer leaves them). */
+const toLorebooks = (rows: Row[]): LorebookOption[] =>
+  rows
+    .flatMap((row) => {
+      const id = text(row.id);
+      const name = text(row.name).trim();
+      if (!id || !name || row.hiddenFromLibrary === true) return [];
+      return [{ id, name, enabled: row.enabled !== false && row.enabled !== "false" }];
+    })
+    .sort(byName);
+
+const NO_LOREBOOKS: LorebookOption[] = [];
+
+export function useLorebookOptions() {
+  const query = useQuery({
+    queryKey: engineResourceKeys.lorebooks,
+    queryFn: async () => rowsOf(await api.get<unknown>("/lorebooks")),
+    staleTime: STALE_TIME,
+    select: toLorebooks,
+  });
+  return { items: query.data ?? NO_LOREBOOKS, ...loadState(query) };
 }

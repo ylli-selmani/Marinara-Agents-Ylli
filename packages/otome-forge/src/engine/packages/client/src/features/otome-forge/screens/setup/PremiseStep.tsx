@@ -1,6 +1,7 @@
 // ──────────────────────────────────────────────
-// Otome Forge setup, step 1: the premise, the story's language, how it's written, banned phrases and an optional
-// title. "Surprise me" asks the model for a premise (POST /premise/suggest) and can be undone.
+// Otome Forge setup, step 1: the premise, the Engine lorebooks for its world (#2637), the story's language, how it's
+// written, banned phrases and an optional title. "Surprise me" asks the model for a premise (POST /premise/suggest) and
+// can be undone.
 // ──────────────────────────────────────────────
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +9,10 @@ import { Dices, Undo2 } from "lucide-react";
 import { useOtomeApi } from "../../api";
 import { OWN_BANNED_PHRASES_MAX } from "../../shared/banned-phrases";
 import { LANGUAGE_MAX, LANGUAGE_SUGGESTIONS, PREMISE_MAX, TITLE_MAX, type SetupDraft } from "./draft";
-import { TextField } from "./parts";
+import { LorebookPicker, TextField } from "./parts";
+
+/** What `error` holds when there is no connection to ask (any other failure is kept as it was thrown). */
+const NO_CONNECTION = Symbol("no connection");
 
 interface PremiseStepProps {
   draft: SetupDraft;
@@ -21,7 +25,9 @@ export function PremiseStep({ draft, update, connectionId }: PremiseStepProps) {
   const { t } = useTranslation();
   const otome = useOtomeApi();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // #2594: kept as it was thrown and put into words when shown, so a provider failure names its connection once the
+  // connection list is here.
+  const [error, setError] = useState<unknown>(null);
   const [previous, setPrevious] = useState<string | null>(null);
   const id = useId();
   // The premise as it is now, or null once this step has closed (the player moved on, or Start over remounted it), so a
@@ -40,7 +46,7 @@ export function PremiseStep({ draft, update, connectionId }: PremiseStepProps) {
   const surprise = async () => {
     if (busy) return;
     if (!connectionId) {
-      setError(t("ui.otomeForge.errors.noConnection"));
+      setError(NO_CONNECTION);
       return;
     }
     const before = draft.premise;
@@ -50,12 +56,14 @@ export function PremiseStep({ draft, update, connectionId }: PremiseStepProps) {
       const { premise } = await otome.post<{ premise: string }>("/premise/suggest", {
         language: draft.language.trim() || "English",
         connectionId,
+        // #2594: which Settings slot it is, so a provider failure names Story when Planning was left as Story's.
+        job: connectionId === draft.connections.structured ? "structured" : "narration",
       });
       if (livePremise.current !== before) return;
       setPrevious(before);
       update((current) => ({ ...current, premise: premise.slice(0, PREMISE_MAX) }));
     } catch (failure) {
-      setError(otome.errorMessage(failure));
+      setError(failure);
     } finally {
       setBusy(false);
     }
@@ -102,8 +110,16 @@ export function PremiseStep({ draft, update, connectionId }: PremiseStepProps) {
         {t("ui.otomeForge.setup.surpriseHint")}
       </p>
       <div role="status" aria-live="polite" className="of-live">
-        {error ? <p className="of-notice of-notice--error">{error}</p> : null}
+        {error ? (
+          <p className="of-notice of-notice--error">
+            {error === NO_CONNECTION ? t("ui.otomeForge.errors.noConnection") : otome.errorMessage(error)}
+          </p>
+        ) : null}
       </div>
+      <LorebookPicker
+        value={draft.lorebookIds}
+        onChange={(lorebookIds) => update((current) => ({ ...current, lorebookIds }))}
+      />
       <TextField
         label={t("ui.otomeForge.setup.languageLabel")}
         hint={t("ui.otomeForge.setup.languageHint")}

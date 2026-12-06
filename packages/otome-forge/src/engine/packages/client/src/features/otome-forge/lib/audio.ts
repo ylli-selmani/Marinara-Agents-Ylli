@@ -1,6 +1,7 @@
 // ──────────────────────────────────────────────
-// Otome Forge: the pure half of music and voices. Which stock cue stands in for each story cue, who speaks a line (and
-// whether anyone would voice it), and the keys a line's audio is cached and generated under.
+// Otome Forge: the pure half of music, voices and sound cues. Which stock track plays for each story cue, who speaks a
+// line (and whether anyone would voice it), the keys a line's audio is cached and generated under, and (#2585) whether
+// a narration line's sound cue would play and which cues are the same sound.
 // ──────────────────────────────────────────────
 // hooks/use-otome-audio.ts plays them through the Engine's player and voice service; this file has no host access, so
 // the regressions run it as it is.
@@ -22,8 +23,8 @@ import { voiceOf } from "./reader-state";
 export type EngineMusicCue = "home" | "happy" | "bond" | "tense" | "sad";
 
 /**
- * The stock cue for each story cue, while no generated track is ready (plan M2b): roughly one calm and one tense
- * track, from the Engine's own library.
+ * The Engine's stock cue for each story cue (plan M2b). #2636: the Engine picks it from one state's folder, which in
+ * its own library holds one calm and one tense track, so it only stands in when no track fits stockMusic.
  */
 export const ENGINE_MUSIC_CUE: Record<MusicMood, EngineMusicCue> = {
   home: "home",
@@ -33,6 +34,52 @@ export const ENGINE_MUSIC_CUE: Record<MusicMood, EngineMusicCue> = {
   tense: "tense",
   angst: "sad",
 };
+
+/** The Engine's state library (music/<state>/<genre>/<intensity>/<file>), the folders its own modes draw on. */
+const STOCK_STATES = new Set(["exploration", "dialogue", "combat", "travel_rest"]);
+
+/**
+ * A library track's genre and intensity: the two folders after its state folder (music/<state>/<genre>/<intensity>/
+ * <track>), also when that layout sits inside another folder (music/custom/<state>/...). Null for other tags and for
+ * Otome's generated tracks (music/contexts/...).
+ */
+function stockKind(tag: string): { genre: string; intensity: string } | null {
+  const parts = tag.toLowerCase().split(":");
+  if (parts[0] !== "music" || parts[1] === "contexts") return null;
+  const at = parts.findIndex((part, index) => index > 0 && index + 3 < parts.length && STOCK_STATES.has(part));
+  return at < 0 ? null : { genre: parts[at + 1]!, intensity: parts[at + 2]! };
+}
+
+/**
+ * #2636: a stock track for a story cue from the whole state library, as the Engine's modes move between its folders:
+ * any calm track but a horror one for a calm cue, any tense or intense one for "tense". `played` lists the tracks
+ * played in this visit, the newest first. A fitting track not played yet comes first (one at random), then the one
+ * played longest ago, so a cue goes through every fitting track and never repeats the one playing while another
+ * fits; `keep` (the cue did not change) keeps the one playing while it fits. Null when none fits.
+ */
+export function stockMusic(
+  cue: MusicMood,
+  tags: readonly string[],
+  {
+    playing = null,
+    played = [],
+    keep = false,
+  }: { playing?: string | null; played?: readonly string[]; keep?: boolean },
+): string | null {
+  const fitting = tags.filter((tag) => {
+    const kind = stockKind(tag);
+    if (!kind) return false;
+    return cue === "tense"
+      ? kind.intensity === "tense" || kind.intensity === "intense"
+      : kind.intensity === "calm" && kind.genre !== "horror";
+  });
+  if (keep && playing && fitting.includes(playing)) return playing;
+  const fresh = fitting.filter((tag) => tag !== playing && !played.includes(tag));
+  if (fresh.length) return fresh[Math.floor(Math.random() * fresh.length)]!;
+  const others = fitting.filter((tag) => tag !== playing);
+  others.sort((a, b) => played.indexOf(b) - played.indexOf(a));
+  return others[0] ?? fitting[0] ?? null;
+}
 
 /** The package scope the Engine files Otome's generated music under (`music/contexts/otome-forge/...`). */
 export const MUSIC_SCOPE = "otome-forge";
@@ -176,6 +223,27 @@ export function wouldVoice(settings: AudioSettings, speaker: LineSpeaker | null)
 }
 
 /**
+ * #2585: true when the settings play sound cues at all: Sound cues on, not muted, the effects volume above 0. Voices
+ * are not needed.
+ */
+export const soundsOn = (settings: Pick<AudioSettings, "soundCues" | "muted" | "sfxVolume">): boolean =>
+  settings.soundCues && !settings.muted && settings.sfxVolume > 0;
+
+/** #2585: true when the settings would play this line's sound cue (Segment.sound: only a narration line has one). */
+export function wouldPlaySound(
+  settings: Pick<AudioSettings, "soundCues" | "muted" | "sfxVolume">,
+  segment: Pick<Segment, "sound">,
+): boolean {
+  return soundsOn(settings) && !!segment.sound?.trim();
+}
+
+/**
+ * #2585: the key two cues share when they are the same sound, as the Engine files a generated clip by its prompt
+ * (trimmed, a run of whitespace as one space, lower-cased): the same words twice in a scene are made once.
+ */
+export const soundKey = (sound: string) => sound.trim().replace(/\s+/gu, " ").toLowerCase();
+
+/**
  * The Engine's voice cache key for a line: one per line of each version of a beat (the backlog's favourite ref), so a
  * rewritten beat never replays the old clip. The Engine adds the connection, voice and speaker to it.
  */
@@ -235,7 +303,7 @@ export function lineVoiceRequest(
   };
 }
 
-/** A line whose voice may be made ahead, with its ref (lib/reader-state.ts lineRef). */
+/** A line whose voice (or, #2585, sound cue) may be made ahead, with its ref (lib/reader-state.ts lineRef). */
 export interface PrepLine {
   segment: Segment;
   ref: string;
@@ -243,32 +311,38 @@ export interface PrepLine {
 
 /**
  * Makes lines' voices ahead, one at a time and in order, so each plays as its text appears. The newest list replaces
- * the lines still waiting, and a line is asked for once. A failure stops it until `reset` (the voice settings
- * changed), so the lines are then voiced as they appear, as before; a stopped wait (AbortError) is no failure, and
- * neither is one from a line asked for before the last reset.
+ * the lines still waiting, and a line is asked for once (until `reset`: the voice settings changed). A failure drops
+ * only the lines still waiting, until the next list comes (the reader hands one over at every line): a provider that
+ * refuses every line then gets one request ahead per line shown, not one per waiting line, and a refused line never
+ * stops the scenes and chapters after it (0.52.4; before, one failure stopped them for the rest of the visit). A list
+ * handed over while the failing line was being made is kept (0.52.5). A stopped wait (AbortError) is no failure, and
+ * neither is one from a line asked for before the last reset. #2585: a scene's sound cues are made ahead by a second
+ * one, keyed by the sound (soundKey), so the same sound is asked for once; `what` names what it makes in the console.
  */
 export class VoicePrep {
   private waiting: PrepLine[] = [];
   private readonly asked = new Set<string>();
   private running = false;
-  private failed = false;
-  /** Counts resets, so a line asked for before one cannot stop the lines after it. */
+  /** Counts resets, so a line asked for before one cannot drop the lines after it. */
   private settings = 0;
+  /** Counts lists, so a failure drops only a list handed over before its line was asked for. */
+  private lists = 0;
 
   constructor(
     private readonly make: (line: PrepLine) => Promise<void>,
     private readonly key: (line: PrepLine) => string,
+    private readonly what = "voice a line",
   ) {}
 
   set(lines: readonly PrepLine[]) {
-    this.waiting = this.failed ? [] : lines.filter((line) => !this.asked.has(this.key(line)));
+    this.waiting = lines.filter((line) => !this.asked.has(this.key(line)));
+    this.lists += 1;
     if (!this.running) void this.run();
   }
 
   reset() {
     this.waiting = [];
     this.asked.clear();
-    this.failed = false;
     this.settings += 1;
   }
 
@@ -280,13 +354,13 @@ export class VoicePrep {
         if (this.asked.has(key)) continue;
         this.asked.add(key);
         const settings = this.settings;
+        const list = this.lists;
         try {
           await this.make(line);
         } catch (error) {
           if ((error as { name?: string })?.name === "AbortError" || settings !== this.settings) continue;
-          console.warn("Otome Hearth could not voice a line ahead", error);
-          this.failed = true;
-          this.waiting = [];
+          console.warn(`Otome Hearth could not ${this.what} ahead`, error);
+          if (list === this.lists) this.waiting = [];
         }
       }
     } finally {

@@ -6,14 +6,19 @@
 // /runs/:run/routes/:li/next). Its plan has 4–6 nodes, him in every one, and its gate as the last node; the gate
 // reveals every secret due at that stage (his stage-4 secret at stage 4), a stage-5 chapter holds one confrontation
 // before the gate (whose beat ends on a big choice), and at most one confrontation is allowed otherwise, never as the
-// gate. The planner is told only that the chapter MAY move him; the gate's read moves the stage
-// (S/state/stages.ts).
+// gate, and none once the last two climaxes were both confrontations (0.51.0: the streak counts main and route
+// chapters together, S/story/chapters.ts requiredClimax; a stage-5 chapter keeps its own). The planner is told only
+// that the chapter MAY move him; the gate's read moves the stage (S/state/stages.ts).
 // A repair chapter `repair-<li>-<n>` is offered while a rupture stands (POST /runs/:run/repairs/:li): 2–3 nodes of beats
 // or moments, him in every one, its last node resolving the rupture's grievance.
 // Both are idempotent: the chapter a key already has is returned as it is, and planning runs in the run's foreground
 // queue, which reads again first, so two taps plan once. Both are private to him (memory audience [li]), pay as their
 // kind (route 300 Starlight; repair as a main chapter; the Lead's affection by the chapter's climax, as in a main
 // chapter: S/state/rewards.ts) and have no Foil.
+// #2615: each plan chooses the earlier chapters closest in meaning (long-term recall, S/story/canon.ts), by his stage's
+// arc seed or the grievance, and how the previous chapter ended, among the chapters he led (#2304: main chapters he led,
+// his route and repair chapters) and (the maintainer's, 2026-12-03) his own Character Stories, never another love
+// interest's, and saves them (`recalled`), so each of its scenes sends exactly those.
 import type {
   ArcStageKey,
   Chapter,
@@ -41,9 +46,11 @@ import { recallText } from "./canon.js";
 import { friendCards } from "./friends.js";
 import {
   clean,
+  climaxChapters,
   planLedger,
   planNodes,
   planTags,
+  requiredClimax,
   type ChapterDeps,
   type PlanContext,
   type PlannedChapter,
@@ -102,7 +109,8 @@ function planArc(
 
 /**
  * P10's reply as a route chapter toward `stage`, or the first rule it breaks. The gate is the last node; it reveals
- * every secret of his due at that stage.
+ * every secret of his due at that stage. 0.51.0: while `context.climax` is `closer` (the last two climaxes were both
+ * confrontations) it holds no confrontation, unless its stage asks for one.
  */
 export function normalizeRoutePlan(
   reply: ChapterPlanReply,
@@ -121,6 +129,8 @@ export function normalizeRoutePlan(
     if (confrontations.length !== 1) {
       return `a stage ${stage} route chapter needs exactly one confrontation node before the gate, not ${confrontations.length}`;
     }
+  } else if (context.climax === "closer" && confrontations.length) {
+    return "this route chapter has no confrontation node: the last two climaxes were both confrontations";
   } else if (confrontations.length > 1) {
     return "a route chapter has at most one confrontation node";
   }
@@ -226,6 +236,8 @@ export async function planRouteChapter(
     const state = (await deps.store.readDoc(stateId(runId), normalizeState)) ?? run.state;
     const now = routeStatus(li, state.lis[li] ?? defaultLiState()).next;
     if (!now || now.key !== next.key || !now.unlocked) throw locked(`${unit.name}'s route chapter is not open now.`);
+    // His stage's arc seed, or what he wants when it is blank (a saved bible may hold an empty one).
+    const seed = unit.bible?.arc[String(next.stage) as ArcStageKey]?.seed?.trim() || unit.bible?.want || "";
     const memory = await recallText(deps, runId, {
       job: "structured",
       cast: [li],
@@ -234,13 +246,16 @@ export async function planRouteChapter(
       cached: { li },
       // The last Character Story, whoever's it is, as the route chapter's scenes are given it (#2126).
       lastStory: true,
-      query: {
-        plan: unit.bible?.arc[String(next.stage) as ArcStageKey]?.seed ?? unit.bible?.want ?? "",
-        speakers: [unit.name],
-      },
+      query: { plan: seed, speakers: [unit.name] },
+      // #2615, long-term recall (S/story/canon.ts): the earlier chapters this one is about, among those he led (#2304)
+      // and his own Character Stories, saved below for its scenes.
+      recallLed: li,
+      chooseBy: [seed, unit.name],
       signal,
       debugMode,
     });
+    // 0.51.0: the streak a main chapter keeps (requiredClimax), which route chapters now count toward and keep too.
+    const climax = requiredClimax(await climaxChapters(deps.store, runId));
     const context = {
       units,
       state,
@@ -249,6 +264,7 @@ export async function planRouteChapter(
       li,
       stage: next.stage,
       secrets: unit.bible?.secrets ?? [],
+      ...(climax ? { climax } : {}),
     };
     const { value, connectionId } = await generateJson(deps, {
       runId,
@@ -261,6 +277,7 @@ export async function planRouteChapter(
         state,
         li,
         stage: next.stage,
+        climax,
         memory: memory.text,
         recalls: memory.recalls?.text ?? "",
         sharesCache: sharesScenesCache(run.world),
@@ -288,6 +305,7 @@ export async function planRouteChapter(
       ...plan,
       plannedAt: new Date().toISOString(),
       connectionId,
+      ...(memory.recalled ? { recalled: memory.recalled } : {}),
     });
   });
 }
@@ -337,6 +355,9 @@ export async function planRepairChapter(
       // The last Character Story, whoever's it is, as the repair chapter's scenes are given it (#2126).
       lastStory: true,
       query: { plan: grievance.text, speakers: [unit.name] },
+      // #2615, long-term recall, as a route chapter's (above).
+      recallLed: li,
+      chooseBy: [grievance.text, unit.name],
       signal,
       debugMode,
     });
@@ -388,6 +409,7 @@ export async function planRepairChapter(
       ...plan,
       plannedAt: new Date().toISOString(),
       connectionId,
+      ...(memory.recalled ? { recalled: memory.recalled } : {}),
     });
   });
 }

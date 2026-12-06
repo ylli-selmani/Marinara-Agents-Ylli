@@ -1,3 +1,4 @@
+import { setSlpGenerationHours } from "../../base/model/slp-generation-hours.js";
 import { deleteSlurpThreadMessageDeepDetails } from "../messages/slp-message-deep-details-storage.js";
 import { setSlurpPaused } from "../../base/model/slp-pause.js";
 import { and, eq, like, or } from "../../../db/file-query.js";
@@ -104,14 +105,14 @@ export function createCreatorsStorage1(context: SlurpStorageContext) {
       // Every new Creator and every stage-profile draft resolves its source here, so this is the one
       // gate for Professor Mari. An existing Mari Creator resolves through `resolveAccountSource`.
       if (sourceEntityId === PROFESSOR_MARI_ID && !(await this.getSettings()).professorMariCreatorSource) return null;
-      const character = await characters.getById(sourceEntityId);
+      // Engine stores both libraries together. Its character lookup by ID also returns persona rows.
       const persona = await characters.getPersona(sourceEntityId);
-      if (character && persona) return null;
-      if (character) {
-        return sourceAccountFromEntity("character", sourceEntityId, character as unknown as Record<string, unknown>);
+      if (persona) {
+        return sourceAccountFromEntity("persona", sourceEntityId, persona as unknown as Record<string, unknown>);
       }
-      return persona
-        ? sourceAccountFromEntity("persona", sourceEntityId, persona as unknown as Record<string, unknown>)
+      const character = await characters.getById(sourceEntityId);
+      return character
+        ? sourceAccountFromEntity("character", sourceEntityId, character as unknown as Record<string, unknown>)
         : null;
     },
     async listEligibleSources(): Promise<SlpAccount[]> {
@@ -177,6 +178,7 @@ export function createCreatorsStorage1(context: SlurpStorageContext) {
       const settings = normalizeSlurpSettings(raw);
       // Every read keeps "Pause all" in step for the model and image gates (`slp-pause.ts`).
       setSlurpPaused(settings.paused);
+      setSlpGenerationHours(settings.generationHours);
       // F: an untouched "Posts per day" grows with the active Creators; every reader sees the sized number.
       if (!settings.postsPerDayCustom) settings.postsPerDay = slurpSizedPostsPerDay(await countSlurpActiveCreators(db));
       return settings;

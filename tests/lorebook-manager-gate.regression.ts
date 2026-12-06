@@ -941,8 +941,61 @@ async function pulledParentLinesCase() {
   }
 }
 
+// A card's Links-only fragment shares a group with a loose pick Stage 2 drops. The fragment holds no entry, so the
+// group's next member still takes the place, and the remaining member names it, not the fragment.
+async function fragmentHoldsNoGroupCase() {
+  resetGateVerdicts();
+  const release = configureLorebookManagerRuntime(
+    baseRuntime({
+      decisions: {
+        async evaluate() {
+          return { model: "fake", answers: { e1: 0, e2: 0 }, choices: {}, threshold: 0.6 };
+        },
+      },
+    }),
+  );
+  try {
+    const frag = item("frag", "Mina", ["card_sheet"], 10);
+    frag.tier = "card";
+    frag.entry.group = "choice";
+    frag.injectedContent = "Mina's links:\n- Family: Mother";
+    const winner = item("winner", "Winner", ["semantic"], 30);
+    winner.entry.group = "choice";
+    const fallback = item("fallback", "Fallback", ["keyword"], 20);
+    fallback.entry.group = "choice";
+    const tooBig = item("toobig", "Too Big", ["keyword"], 200);
+    tooBig.entry.group = "choice";
+    const result = stage1([frag, winner]);
+    result.tokenBudget = 100;
+    result.relatedSummaries = {
+      allocatedTokens: 10,
+      usedTokens: 10,
+      parents: [{ parentRef: frag.entry.ref, baseTokens: 0, tokens: 10, summaryOnly: true, lines: [] }],
+    };
+    result.suppressed = [
+      { entry: fallback.entry, tokens: 20, reason: "group_excluded", detail: "winner", candidate: fallback },
+      { entry: tooBig.entry, tokens: 200, reason: "group_excluded", detail: "winner", candidate: tooBig },
+    ];
+    const outcome = await runStage2Gate(decision, result, context({ chatId: "fragment-group" }), (value) => value);
+    assert.deepEqual(
+      outcome.result.activated.map((row) => row.entry.id),
+      ["frag", "fallback"],
+      "the group's next member replaces the dropped winner beside a fragment",
+    );
+    assert.equal(
+      outcome.result.suppressed.find((row) => row.entry.id === "toobig")?.detail,
+      'Replaced by "Fallback" in group "choice"',
+      "the fragment is never named as the group's winner",
+    );
+  } finally {
+    release();
+    resetGateVerdicts();
+  }
+}
+
 async function main() {
   await summaryRefundFallbackCase();
+  await fragmentHoldsNoGroupCase();
   await pulledParentLinesCase();
   await unitCases();
   await liveCase();

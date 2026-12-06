@@ -381,13 +381,18 @@ function withoutRejected(
         ? item
         : { ...item, reasons, viaRefs };
     });
+  // A card's fragment holds only links, never the entry: it is no group's winner.
+  const fragmentRefs = new Set(
+    (result.relatedSummaries?.parents ?? []).filter((parent) => parent.summaryOnly).map((parent) => parent.parentRef),
+  );
+  const groupKey = (item: LmRetrievalActivatedItem) =>
+    fragmentRefs.has(item.entry.ref) ? undefined : item.entry.group?.trim().toLowerCase();
   const droppedGroups = new Set(
     result.activated
       .filter((item) => gone.has(item.entry.ref))
-      .map((item) => item.entry.group?.trim().toLowerCase())
+      .map(groupKey)
       .filter(Boolean),
   );
-  const groupKey = (item: LmRetrievalActivatedItem) => item.entry.group?.trim().toLowerCase();
   const blocked = new Set([
     ...gone,
     ...result.suppressed.filter((item) => item.reason !== "group_excluded").map((item) => item.entry.ref),

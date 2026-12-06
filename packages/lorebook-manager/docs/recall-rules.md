@@ -306,7 +306,7 @@ Live turns only; Simulate never runs it.
 | Failing | Fails open: unavailable, timed out, failed or an unreadable answer keeps every pick |
 | Same answer | The same chat, mode, connection, messages, picks and prompt get the same answer for 10 minutes (Peek, the send, every swipe); 100 answers kept |
 | What leaves with a dropped pick | Entries whose **needs** it met; a card's linked entry whose needs only it met, with what that card's links pulled in; entries only links brought in, once each of their sources is gone. Priming isn't undone. |
-| Exclusive groups | When a group's winner drops, the next member may take its place within the budgets and the one-hop cap |
+| Exclusive groups | When a group's winner drops, the next member may take its place within the budgets and the one-hop cap. A card's **Links only** entry is never a group's winner. |
 
 ### After Stage 2
 

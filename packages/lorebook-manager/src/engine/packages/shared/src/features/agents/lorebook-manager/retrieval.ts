@@ -1,7 +1,7 @@
 import { isLinkRelation, linkPolicy, relationBucket } from "./relations.js";
 import { planRelatedSummaries, previewRelatedSummaryChild, shrinkRelatedSummaryChild } from "./related-summaries.js";
 import { stubSheetLines } from "./sheets.js";
-import { normalizeRelatedSummarySettings } from "./summary-settings.js";
+import { namesPercentInEffect, normalizeRelatedSummarySettings } from "./summary-settings.js";
 import { escapeRegExp } from "./text-helpers.js";
 import {
   entryNeedsGates,
@@ -317,8 +317,6 @@ function findMatchingKey(entry: LmEntryNode, text: string): string | null {
 /** Places the World State's location brings in at most, the most specific first. */
 const MAX_LOCATION_PLACES = 3;
 
-/** The most of the token budget the Links blocks' two shares (summaries + names) take together. */
-const LINKS_MAX_PERCENT = 50;
 const LOCATION_MATCH = { matchWholeWords: true, caseSensitive: false, useRegex: false } as const;
 
 /**
@@ -1371,7 +1369,7 @@ export function simulateLorebookRetrieval(
   // 2026-12-06: "no way helptext should be more populous than the entries themselves"): summaries first, the names
   // get what is left of the half. Capped here, on the values in effect, since a world can set one and inherit the other.
   const summaryPercent = summarySettings?.budgetPercent ?? 0;
-  const namesPercent = Math.min(summarySettings?.namesBudgetPercent ?? 0, LINKS_MAX_PERCENT - summaryPercent);
+  const namesPercent = namesPercentInEffect(summaryPercent, summarySettings?.namesBudgetPercent ?? 0);
   const summaryShare = Math.floor((budget * summaryPercent) / 100);
   const namesShare = Math.floor((budget * namesPercent) / 100);
   const linksEnabled = summarySettings !== null && (summaryPercent > 0 || namesPercent > 0);

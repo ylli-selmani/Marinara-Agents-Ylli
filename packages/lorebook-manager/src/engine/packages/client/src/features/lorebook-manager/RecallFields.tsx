@@ -3,7 +3,11 @@ import { LmSelect } from "./LmSelect";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { normalizeStopwordList } from "../../../../shared/src/features/agents/lorebook-manager/retrieval.js";
-import { SUMMARY_RELATIONS } from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
+import {
+  LINKS_MAX_PERCENT,
+  SUMMARY_RELATIONS,
+  namesPercentInEffect,
+} from "../../../../shared/src/features/agents/lorebook-manager/summary-settings.js";
 import type {
   LmBm25Strictness,
   LmRecallSettings,
@@ -234,6 +238,11 @@ function StopwordsField({ props }: { props: RecallFieldsProps }) {
  */
 export function RecallFields(props: RecallFieldsProps) {
   const { value, onChange, disabled, inherit } = props;
+  const linksTotal = value.relatedSummariesBudgetPercent + value.relatedSummariesNamesBudgetPercent;
+  const namesInEffect = namesPercentInEffect(
+    value.relatedSummariesBudgetPercent,
+    value.relatedSummariesNamesBudgetPercent,
+  );
   const connectionsQuery = useQuery({
     queryKey: lmQueryKeys.connections,
     queryFn: fetchTextConnections,
@@ -355,7 +364,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <LmHelp
             wide
             label="links"
-            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). Entries that are in the prompt are named first, then the entry's own place or kind, then every other link, up to 8 names a line. A linked entry that isn't in the prompt can get a related summary under its parent instead: the saved Summary, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). What the turn's text mentions comes first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
+            text="Every entry in the prompt ends with a Links block that names what it links to, worded from that entry (Located in: North Harbor, Allies: Mina). Entries that are in the prompt are named first, then the entry's own place or kind, then (under entries the turn found itself) every other link, up to 8 names a line. A linked entry that isn't in the prompt can get a related summary under its parent instead: the saved Summary, not the whole entry. Parents are places and keyword hits, an active character's linked entry, and entries a link pulled in (with fewer lines). What the turn's text mentions comes first; the rest change from turn to turn. Loose matches don't start summaries, empty descriptions are skipped, and no extra model call is made."
           />
         </div>
 
@@ -388,7 +397,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesNamesBudgetPercent"
             label="Links: up to (% of budget)"
-            help="The most of the token budget the names in Links blocks may use (0–50%; 0 turns the names off). Spent on entries in the prompt first, then each entry's own place or kind, then the rest. The summaries have their own share; together the two take at most 50%, and the names get what the summaries leave of it."
+            help="The most of the token budget the names in Links blocks may use (0–50%; 0 turns the names off). Spent on entries in the prompt first, then each entry's own place or kind, then the rest, under entries the turn found itself (a place, a keyword hit, a character's linked entry). The summaries have their own share; together the two take at most 50%, and the names get what the summaries leave of it."
             min={0}
             max={50}
             props={props}
@@ -428,6 +437,12 @@ export function RecallFields(props: RecallFieldsProps) {
             props={props}
           />
         </div>
+        {linksTotal > LINKS_MAX_PERCENT ? (
+          <p data-lm-links-over-cap className="text-[0.6875rem] text-amber-400">
+            Links and Summaries add up to {linksTotal}%, but together they use at most {LINKS_MAX_PERCENT}%. The
+            summaries come first, so the names get {namesInEffect}%.
+          </p>
+        ) : null}
 
         <fieldset className="flex flex-col gap-1">
           <legend className="flex items-center gap-1.5 text-[var(--muted-foreground)]">

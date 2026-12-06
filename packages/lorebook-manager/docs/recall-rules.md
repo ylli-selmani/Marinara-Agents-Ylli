@@ -181,7 +181,7 @@ The kinds of line, in the order the names and summaries are spent, across every 
 | 2 | Own place or kind | The entry's own place, whole, group, owner, kind or what it leads (a link up the hierarchy), when the prompt doesn't hold it | **Links: up to** |
 | 3 | Related summary | A linked entry the prompt doesn't hold, with its saved **Summary** under its line, under a parent only | **Summaries: up to** |
 | 4 | Own place or kind, late | The entry's place or kind that could have had a summary here but didn't get one | **Links: up to** |
-| 5 | Names for the rest | Every other linked entry the prompt doesn't hold and this block doesn't describe, any relation and direction | **Links: up to** |
+| 5 | Names for the rest | Every other linked entry the prompt doesn't hold and this block doesn't describe, any relation and direction. Only under an entry the turn found itself (a place, a keyword hit, a card's linked entry), never under a pulled-in entry, a constant or a loose pick | **Links: up to** |
 
 A line names at most 8 entries; a name is cut at 80 characters; two entries with the same name show once. Names are separated by `; ` (a name can hold a comma).
 
@@ -196,10 +196,10 @@ Entries are planned strongest first: the first row first, then by score.
 | An active card's linked entry | Up to **Max per parent** |
 | Pulled in by a card, a keyword or a location hit (2-hop sections count as their parent) | Up to **Max per pulled parent** (3) |
 | Pulled in by a shared-word or meaning seed | Up to **Max per pulled parent**, after the ones above |
-| A constant alone, a shared-word or meaning pick | None, names only |
+| A constant alone, a shared-word or meaning pick | None: cross-references and its own place or kind only |
 | An active card's linked entry with no state lines to send (planned with the card's linked entries above) | Its links only, under `Mina's links:`, with up to **Max per parent** summaries, never its own text (Simulate: **Links only**). None when the budget left its state lines out, or while its needs hold it back. |
 
-**Max per pulled parent** 0 turns every pulled entry into names only.
+**Max per pulled parent** 0 turns every pulled entry into names only. A pulled-in entry names no linked entry beyond its cross-references and its own place or kind (2026-12-06: a species or region a link pulled in listed members the scene never touched).
 
 ### Which links get a summary
 

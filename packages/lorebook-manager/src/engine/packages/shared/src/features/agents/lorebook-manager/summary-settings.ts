@@ -16,6 +16,17 @@ export const DEFAULT_RELATED_SUMMARIES: Readonly<LmRelatedSummarySettings> = Obj
   optionalRelations: ["leads"],
 });
 
+/**
+ * The most of the token budget the two shares take together (Ylli, 2026-12-06: "no way helptext should be more
+ * populous than the entries themselves"). Summaries first; the names get what is left of it.
+ */
+export const LINKS_MAX_PERCENT = 50;
+
+/** The names' share in effect: what the summaries leave of `LINKS_MAX_PERCENT`, up to the names' own percentage. */
+export function namesPercentInEffect(summaryPercent: number, namesPercent: number): number {
+  return Math.max(0, Math.min(namesPercent, LINKS_MAX_PERCENT - summaryPercent));
+}
+
 function bounded(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.round(value)));

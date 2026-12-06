@@ -544,11 +544,11 @@ function constantsAloneDoNotSeed() {
   assert.ok(!has(quiet, "cosmos"), "a constant alone pulls no 1-hop neighbour");
   assert.ok(!has(quiet, "dock"), "a constant alone primes no secondary keys");
   assert.deepEqual(summaryLinesOf(quiet, "lore:realm"), [], "a constant alone carries no related summaries");
-  assert.match(contentOf(quiet, "realm") ?? "", /^Body\.\n\nLinks:\n- Part of: cosmos\n- In it: /u, "its whole first");
+  assert.equal(contentOf(quiet, "realm"), "Body.\n\nLinks:\n- Part of: cosmos", "its whole, and nothing else");
   assert.deepEqual(
-    linesOf(quiet, "lore:realm", "pointer").sort(),
-    ["lore:dock", "lore:lands"],
-    "then the rest by name",
+    linesOf(quiet, "lore:realm", "pointer"),
+    [],
+    "the turn didn't find it, so it names none of the rest (Ylli, 2026-12-06)",
   );
 
   const named = run(entries, { ...options, queryText: "back in the realm, by the harbor" });
@@ -581,7 +581,11 @@ function deterministicMultiParentDedup() {
       relationships: { alpha: "located_in", beta: "member_of" },
     }),
   ];
-  const options = { queryText: "alpha", tokenBudget: 200, relatedSummaries: summarySettings({ budgetPercent: 40 }) };
+  const options = {
+    queryText: "alpha and beta",
+    tokenBudget: 200,
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
+  };
   const first = run(entries, options);
   const second = run(entries, options);
   assert.deepEqual(withoutDuration(first), withoutDuration(second));
@@ -589,7 +593,7 @@ function deterministicMultiParentDedup() {
   assert.ok(info);
   assert.deepEqual(summaryLinesOf(first, "lore:alpha"), ["lore:shared"], "described once, under the stronger parent");
   assert.deepEqual(summaryLinesOf(first, "lore:beta"), []);
-  assert.deepEqual(linesOf(first, "lore:beta", "pointer"), ["lore:shared"], "the other one names it (R3)");
+  assert.deepEqual(linesOf(first, "lore:beta", "pointer"), ["lore:shared"], "the other one, found too, names it (R3)");
 }
 
 function summaryRefsDoNotOpenNeedsGates() {
@@ -669,7 +673,7 @@ function pulledParents() {
     ["lore:m0", "lore:m1"],
     "a dropped seed isn't described",
   );
-  assert.deepEqual(linesOf(dropped, "lore:hall", "pointer"), ["lore:seed"], "only named, like any other link (R3)");
+  assert.deepEqual(linesOf(dropped, "lore:hall", "pointer"), [], "a pulled hall names none of the rest (2026-12-06)");
 
   // A child shared by a keyword parent and a pulled one goes under the keyword parent.
   const shared = [

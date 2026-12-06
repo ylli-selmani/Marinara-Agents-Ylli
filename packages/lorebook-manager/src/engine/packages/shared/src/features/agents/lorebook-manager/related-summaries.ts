@@ -676,8 +676,11 @@ export function planRelatedSummaries(input: RelatedSummaryPlanInput): LmRelatedS
     // 5. Names for the rest (R3): every other linked entry outside the prompt that this block doesn't describe, any
     //    relation and direction, behind the summary gates. The turn's text finds first, then the per-turn shuffle with
     //    relation kinds taking turns, like the summaries; still 8 per line, so a hub shows others next turn.
+    //    Only under entries the turn found itself (a location, a keyword, a card's linked entry): a hub a link pulled
+    //    in (a species, a region) listed members the scene never touched (Ylli, 2026-12-06: "only under found entries").
     for (const plan of plans) {
       if (roomIn("names") <= 0) break;
+      if (plan.priority < PRIORITY.card) continue;
       const onBlock = new Set(plan.parent.lines.map((line) => line.childRef));
       const rest = plan.links.flatMap((link): ChildCandidate[] => {
         const ref = link.neighborRef;

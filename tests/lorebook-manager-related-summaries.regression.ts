@@ -136,7 +136,7 @@ function unusedReserveIsRefunded() {
   const result = run([entry("anchor", { constant: true }), beacon], {
     queryText: "anchor",
     tokenBudget: 100,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   assert.ok(
     result.activated.some((item) => item.entry.ref === "lore:beacon"),
@@ -148,7 +148,7 @@ function unusedReserveIsRefunded() {
   );
   assert.ok(result.totalTokens > 50, "the refund is spent above the strict base budget");
   assert.ok(result.totalTokens <= 100);
-  assert.equal(result.relatedSummaries?.allocatedTokens, 50);
+  assert.equal(result.relatedSummaries?.allocatedTokens, 40);
   assert.equal(result.relatedSummaries?.usedTokens, 0, "nothing was summarized");
   assert.deepEqual(result.relatedSummaries?.parents, []);
 }
@@ -159,7 +159,7 @@ function refundPreservesGroupPriority() {
     entry("low", { constant: true, group: "choice", groupWeight: 10, order: 10, content: "x".repeat(240) }),
     entry("high", { constant: true, group: "choice", groupWeight: 200, order: 20, content: "x".repeat(280) }),
   ];
-  const result = run(entries, { tokenBudget: 100, relatedSummaries: summarySettings({ budgetPercent: 50 }) });
+  const result = run(entries, { tokenBudget: 100, relatedSummaries: summarySettings({ budgetPercent: 40 }) });
   assert.ok(
     result.activated.some((item) => item.entry.ref === "lore:high"),
     "refunding reserve keeps the configured exclusive-group priority",
@@ -175,7 +175,7 @@ function refillRejectionKeepsItsReason() {
     entry("small", { constant: true, group: "pick", groupWeight: 10, order: 10 }),
     entry("big", { constant: true, group: "pick", groupWeight: 200, order: 20, content: "x".repeat(240) }),
   ];
-  const result = run(entries, { tokenBudget: 100, relatedSummaries: summarySettings({ budgetPercent: 50 }) });
+  const result = run(entries, { tokenBudget: 100, relatedSummaries: summarySettings({ budgetPercent: 40 }) });
   assert.ok(
     result.activated.some((item) => item.entry.ref === "lore:small"),
     "the small member won the group in the first pass",
@@ -187,7 +187,7 @@ function refillRejectionKeepsItsReason() {
 }
 
 function reservedCompetesWithLeftover() {
-  const beacon = entry("beacon", { name: "Beacon", constant: true, content: "x".repeat(230) });
+  const beacon = entry("beacon", { name: "Beacon", constant: true, content: "x".repeat(270) });
   const description = "A weathered landmark with a long history of its own by the shore.";
   const children = ["first", "second", "third", "fourth", "fifth"].map((id) =>
     entry(id, {
@@ -200,12 +200,12 @@ function reservedCompetesWithLeftover() {
   const reserved = run(entries, {
     queryText: "anchor",
     tokenBudget: 100,
-    relatedSummaries: summarySettings({ budgetPercent: 50, maxChars: 120 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40, maxChars: 120 }),
   });
   const leftover = run(entries, {
     queryText: "anchor",
     tokenBudget: 100,
-    relatedSummaries: summarySettings({ budgetPercent: 50, maxChars: 120, budgetMode: "leftover" }),
+    relatedSummaries: summarySettings({ budgetPercent: 40, maxChars: 120, budgetMode: "leftover" }),
   });
   assert.ok(!reserved.activated.some((item) => item.entry.ref === "lore:beacon"), "the reserve keeps the entry out");
   const beaconSkip = reserved.suppressed.find((item) => item.entry.ref === "lore:beacon");
@@ -238,7 +238,7 @@ function parentBookRemainingCap() {
       queryText: "anchor",
       tokenBudget: 200,
       bookTokenBudgets: { book: 40 },
-      relatedSummaries: summarySettings({ budgetPercent: 50, maxChars: 120 }),
+      relatedSummaries: summarySettings({ budgetPercent: 40, maxChars: 120 }),
     },
   );
   assert.ok((result.relatedSummaries?.usedTokens ?? 0) > 0);
@@ -264,7 +264,7 @@ function fullChildShrinksItsSummary() {
     entry("scout", { keys: ["scout"], relationships: { child: "related_to, pin" } }),
     child,
   ];
-  const summary = summarySettings({ budgetPercent: 50 });
+  const summary = summarySettings({ budgetPercent: 40 });
   // With no 1-hop, the summary exists on its own and the child is not a full entry.
   // "anchor" names the constant this turn: a constant alone anchors no summaries.
   const planned = run(entries, {
@@ -327,7 +327,7 @@ function basicGroupingAndMaxChars() {
     queryText: "anchor",
     tokenBudget: 300,
     relatedSummaries: summarySettings({
-      budgetPercent: 50,
+      budgetPercent: 40,
       maxChars: 40,
       // Containment, membership and ownership always list; the ticked list only adds leads, is_a, uses.
       optionalRelations: [],
@@ -393,7 +393,7 @@ function stubPlaceholderIsNoSummary() {
   const result = run(entries, {
     queryText: "anchor",
     tokenBudget: 300,
-    relatedSummaries: summarySettings({ budgetPercent: 50, optionalRelations: ["part_of", "member_of"] }),
+    relatedSummaries: summarySettings({ budgetPercent: 40, optionalRelations: ["part_of", "member_of"] }),
   });
   const content = contentOf(result, "anchor") ?? "";
   assert.match(content, /- Dock: Wooden piers\./u);
@@ -410,7 +410,7 @@ function finalizerRemovesLostParentAndShrinksFullChild() {
   const result = run(entries, {
     queryText: "anchor",
     tokenBudget: 200,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   const parent = result.activated.find((item) => item.entry.ref === "lore:anchor");
   assert.ok(parent?.injectedContent);
@@ -456,7 +456,7 @@ function finalizerRemovesWhenNeedsPrerequisiteDrops() {
   const result = run(entries, {
     queryText: "anchor",
     tokenBudget: 200,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   assert.equal(result.relatedSummaries?.parents.length, 1);
   assert.equal(result.relatedSummaries?.parents[0]?.lines.length, 2);
@@ -514,7 +514,7 @@ function protectionsSkipUnsafeChildren() {
     {
       queryText: "anchor",
       tokenBudget: 200,
-      relatedSummaries: summarySettings({ budgetPercent: 50 }),
+      relatedSummaries: summarySettings({ budgetPercent: 40 }),
     },
     new Set(["book"]),
   );
@@ -536,7 +536,7 @@ function constantsAloneDoNotSeed() {
     entry("lands", { description: "The human lands.", relationships: { realm: "located_in" } }),
     entry("dock", { selective: true, secondaryKeys: ["harbor"], relationships: { realm: "located_in" } }),
   ];
-  const options = { tokenBudget: 400, relatedSummaries: summarySettings({ budgetPercent: 50 }) };
+  const options = { tokenBudget: 400, relatedSummaries: summarySettings({ budgetPercent: 40 }) };
   const has = (result: RunResult, id: string) => result.activated.some((item) => item.entry.ref === `lore:${id}`);
 
   const quiet = run(entries, { ...options, queryText: "a quiet harbor" });
@@ -581,7 +581,7 @@ function deterministicMultiParentDedup() {
       relationships: { alpha: "located_in", beta: "member_of" },
     }),
   ];
-  const options = { queryText: "alpha", tokenBudget: 200, relatedSummaries: summarySettings({ budgetPercent: 50 }) };
+  const options = { queryText: "alpha", tokenBudget: 200, relatedSummaries: summarySettings({ budgetPercent: 40 }) };
   const first = run(entries, options);
   const second = run(entries, options);
   assert.deepEqual(withoutDuration(first), withoutDuration(second));
@@ -601,7 +601,7 @@ function summaryRefsDoNotOpenNeedsGates() {
   const result = run(entries, {
     queryText: "harbor anchor",
     tokenBudget: 200,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   assert.ok((result.relatedSummaries?.usedTokens ?? 0) > 0, "the child was summarized");
   assert.ok(!result.activated.some((item) => item.entry.ref === "lore:listener"), "summaries do not satisfy needs");
@@ -628,7 +628,7 @@ const hallEntries = (memberCount: number, seedPatch: Partial<LmEntryNode> = {}) 
 ];
 
 function pulledParents() {
-  const settings = summarySettings({ budgetPercent: 50 });
+  const settings = summarySettings({ budgetPercent: 40 });
   const pulled = run(hallEntries(4), { queryText: "seed", tokenBudget: 400, relatedSummaries: settings });
   const hall = pulled.activated.find((item) => item.entry.ref === "lore:hall");
   assert.equal(hall?.tier, "graph_1hop", "the hall comes in by the seed's member_of");
@@ -647,7 +647,7 @@ function pulledParents() {
   const none = run(hallEntries(4), {
     queryText: "seed",
     tokenBudget: 400,
-    relatedSummaries: summarySettings({ budgetPercent: 50, maxPerPulledParent: 0 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40, maxPerPulledParent: 0 }),
   });
   assert.deepEqual(summaryLinesOf(none, "lore:hall"), [], "0 lines under pulled parents");
   assert.deepEqual(linesOf(none, "lore:hall", "in_prompt"), ["lore:seed"], "names stay");
@@ -683,7 +683,7 @@ function pulledParents() {
 }
 
 function linesRotatePerTurn() {
-  const settings = summarySettings({ budgetPercent: 50 });
+  const settings = summarySettings({ budgetPercent: 40 });
   const entries = hallEntries(8);
   const pick = (queryText: string, extra: Partial<LmRetrievalInput> = {}) =>
     summaryLinesOf(run(entries, { queryText, tokenBudget: 600, relatedSummaries: settings, ...extra }), "lore:hall");
@@ -704,7 +704,7 @@ function linesRotatePerTurn() {
 }
 
 function linesTakeTurnsAcrossKinds() {
-  const settings = summarySettings({ budgetPercent: 50, maxPerParent: 3 });
+  const settings = summarySettings({ budgetPercent: 40, maxPerParent: 3 });
   // Four items (belongs_to 0.70) can't crowd out family (family_of 0.60) under a 3-line parent.
   const owner = [
     entry("owner", { keys: ["owner"], description: "The owner." }),
@@ -756,14 +756,14 @@ function reviewEdgeCases() {
   assert.deepEqual(
     run(entries, {
       queryText: "anchor",
-      relatedSummaries: summarySettings({ optionalRelations: [], budgetPercent: 50 }),
+      relatedSummaries: summarySettings({ optionalRelations: [], budgetPercent: 40 }),
     }).relatedSummaries?.parents[0]?.lines.map((line) => line.childRef),
     ["lore:child"],
     "an empty optional list still lists a located_in child",
   );
   const unicode = run(entries, {
     queryText: "anchor",
-    relatedSummaries: summarySettings({ maxChars: 40, budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ maxChars: 40, budgetPercent: 40 }),
   });
   assert.equal(
     unicode.relatedSummaries?.parents[0]?.lines[0]?.description,
@@ -785,7 +785,7 @@ function reviewEdgeCases() {
       queryText,
       tokenBudget: 400,
       maxOneHop: 0,
-      relatedSummaries: summarySettings({ budgetPercent: 50 }),
+      relatedSummaries: summarySettings({ budgetPercent: 40 }),
     })
       .relatedSummaries?.parents[0]?.lines.map((line) => line.childRef)
       .sort();
@@ -812,7 +812,7 @@ function reviewEdgeCases() {
     activeCharacterIds: ["x"],
     maxOneHop: 0,
     tokenBudget: 400,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   assert.equal(chained.relatedSummaries?.parents[0]?.lines.length, 1);
   assert.equal(
@@ -879,7 +879,7 @@ function activeCardFamily() {
     run([...entries, ...cast], {
       activeCharacterIds: ["mina"],
       tokenBudget: 400,
-      relatedSummaries: summarySettings({ budgetPercent: 50 }),
+      relatedSummaries: summarySettings({ budgetPercent: 40 }),
       ...overrides,
     });
   const fragmentOf = (result: RunResult) => result.activated.find((item) => item.entry.ref === "lore:stub");
@@ -1018,7 +1018,7 @@ function bothEndsNamed() {
   const result = run(entries, {
     queryText: "harbor lighthouse village",
     tokenBudget: 400,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   assert.equal(
     contentOf(result, "harbor"),
@@ -1105,7 +1105,7 @@ function eightNamesPerLine() {
   const result = run(entries, {
     queryText: ["hub", ...rooms.map((room) => room.id)].join(" "),
     tokenBudget: 2000,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   });
   assert.equal(rooms.filter((room) => contentOf(result, room.id) !== undefined).length, 10, "precondition");
   const names = Array.from({ length: 8 }, (_, index) => `Room ${index}`).join("; ");
@@ -1120,7 +1120,7 @@ function upwardNames() {
     entry("village", { name: "Village", keys: ["village"], description: "A quiet village.", ...patch });
   const cottage = (relation = "located_in", patch: Partial<LmEntryNode> = {}) =>
     entry("cottage", { name: "Cottage", keys: ["cottage"], relationships: { village: relation }, ...patch });
-  const options = { tokenBudget: 400, maxOneHop: 0, relatedSummaries: summarySettings({ budgetPercent: 50 }) };
+  const options = { tokenBudget: 400, maxOneHop: 0, relatedSummaries: summarySettings({ budgetPercent: 40 }) };
   const upward = (entries: LmEntryNode[], queryText = "cottage", scoped?: ReadonlySet<string>) =>
     run(entries, { ...options, queryText }, scoped);
 
@@ -1191,7 +1191,7 @@ function cardAndPersonaNames() {
   const options = {
     queryText: "friend jacket letter rival",
     tokenBudget: 400,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   };
   const active = run(entries, { ...options, activeCharacterIds: ["mina", "ochaco"], activePersonaId: "rin" });
   assert.equal(contentOf(active, "friend"), "Body.\n\nLinks:\n- Allies: Mina");
@@ -1234,7 +1234,7 @@ function namesCapHoldsThroughShrinks() {
     queryText: ["hub", ...rooms.map((room) => room.id)].join(" "),
     tokenBudget: 2000,
     maxOneHop: 0,
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   };
   const base = run(entries, options);
   assert.equal(
@@ -1289,7 +1289,7 @@ function cardNameOutlivesItsEntry() {
     queryText: "rival",
     tokenBudget: 400,
     activeCharacterIds: ["ochaco"],
-    relatedSummaries: summarySettings({ budgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetPercent: 40 }),
   };
   const entries = [rival, stub(), ochaco];
   const base = run(entries, options);
@@ -1501,11 +1501,11 @@ function leftoverCeilingCoversBothShares() {
     queryText: "anchor",
     tokenBudget: 100,
     maxOneHop: 0,
-    relatedSummaries: summarySettings({ budgetMode: "leftover", budgetPercent: 50, namesBudgetPercent: 50 }),
+    relatedSummaries: summarySettings({ budgetMode: "leftover", budgetPercent: 25, namesBudgetPercent: 25 }),
   });
   const base = estimateEntryTokens(filler) + estimateEntryTokens(entries[0]!);
   const leftover = 100 - base;
-  assert.ok(leftover > 0 && leftover < 50, `precondition: some room is left (${leftover})`);
+  assert.ok(leftover > 0 && leftover < 25, `precondition: some room is left (${leftover})`);
   assert.equal(result.relatedSummaries?.allocatedTokens, leftover, "each share up to what is left");
   assert.equal(result.relatedSummaries?.namesAllocatedTokens, leftover);
   const used = result.relatedSummaries?.usedTokens ?? 0;
@@ -1579,8 +1579,8 @@ function shrinkTakesTheLastNameForTheRest() {
   );
 }
 
-/** R3 review fix: both shares at 50% in reserved mode floor the base budget at 1; the links still keep the total. */
-function bothSharesAtHalfHoldTheBudget() {
+/** Ylli, 2026-12-06: the two shares take at most half the budget together; summaries first, the names get the rest. */
+function sharesCapAtHalf() {
   const anchor = entry("anchor", { name: "", content: "", keys: ["zz"] });
   assert.equal(estimateEntryTokens(anchor), 1, "precondition: a one-token entry packs in the floor");
   const children = Array.from({ length: 12 }, (_, index) =>
@@ -1600,9 +1600,19 @@ function bothSharesAtHalfHoldTheBudget() {
     result.activated.some((item) => item.entry.ref === "lore:anchor"),
     "precondition: the anchor is in",
   );
-  assert.ok((result.relatedSummaries?.usedTokens ?? 0) >= 36, "precondition: the links fill both shares");
+  assert.equal(result.relatedSummaries?.allocatedTokens, 20, "summaries keep their 50%");
+  assert.equal(result.relatedSummaries?.namesAllocatedTokens, 0, "the names get nothing past the half");
   assert.ok(result.totalTokens <= 40, `the whole budget holds (${result.totalTokens})`);
   tokensAddUp(result, "tokens at 50% + 50%");
+  const shared = run([anchor, ...children, ...pointers], {
+    queryText: "zz",
+    tokenBudget: 40,
+    maxOneHop: 0,
+    relatedSummaries: summarySettings({ budgetPercent: 30, namesBudgetPercent: 30 }),
+  });
+  assert.equal(shared.relatedSummaries?.allocatedTokens, 12, "summaries: 30% of 40");
+  assert.equal(shared.relatedSummaries?.namesAllocatedTokens, 8, "names: what is left of the half, 20% of 40");
+  tokensAddUp(shared, "tokens at 30% + 30%");
 }
 
 /** R3 review fix: a card's fragment holds only links, so its exclusive group stays open to the refill. */
@@ -1676,7 +1686,7 @@ function main() {
   leftoverCeilingCoversBothShares();
   reserveHoldsBothShares();
   shrinkTakesTheLastNameForTheRest();
-  bothSharesAtHalfHoldTheBudget();
+  sharesCapAtHalf();
   fragmentTakesNoGroup();
   console.log("lorebook-manager-related-summaries regression passed");
 }

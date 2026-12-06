@@ -388,7 +388,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesNamesBudgetPercent"
             label="Links: up to (% of budget)"
-            help="The most of the token budget the names in Links blocks may use (0–50%; 0 turns the names off). Spent on entries in the prompt first, then each entry's own place or kind, then the rest. The summaries have their own share."
+            help="The most of the token budget the names in Links blocks may use (0–50%; 0 turns the names off). Spent on entries in the prompt first, then each entry's own place or kind, then the rest. The summaries have their own share; together the two take at most 50%, and the names get what the summaries leave of it."
             min={0}
             max={50}
             props={props}
@@ -396,7 +396,7 @@ export function RecallFields(props: RecallFieldsProps) {
           <NumberField
             field="relatedSummariesBudgetPercent"
             label="Summaries: up to (% of budget)"
-            help="The most of the token budget the related summaries may use (0–50%; 0 turns them off). With both shares at 0, the Links blocks are off, an active character's family lines too."
+            help="The most of the token budget the related summaries may use (0–50%; 0 turns them off). Together with the names at most 50%, and the summaries come first. With both shares at 0, the Links blocks are off, an active character's family lines too."
             min={0}
             max={50}
             props={props}

@@ -265,13 +265,14 @@ Names and summaries each have a share of the token budget, a whole number of tok
 | **Links: up to (% of budget)** (the names) | 10% | No names; a summary that shrinks drops instead of becoming a name |
 | **Summaries: up to (% of budget)** | 15% | Names only |
 | Both at 0% | | No Links blocks |
+| Both together | At most 50% | Summaries first; the names get what is left of the 50% (40% + 20% gives the names 10%, 50% + anything gives them none) |
 
 | **Links → Budget** | Before full entries | After |
 | --- | --- | --- |
 | **Keep room for them** (default) | Both shares are set aside first | Unused room goes back to full entries ([the refill](#the-refill)) |
 | **Only if room is left** | Full entries take what they need | Each share up to its percentage, both together no more than what's left |
 
-Either way, the Links blocks never push the total past the token budget (with both shares at 50%, full entries keep 1 token before the refill).
+Either way, the Links blocks never push the total past the token budget, and full entries always have at least half of it before the refill.
 
 **Source:** `shared/…/related-summaries.ts` → `planRelatedSummaries`, `rankChildren`, `summariesToNames`; `relations.ts` → `summarizesLink`, `LINK_LABELS`; `retrieval.ts` → the shares and `linksEnabled`.
 

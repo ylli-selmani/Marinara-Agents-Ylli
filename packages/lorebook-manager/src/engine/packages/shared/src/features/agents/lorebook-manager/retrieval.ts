@@ -316,6 +316,9 @@ function findMatchingKey(entry: LmEntryNode, text: string): string | null {
 
 /** Places the World State's location brings in at most, the most specific first. */
 const MAX_LOCATION_PLACES = 3;
+
+/** The most of the token budget the Links blocks' two shares (summaries + names) take together. */
+const LINKS_MAX_PERCENT = 50;
 const LOCATION_MATCH = { matchWholeWords: true, caseSensitive: false, useRegex: false } as const;
 
 /**
@@ -1364,11 +1367,14 @@ export function simulateLorebookRetrieval(
   const maxOneHop = Number.isFinite(input.maxOneHop) && input.maxOneHop >= 0 ? input.maxOneHop : 0;
   const summarySettings = input.relatedSummaries ? normalizeRelatedSummarySettings(input.relatedSummaries) : null;
   // The Links blocks run when the caller passes their settings (R1). Names and summaries each have a share (R3); a
-  // share of 0% switches that half off, both at 0% the blocks.
-  const summaryShare = summarySettings ? Math.floor((budget * summarySettings.budgetPercent) / 100) : 0;
-  const namesShare = summarySettings ? Math.floor((budget * summarySettings.namesBudgetPercent) / 100) : 0;
-  const linksEnabled =
-    summarySettings !== null && (summarySettings.budgetPercent > 0 || summarySettings.namesBudgetPercent > 0);
+  // share of 0% switches that half off, both at 0% the blocks. Together they take at most half the budget (Ylli,
+  // 2026-12-06: "no way helptext should be more populous than the entries themselves"): summaries first, the names
+  // get what is left of the half. Capped here, on the values in effect, since a world can set one and inherit the other.
+  const summaryPercent = summarySettings?.budgetPercent ?? 0;
+  const namesPercent = Math.min(summarySettings?.namesBudgetPercent ?? 0, LINKS_MAX_PERCENT - summaryPercent);
+  const summaryShare = Math.floor((budget * summaryPercent) / 100);
+  const namesShare = Math.floor((budget * namesPercent) / 100);
+  const linksEnabled = summarySettings !== null && (summaryPercent > 0 || namesPercent > 0);
   const baseBudget =
     linksEnabled && summarySettings?.budgetMode === "reserved"
       ? Math.max(1, budget - summaryShare - namesShare)
@@ -1532,8 +1538,8 @@ export function simulateLorebookRetrieval(
       bookUsed,
       allocatedTokens,
       namesAllocatedTokens,
-      // Reserved mode too: with both shares at 50% the base budget floors at 1, and the links must not push the
-      // total past the budget.
+      // Reserved mode too. The 50% cap already keeps the reserved shares inside the budget; this ceiling holds it
+      // should the shares ever change.
       maxTotalTokens: leftover,
     });
     summaryInfo = plannedSummaries;

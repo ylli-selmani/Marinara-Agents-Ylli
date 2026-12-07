@@ -2085,6 +2085,43 @@ assert.ok(
     secondaryKeys: ["Fortress"],
   });
   assert.deepEqual(placesIn([fort], "the old Fortress"), ["lore:fort"], "OR ANY: a secondary key alone matches");
+
+  // Selective keyword badges include matched secondary key(s) on AND ANY / AND ALL.
+  const tavernKw = place("tavern-kw", "Aprida - Tavern", selective(["Aprida"], "Tavern"));
+  const nightAllKw = place("night-kw", "Aprida Night", {
+    keys: ["Aprida"],
+    selective: true,
+    selectiveLogic: "andAll",
+    secondaryKeys: ["Tavern", "Night"],
+  });
+  const notAnyKw = place("not-kw", "Quiet Aprida", {
+    keys: ["Aprida"],
+    selective: true,
+    selectiveLogic: "notAny",
+    secondaryKeys: ["Brawl"],
+  });
+  const orAnyKw = place("or-kw", "Side Gate", {
+    keys: ["Gate"],
+    selective: true,
+    selectiveLogic: "orAny",
+    secondaryKeys: ["Alley"],
+  });
+  const kwBadges = simulateLorebookRetrieval(
+    { ...simPayload, nodes: [tavernKw, nightAllKw, notAnyKw, orAnyKw] },
+    {
+      queryText: "We step into the Aprida Tavern at night through the Alley.",
+      activeCharacterIds: [],
+      tokenBudget: 2000,
+      maxOneHop: 0,
+      maxTextHits: 0,
+    },
+  );
+  const kwDetail = (ref: string) =>
+    kwBadges.activated.find((i) => i.entry.ref === ref)?.reasons.find((r) => r.kind === "keyword")?.detail;
+  assert.equal(kwDetail("lore:tavern-kw"), 'Keyword "Aprida" + "Tavern"');
+  assert.equal(kwDetail("lore:night-kw"), 'Keyword "Aprida" + "Tavern", "Night"');
+  assert.equal(kwDetail("lore:not-kw"), 'Keyword "Aprida"');
+  assert.equal(kwDetail("lore:or-kw"), 'Keyword "Alley"');
   const padded = [
     place("zquay", "Quay", { keys: ["      Mill      "] }),
     place("bridge", "Bridge"),
@@ -2770,15 +2807,20 @@ assert.ok(
     );
   const background = Array.from({ length: 24 }, (_, i) => makeEntry(`background-${i}`, `Background ${i}`));
   const looseSeed = { ...belongings, relationships: { fel: "part_of" } };
-  const weak = runNeeds([looseSeed, fel, ...background.slice(0, 4)]);
-  const strong = runNeeds([looseSeed, fel, ...background]);
+  const weak = runNeeds([looseSeed, fel, ...background.slice(0, 4)], { looseMatchesPullLinks: true });
+  const strongDefault = runNeeds([looseSeed, fel, ...background]);
+  const strong = runNeeds([looseSeed, fel, ...background], { looseMatchesPullLinks: true });
   const weakHit = weak.activated.find((item) => item.entry.ref === belongings.ref)!;
   const strongLooseHit = strong.activated.find((item) => item.entry.ref === belongings.ref)!;
   assert.ok(weakHit && weakHit.score < 3.5, `weak BM25 fixture: ${weakHit?.score}`);
   assert.ok(strongLooseHit && strongLooseHit.score >= 3.5, `strong BM25 fixture: ${strongLooseHit?.score}`);
   assert.ok(!weak.activated.some((item) => item.entry.ref === fel.ref));
+  assert.ok(
+    !strongDefault.activated.some((item) => item.entry.ref === fel.ref),
+    "loose matches do not pull 1-hop links by default",
+  );
   assert.equal(strong.activated.find((item) => item.entry.ref === fel.ref)?.tier, "graph_1hop");
-  const blocked = runNeeds([belongings, fel, ...background]);
+  const blocked = runNeeds([belongings, fel, ...background], { looseMatchesPullLinks: true });
   assert.ok(!blocked.activated.some((item) => item.entry.ref === fel.ref), "blocked loose seed cannot leak Fel");
   assert.equal(blocked.suppressed.find((item) => item.entry.ref === belongings.ref)?.detail, "Requires Fel");
   const keywordOpen = runNeeds([belongings, fel], { queryText: "Fel belongings" });

@@ -32,7 +32,7 @@ Simulate runs steps 1–10 with the saved settings. Peek and a real turn run all
 | Meaning query | The user's last **Messages to match** messages only (all messages when there is no user message yet). With **Include character context**, the AI's last replies are embedded separately too, and each entry keeps its stronger score. A query reads its last 4,000 characters and an entry is embedded from at most 6,000; embedding the query has 1 s. Books and entries set to skip vectors are never found by meaning. |
 | Location | World Maps first: the location the Engine passes, with the entries the map links to it, and the entries whose own links point at that map location. Without one, the World State tracker's location from the latest message before the turn. |
 | Active cards | Every Character Card in the chat (the ones the turn speaks for first) and the chat's Persona. |
-| Books | The Compendium's books, minus any the chat excludes. Lore runs only when the agent is added to the chat and a Compendium is bound. |
+| Books | The Compendium's books, minus any the chat excludes. Branched chats inherit their parent chat's bound Compendium until explicitly changed or unbound. Lore runs only when the agent is added to the chat and a Compendium is bound. |
 
 **Source:** `live-retrieval.ts` → `recentQueryMessages`, `meaningQueryText`, `meaningReplyText`, `resolveLiveLocation`; `semantic-index.ts` → `semanticScoresFor`.
 
@@ -57,12 +57,12 @@ Each way an entry can come in, and what it can start. **Tier** is the label Acti
 | Found by | Badge | Tier | Score | Primes neighbours | Pulls 1-hop | Holds summaries | Stage 2 checks it |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Constant** | `Constant entry` | Constant | +100 | Only when a key, the location or the text found it as well (see the seed rule below) | Same as primes | No, names only, unless a key or the location found it too | No |
-| Keyword | `Keyword "harbor"` | Direct | +10 | Yes | Yes | Yes, up to **Max per parent** | No |
+| Keyword | `Keyword "harbor"`, or `Keyword "harbor" + "fog"` on selective `AND ANY`/`AND ALL` | Direct | +10 | Yes | Yes | Yes, up to **Max per parent** | No |
 | Primed secondary key | `Secondary key "signal" (primed)` and `Primed by Maren (uses)` | Direct | 11, plus shared words and meaning | No (priming is already done) | Yes | Yes, up to **Max per parent** | No |
 | Map location link | `Linked to the current location "Aprida"` | Location (Direct when a keyword found it too) | +12 | Yes | Yes | Yes, first of all | No |
 | Location text | `Location "Aprida"` | Direct | +12 | Yes | Yes | Yes, first of all | No |
-| Shared words | `Text: "ferry", "dock" (4.2)` | Direct | the shared-word score | No | Only at a score of 3.5 or more (a primed pick adds 0.5) | No, names only | Yes |
-| Meaning | `Meaning match 0.42` | Direct | similarity × 2 | No | Not alone (at most 2); with shared words, at 3.5 or more | No, names only | Yes |
+| Shared words | `Text: "ferry", "dock" (4.2)` | Direct | the shared-word score | No | Only at a score of 3.5 or more (a primed pick adds 0.5) when **Loose matches can pull linked entries** is on | No, names only | Yes |
+| Meaning | `Meaning match 0.42` | Direct | similarity × 2 | No | Not alone (at most 2); with shared words, at 3.5 or more when **Loose matches can pull linked entries** is on | No, names only | Yes |
 | A card's linked entry | `Current state of Mina's linked entry` | Card state | 1 | Yes | Yes | Yes, up to **Max per parent** | No |
 | 1-hop link | `1-hop located_in ← Lighthouse` | Linked | link weight × seed score | No | No | Yes, up to **Max per pulled parent** | No |
 | A card's link | `Card link (Mina) ally_of — Mina entry` | Linked | link weight × seed score + shared words × 0.25 | No | No | Yes, up to **Max per pulled parent** | No |
@@ -78,8 +78,8 @@ Details:
 | Shared words | Words of 2 or more letters or digits, common words and **Words to skip** left out, `{{macros}}` removed. An entry's name counts 2.5×, its keys 2×, its summary 1.5× and its text 1×. |
 | Shared-word bar | The score a shared-word pick needs, set by **Shared-word strictness**: Loose 1.5 for a one-word text, else 3.0 or 35% of the best score, whichever is higher; Normal 1.8, else 4.0 or 45%; Strict 2.2, else 5.0 or 55%. |
 | Shared words on a found entry | An entry a constant, keyword or location found adds its shared-word score when it is 2.0 or more, and its meaning score (× 2) when it passes **Min. similarity**. |
-| Text and meaning picks | At most **Shared-word matches** (5) of them, ranked by both lists together (reciprocal rank fusion). Entries found only by meaning take at most half the slots, rounded up (3 of 5). Entries with secondary keys and selective on never come in this way. |
-| Seed rule | An entry starts priming and pulling when its turn score is 2.2 or more and a keyword or the location found it, else 3.5 or more. A constant's turn score leaves out its 100, so a constant alone starts nothing. |
+| Text and meaning picks | At most **Shared-word matches** (5) of them, ranked by both lists together (reciprocal rank fusion). Entries found only by meaning take at most **Max meaning-only** (3) slots, capped by **Shared-word matches**. Entries with secondary keys and selective on never come in this way. |
+| Seed rule | A keyword or location hit starts priming and pulling when its turn score is 2.2 or more. A loose hit (shared words or meaning only, 3.5 or more) never primes, and only pulls 1-hop links when **Loose matches can pull linked entries** is on. A constant's turn score leaves out its 100, so a constant alone starts nothing. |
 | Seed score (1-hop) | The seed's turn score ÷ 10, kept between 0.75 and 1.5. An active card's linked entry counts 1.0, unless the turn found it too. |
 | 1-hop score | link weight × seed score + the neighbour's shared-word score × 0.25. When several seeds pull one entry, it keeps the highest score and every reason. |
 | 2-hop | A 1-hop entry brings the sections pinned to it (`part_of`, **Pin**, stored on the section). One step only; a section needs its 1-hop parent in the prompt. |
@@ -297,12 +297,12 @@ Live turns only; Simulate never runs it.
 | Setting | What happens |
 | --- | --- |
 | **Off (fastest)** (default) | Loose picks go in as found |
-| **Decision model** | One yes/no question per loose pick to the Decision model from Settings, at most 16; picks past 16 stay unasked. A pick the model answers below its threshold drops. |
-| **Librarian (language model)** | One call to the Librarian's **Connection** (else the agents' default, then the chat's) with the scene and a table of the picks (name, tag, 6 keys, a 240-character summary), at temperature 0 and up to 600 tokens. It answers with the ids to drop (or to keep). The prompt is editable in **Settings → Prompts**. |
+| **Decision model** | One yes/no question per checked candidate to the Decision model from Settings, up to **Max checks** (16); picks past that limit stay unasked. A pick the model answers below its threshold drops. |
+| **Librarian (language model)** | One call to the Librarian's **Connection** (else the agents' default, then the chat's) with the scene and a table of the checked candidates (name, tag, 6 keys, a 240-character summary), at temperature 0 and up to 600 tokens, up to **Max checks** (16). It answers with the ids to drop (or to keep). The prompt is editable in **Settings → Prompts**. |
 
 | Rule | Value |
 | --- | --- |
-| What it checks | Entries every reason of which is shared words, meaning or priming (a primed text pick). Constants, keywords, primed keys, the location, cards and links are never checked. |
+| What it checks | Controlled by **What to check**: **Loose matches only** (entries every reason of which is shared words, meaning or priming), **Loose + their 1-hop links** (also 1-hop neighbors pulled solely by those loose picks), or **Loose + all 1-hop links** (loose picks plus all 1-hop neighbors). Pinned `part_of` sections, constants, keywords, primed keys, the location and card hits are never checked. |
 | Time | 3.5 s, and never past the Engine's 5 s limit minus 0.5 s for the rest of the turn. Under 0.3 s left: skipped. |
 | Failing | Fails open: unavailable, timed out, failed or an unreadable answer keeps every pick |
 | Same answer | The same chat, mode, connection, messages, picks and prompt get the same answer for 10 minutes (Peek, the send, every swipe); 100 answers kept |
@@ -349,11 +349,15 @@ A card's linked entry is the lore entry that `represents` it (**Create linked lo
 | **Shared-word matches** | 5 | 0–25 | Shared-word and meaning picks per turn; 0 turns both off |
 | **Extra linked entries** | 6 | 0–20 | 1-hop entries per turn; 0 turns link pulls off |
 | **Respect each lorebook's own token budget when no override is set** | Off | | Uses a book's own budget when the Compendium sets none for it |
+| **Loose matches can pull linked entries** | Off | | Allows loose hits (score 3.5+) to pull 1-hop linked neighbors |
 | Per-book budgets (Compendium editor) | none | | A cap per book; beats the book's own budget |
 | **Also find entries by meaning, not just keywords** | Off | | Meaning picks, from the books' vectors |
 | **Min. similarity** | 0.15 | 0.05–0.95 | How close in meaning a pick has to be |
+| **Max meaning-only** | 3 | 0–25 | Most entries found by meaning alone, capped by **Shared-word matches** |
 | **Include character context** | On | | Also embeds the AI's replies; each entry keeps its stronger score |
 | **Check loose matches** | Off (fastest) | | [Stage 2](#stage-2-check-loose-matches) |
+| **What to check** | Loose matches only | | Which entries Stage 2 evaluates when enabled |
+| **Max checks** | 16 | 1–32 | Most candidates Stage 2 evaluates per turn |
 | **Connection** | Agents' default, then the chat's | | The Librarian's model |
 | **Shared-word strictness** | Normal | Loose / Normal / Strict | The shared-word bar |
 | **Words to skip** | none | up to 200 | Never count as shared words; keywords still match them |
@@ -410,7 +414,7 @@ Each entry row:
 | Badge | Color | Means |
 | --- | --- | --- |
 | `Constant entry` | neutral | **Constant** |
-| `Keyword "x"`, `Secondary key "x" (primed)` | green | A key matched |
+| `Keyword "x"`, `Keyword "x" + "y"`, `Secondary key "x" (primed)` | green | A key matched (including matched secondary key(s) on selective `AND` entries) |
 | `Linked to the current location "x"`, `Location "x"` | teal | The map or the location text |
 | `Text: "ferry", "dock", "pier" +2 (4.3)` | blue | Shared words: up to three of them, how many more, and the score |
 | `Meaning match 0.42` | amber | Meaning similarity |

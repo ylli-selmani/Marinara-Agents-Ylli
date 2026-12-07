@@ -32,13 +32,16 @@ import type {
   LmGraphPayload,
   LmPlacementSettings,
   LmProposal,
+  LmScribeProseMode,
   LmNodeToolMode,
   LmLinkChange,
   LmLinkWrite,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { resolveEntryPlacementGroup } from "../../../../shared/src/features/agents/lorebook-manager/placement.js";
 import {
+  LM_SHEET_LEAD,
   isPopulatedSheetValue,
+  isProseOnlyContent,
   missingSheetLines,
   stubSheetFields,
   sheetFieldEdits,
@@ -52,7 +55,7 @@ import {
   listCompendiums,
   LOREBOOK_MANAGER_PACKAGE_ID,
 } from "./compendiums-store.js";
-import { compendiumForChat } from "./live-claims.js";
+import { resolveCompendiumForChat } from "./live-claims.js";
 import { getLorebookManagerRuntime, type LorebookManagerDocumentStore } from "./package-runtime.js";
 import { createProposal, dismissProposal, listProposals } from "./proposals-store.js";
 import { comparableFact } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
@@ -162,17 +165,34 @@ export function scribeSheetFields(
   }
   return sheetFields(entry.inferredFamily ?? entry.family, sheets);
 }
-function scribeMissingFields(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string[] {
-  return entry.content.trim() ? missingSheetLines(entry.content, scribeSheetFields(entry, sheets, placement)) : [];
+function scribeMissingFields(
+  entry: ScribeEntry,
+  sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
+  proseMode: LmScribeProseMode = "keep_prose",
+): string[] {
+  if (!entry.content.trim()) return [];
+  const template = scribeSheetFields(entry, sheets, placement);
+  if (template.length === 0) return [];
+  if (isProseOnlyContent(entry.content)) {
+    return proseMode === "convert_to_sheet" ? [...template] : [];
+  }
+  return missingSheetLines(entry.content, template);
 }
 
 /** What the model read of an entry: its name and content, under these rules. A change to either untidies it again. */
-export function scribeHash(entry: ScribeEntry, sheets?: LmSheetOverrides, placement?: LmPlacementSettings): string {
-  const missingFields = scribeMissingFields(entry, sheets, placement);
+export function scribeHash(
+  entry: ScribeEntry,
+  sheets?: LmSheetOverrides,
+  placement?: LmPlacementSettings,
+  proseMode: LmScribeProseMode = "keep_prose",
+): string {
+  const missingFields = scribeMissingFields(entry, sheets, placement, proseMode);
   const missing = missingFields.length > 0;
   const linked = isStubRelationships(entry.relationships ?? {});
+  const converting = proseMode === "convert_to_sheet" && isProseOnlyContent(entry.content);
   const version = isPlaceholderEntryTitle(entry.name) ? 7 : missing ? (linked ? 6 : 5) : SCRIBE_RULES_VERSION;
-  const text = `${version}\n${entry.name}\n${entry.content}${
+  const text = `${version}${converting ? ":convert" : ""}\n${entry.name}\n${entry.content}${
     missing
       ? `\n${missingFields
           .map((field) => field.toLowerCase())
@@ -203,9 +223,10 @@ function triesOf(
   entry: LmEntryNode,
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
+  proseMode: LmScribeProseMode = "keep_prose",
 ): number {
   const attempt = state.attempts[entry.id];
-  return attempt && attempt.hash === scribeHash(entry, sheets, placement) ? attempt.count : 0;
+  return attempt && attempt.hash === scribeHash(entry, sheets, placement, proseMode) ? attempt.count : 0;
 }
 
 /** The state with these entries untidied and their tries cleared (Redo, before its run is recorded). */
@@ -259,6 +280,7 @@ async function saveScribeState(
   },
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
+  proseMode: LmScribeProseMode = "keep_prose",
 ): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { state: stored, revision } = await readState(documents, compendiumId);
@@ -271,13 +293,13 @@ async function saveScribeState(
       state.tidied[entryId] = to;
     }
     for (const entry of change.tidied ?? []) {
-      state.tidied[entry.id] = scribeHash(entry, sheets, placement);
+      state.tidied[entry.id] = scribeHash(entry, sheets, placement, proseMode);
       delete state.attempts[entry.id];
     }
     for (const entry of change.tried ?? []) {
       state.attempts[entry.id] = {
-        hash: scribeHash(entry, sheets, placement),
-        count: triesOf(state, entry, sheets, placement) + 1,
+        hash: scribeHash(entry, sheets, placement, proseMode),
+        count: triesOf(state, entry, sheets, placement, proseMode) + 1,
       };
     }
     const now = new Date().toISOString();
@@ -393,6 +415,7 @@ function untidied(
   pending: readonly LmProposal[],
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
+  proseMode: LmScribeProseMode = "keep_prose",
 ): LmEntryNode[] {
   const books = new Set(compendium.lorebookIds);
   const waiting = new Set(
@@ -400,12 +423,14 @@ function untidied(
       .filter((proposal) => proposal.source === "scribe_weaver" && proposal.kind === "update_entry")
       .map((proposal) => proposal.targetEntryId),
   );
-  const tries = (entry: LmEntryNode) => triesOf(state, entry, sheets, placement);
+  const tries = (entry: LmEntryNode) => triesOf(state, entry, sheets, placement, proseMode);
   return payload.nodes
     .filter((node): node is LmEntryNode => node.nodeType === "lore" && books.has(node.lorebookId))
     .filter(
       (entry) =>
-        !entry.locked && !waiting.has(entry.id) && state.tidied[entry.id] !== scribeHash(entry, sheets, placement),
+        !entry.locked &&
+        !waiting.has(entry.id) &&
+        state.tidied[entry.id] !== scribeHash(entry, sheets, placement, proseMode),
     )
     .map((entry, index) => ({ entry, index }))
     .sort((a, b) => tries(a.entry) - tries(b.entry) || gapScore(b.entry) - gapScore(a.entry) || a.index - b.index)
@@ -424,7 +449,8 @@ export async function countUntidied(compendiumId: string): Promise<number> {
     getSettings(documents),
   ]);
   const settings = resolveCompendiumSettings(defaults, compendium.overrides);
-  return untidied(payload, compendium, state, pending, settings.sheets, settings.placement).length;
+  return untidied(payload, compendium, state, pending, settings.sheets, settings.placement, settings.scribe.proseMode)
+    .length;
 }
 
 /**
@@ -445,7 +471,7 @@ export async function untidiedEntryIds(lorebookIds: readonly string[], compendiu
     ]);
     const settings = resolveCompendiumSettings(defaults, compendium.overrides);
     const books = new Set(lorebookIds);
-    return untidied(payload, compendium, state, pending, settings.sheets, settings.placement)
+    return untidied(payload, compendium, state, pending, settings.sheets, settings.placement, settings.scribe.proseMode)
       .filter((entry) => books.has(entry.lorebookId))
       .map((entry) => entry.id);
   }
@@ -478,7 +504,7 @@ export async function untidiedEntryIds(lorebookIds: readonly string[], compendiu
       (entry) =>
         !entry.locked &&
         !waiting.has(entry.id) &&
-        !tidiedAs.get(entry.id)?.has(scribeHash(entry, settings.sheets, settings.placement)),
+        !tidiedAs.get(entry.id)?.has(scribeHash(entry, settings.sheets, settings.placement, settings.scribe.proseMode)),
     )
     .map((entry) => entry.id);
 }
@@ -514,9 +540,11 @@ export function scribeUserPrompt(
   keyUse: ReadonlyMap<string, number> = new Map(),
   sheets?: LmSheetOverrides,
   placement?: LmPlacementSettings,
+  proseMode: LmScribeProseMode = "keep_prose",
 ): string {
   const blocks = batch.map((entry, index) => {
-    const missing = scribeMissingFields(entry, sheets, placement);
+    const missing = scribeMissingFields(entry, sheets, placement, proseMode);
+    const converting = proseMode === "convert_to_sheet" && missing.length > 0 && isProseOnlyContent(entry.content);
     const content = entry.content.length > CONTENT_CHARS ? `${entry.content.slice(0, CONTENT_CHARS)}…` : entry.content;
     const keys = entry.keys.map((key) => {
       const others = (keyUse.get(comparableFact(key)) ?? 1) - 1;
@@ -528,6 +556,7 @@ export function scribeUserPrompt(
       ...(isPlaceholderEntryTitle(entry.name) ? ["placeholder title: yes"] : []),
       `summary: ${summaryText(entry.description) || "(none)"}`,
       `tag: ${entry.tag.trim() || "(none)"}`,
+      ...(converting ? ["convert prose to sheet: yes"] : []),
       ...(missing.length > 0 ? [`missing sheet lines: ${missing.join(", ")}`] : []),
       `keys: ${keys.join(", ") || "(none)"}`,
       ...(entry.constant ? ["always on: yes"] : []),
@@ -767,7 +796,7 @@ export async function runScribeWeaver(
   const state = withoutEntries(stored, redoIds);
   const everyUntidied = targeted
     ? []
-    : untidied(payload, compendium, state, pending, settings.sheets, settings.placement);
+    : untidied(payload, compendium, state, pending, settings.sheets, settings.placement, scribe.proseMode);
   let candidates = everyUntidied;
   if (targeted) {
     const wanted = new Set(options.entryIds ?? []);
@@ -793,7 +822,7 @@ export async function runScribeWeaver(
     : options.entryIds
       ? candidates.slice(0, scribe.batchSize)
       : neighbourhoodBatch(candidates, payload, scribe.batchSize, (entry) =>
-          triesOf(state, entry, settings.sheets, settings.placement),
+          triesOf(state, entry, settings.sheets, settings.placement, scribe.proseMode),
         );
   let remainingAfter = targeted
     ? 0
@@ -884,7 +913,7 @@ export async function runScribeWeaver(
     ? null
     : await ask(
         composePrompt("scribe", settings.prompts),
-        scribeUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement),
+        scribeUserPrompt(batch, nameOf, keyUse, settings.sheets, settings.placement, scribe.proseMode),
       );
   if (tidyAnswer && !tidyAnswer.ok)
     return tidyAnswer.aborted ? { status: "failed", run: null } : failed(tidyAnswer.detail);
@@ -977,24 +1006,35 @@ export async function runScribeWeaver(
     if (description && !summaryText(entry.description)) patch.description = description;
     const tag = cleanText(item.tag, TAG_CHARS).toLowerCase();
     if (tag && !entry.tag.trim()) patch.tag = tag;
-    // Tidy fills missing lines only: the Description an entry's opening prose stands for, or any filled line, stays.
-    const missingFields = new Set(
-      scribeMissingFields(entry, settings.sheets, settings.placement).map((field) => field.toLowerCase()),
-    );
+    const missingList = scribeMissingFields(entry, settings.sheets, settings.placement, scribe.proseMode);
+    const missingFields = new Set(missingList.map((field) => field.toLowerCase()));
+    const convertingProse =
+      scribe.proseMode === "convert_to_sheet" && missingList.length > 0 && isProseOnlyContent(entry.content);
     if (missingFields.size > 0) {
       const fieldEdits = sheetFieldEdits(
         entry.content,
         scribeSheetFields(entry, settings.sheets, settings.placement),
         item.fields,
+        convertingProse,
       )
-        .filter((edit) => missingFields.has(edit.field.toLowerCase()) && !isPopulatedSheetValue(edit.from))
+        .filter(
+          (edit) =>
+            missingFields.has(edit.field.toLowerCase()) &&
+            (!isPopulatedSheetValue(edit.from) ||
+              (convertingProse && edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase())),
+        )
         .filter((edit) => {
           if (groundedSheetValue(edit.to, entry.content)) return true;
           skipped.push({ name: `${entry.name}'s ${edit.field}`, why: "not in the entry's text" });
           return false;
         })
         .slice(0, 6);
-      if (fieldEdits.length > 0) patch.fieldEdits = fieldEdits;
+      if (fieldEdits.length > 0) {
+        patch.fieldEdits = fieldEdits;
+        if (convertingProse && fieldEdits.some((edit) => edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase())) {
+          patch.replaceProse = true;
+        }
+      }
     }
     // A too-broad key out: only one the entry has, never its own name, and at least one key stays (checked below).
     const removeKeys: string[] = [];
@@ -1030,7 +1070,7 @@ export async function runScribeWeaver(
       !patch.description &&
       entry.content.trim().length >= SPARSE_CONTENT_MIN_CHARS
     ) {
-      const tries = triesOf(state, entry, settings.sheets, settings.placement) + 1;
+      const tries = triesOf(state, entry, settings.sheets, settings.placement, scribe.proseMode) + 1;
       if (tries >= MAX_SUMMARY_TRIES) {
         tidied.push(entry);
         skipped.push({ name: entry.name, why: `no summary after ${tries} tries` });
@@ -1554,6 +1594,7 @@ export async function runScribeWeaver(
       { untidy: redoIds, tidied, tried },
       settings.sheets,
       settings.placement,
+      scribe.proseMode,
     );
   }
   // Replaced suggestions go only now so a failed model call keeps existing cards intact; force only dismisses batched entries.
@@ -1635,7 +1676,7 @@ async function compendiumOf(proposal: LmProposal): Promise<LmCompendium | null> 
   if (proposal.compendiumId) return getCompendium(documents, proposal.compendiumId);
   const run = (await listScribeRuns()).find((record) => record.proposalIds.includes(proposal.id));
   if (run) return getCompendium(documents, run.compendiumId);
-  const fromChat = proposal.chatId ? compendiumForChat(proposal.chatId) : null;
+  const fromChat = proposal.chatId ? await resolveCompendiumForChat(proposal.chatId) : null;
   if (fromChat && fromChat.lorebookIds.includes(proposal.lorebookId)) return fromChat;
   const all = await listCompendiums(getLorebookManagerRuntime().persistence.documents);
   return all.find((compendium) => compendium.lorebookIds.includes(proposal.lorebookId)) ?? null;
@@ -1662,6 +1703,7 @@ export async function advanceScribeFill(proposal: LmProposal, from: string, to: 
     },
     settings.sheets,
     settings.placement,
+    settings.scribe.proseMode,
   );
 }
 

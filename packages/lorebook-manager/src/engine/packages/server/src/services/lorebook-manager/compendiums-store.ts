@@ -20,7 +20,11 @@ import type {
   LmRecallSettings,
   LmWorldSettings,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import type { LorebookManagerDocumentRecord, LorebookManagerDocumentStore } from "./package-runtime.js";
+import type {
+  LorebookManagerChatRecord,
+  LorebookManagerDocumentRecord,
+  LorebookManagerDocumentStore,
+} from "./package-runtime.js";
 import { getSettings } from "./settings-store.js";
 
 export const LOREBOOK_MANAGER_PACKAGE_ID = "lorebook-manager";
@@ -362,27 +366,83 @@ export async function deleteCompendium(
   return true;
 }
 
+const MAX_BRANCH_INHERITANCE_DEPTH = 10;
+
+export function parentChatIdFromRecord(chat: LorebookManagerChatRecord | null | undefined): string | null {
+  const fromBranch = typeof chat?.branch?.parentChatId === "string" ? chat.branch.parentChatId.trim() : "";
+  if (fromBranch) return fromBranch;
+  if (!chat?.metadata) return null;
+  let parsed: unknown = chat.metadata;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+  const meta = asRecord(parsed);
+  const fromMeta = typeof meta.branchParentChatId === "string" ? meta.branchParentChatId.trim() : "";
+  return fromMeta || null;
+}
+
 export async function getChatCompendiumBinding(
   documents: LorebookManagerDocumentStore,
   chatId: string,
+  getChat?: (chatId: string) => Promise<LorebookManagerChatRecord | null>,
+  onDiscoveredParent?: (chatId: string, parentChatId: string) => void,
 ): Promise<LmChatCompendiumBinding> {
   const cleanChatId = chatId.trim();
   if (!cleanChatId) throw new CompendiumStoreError("Chat id is required", 400);
 
   const doc = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, chatBindingDocId(cleanChatId));
-  if (!doc || doc.kind !== CHAT_BINDING_DOC_KIND) {
-    return { chatId: cleanChatId, compendiumId: null, revision: 0, updatedAt: "" };
+  if (doc && doc.kind === CHAT_BINDING_DOC_KIND) {
+    const data = asRecord(doc.data);
+    const compendiumId =
+      typeof data.compendiumId === "string" && data.compendiumId.trim() ? data.compendiumId.trim() : null;
+    const stillExists = compendiumId ? await compendiumExists(documents, compendiumId) : false;
+    return {
+      chatId: cleanChatId,
+      compendiumId: stillExists ? compendiumId : null,
+      revision: doc.revision,
+      updatedAt: doc.updatedAt,
+      inheritedFromChatId: null,
+    };
   }
-  const data = asRecord(doc.data);
-  const compendiumId =
-    typeof data.compendiumId === "string" && data.compendiumId.trim() ? data.compendiumId.trim() : null;
-  const stillExists = compendiumId ? await compendiumExists(documents, compendiumId) : false;
-  return {
-    chatId: cleanChatId,
-    compendiumId: stillExists ? compendiumId : null,
-    revision: doc.revision,
-    updatedAt: doc.updatedAt,
-  };
+
+  if (typeof getChat === "function") {
+    const visited = new Set<string>([cleanChatId]);
+    let currentId = cleanChatId;
+    for (let depth = 0; depth < MAX_BRANCH_INHERITANCE_DEPTH; depth += 1) {
+      const chat = await getChat(currentId).catch(() => null);
+      const parentId = parentChatIdFromRecord(chat);
+      if (!parentId || visited.has(parentId)) break;
+      visited.add(parentId);
+      onDiscoveredParent?.(currentId, parentId);
+      const parentDoc = await documents.getById(LOREBOOK_MANAGER_PACKAGE_ID, chatBindingDocId(parentId));
+      if (parentDoc && parentDoc.kind === CHAT_BINDING_DOC_KIND) {
+        const parentData = asRecord(parentDoc.data);
+        const compendiumId =
+          typeof parentData.compendiumId === "string" && parentData.compendiumId.trim()
+            ? parentData.compendiumId.trim()
+            : null;
+        const stillExists = compendiumId ? await compendiumExists(documents, compendiumId) : false;
+        if (stillExists && compendiumId) {
+          return {
+            chatId: cleanChatId,
+            compendiumId,
+            revision: 0,
+            updatedAt: "",
+            inheritedFromChatId: parentId,
+          };
+        }
+        // An explicit "None" (null) or dangling binding on an ancestor stops inheritance.
+        break;
+      }
+      currentId = parentId;
+    }
+  }
+
+  return { chatId: cleanChatId, compendiumId: null, revision: 0, updatedAt: "", inheritedFromChatId: null };
 }
 
 export async function setChatCompendiumBinding(

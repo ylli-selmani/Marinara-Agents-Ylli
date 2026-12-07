@@ -552,7 +552,7 @@ async function main() {
     books.push({ id: "sheets", data: { name: "Sheets", category: "world" }, entries: sheetEntries });
     const sheetEntry = (id: string) => sheetEntries.find((item) => item.id === id)!;
     const sheets = { character: ["Role", "Rank", "Affiliation", "Age", "Status"] };
-    await saveSettings(documents, { sheets });
+    await saveSettings(documents, { sheets, scribe: { proseMode: "convert_to_sheet" } });
     await createCompendium(documents, { name: "Other sheet owner", lorebookIds: ["sheets"] });
     const sheetCompendium = await createCompendium(documents, { name: "Sheets", lorebookIds: ["sheets"] });
     const fills: Record<string, Array<{ field: string; value: string }>> = {
@@ -586,7 +586,7 @@ async function main() {
     const blocks = tidyPrompt().split(/\n\n/u);
     assert.match(
       blocks.find((block) => block.includes("] Kakashi\n"))!,
-      /tag: character\nmissing sheet lines: Role, Rank, Affiliation, Age, Status\n/,
+      /tag: character\nconvert prose to sheet: yes\nmissing sheet lines: Role, Rank, Affiliation, Age, Status\n/,
     );
     assert.match(
       blocks.find((block) => block.includes("] Veteran\n"))!,
@@ -652,14 +652,19 @@ async function main() {
       scribeHash(graphEntry("Role: leader", "character"), { character: ["Role"] }),
       legacyHash("Hash", "Role: leader"),
     );
-    assert.notEqual(
-      scribeHash(graphEntry(prose, "character"), sheets),
+    assert.equal(
+      scribeHash(graphEntry(prose, "character"), sheets, undefined, "keep_prose"),
       legacyHash("Hash", prose),
-      "tagging a prose entry exposes sheet gaps",
+      "keep_prose keeps prose-only entries free of sheet gaps",
+    );
+    assert.notEqual(
+      scribeHash(graphEntry(prose, "character"), sheets, undefined, "convert_to_sheet"),
+      legacyHash("Hash", prose),
+      "convert_to_sheet exposes sheet gaps on a prose entry",
     );
     assert.equal(
-      scribeHash({ ...graphEntry(prose, "lore"), inferredFamily: "character" }, sheets),
-      scribeHash(graphEntry(prose, "character"), sheets),
+      scribeHash({ ...graphEntry(prose, "lore"), inferredFamily: "character" }, sheets, undefined, "convert_to_sheet"),
+      scribeHash(graphEntry(prose, "character"), sheets, undefined, "convert_to_sheet"),
     );
     const stateOnlyStub = {
       ...graphEntry(
@@ -734,7 +739,7 @@ ${content}`)
       description: "Already summarized.",
       keys: ["Teacher"],
       matchWholeWords: true,
-      content: "An instructor.",
+      content: "An instructor.\nCurrently: teaching",
     });
     fills.Teacher = [{ field: "Role", value: "instructor" }];
     await runScribeWeaver(sheetCompendium.id, { entryIds: ["complete"] });
@@ -744,7 +749,7 @@ ${content}`)
       !(await untidiedEntryIds(["sheets"])).includes("complete"),
       "finishing a sheet advances its hash from version 5 to 4",
     );
-    await saveSettings(documents, { sheets: { character: ["Role", "Age"] } });
+    await saveSettings(documents, { sheets: { character: ["Role", "Age"] }, scribe: { proseMode: "keep_prose" } });
     sheetEntries.push({
       id: "stub",
       name: "Stub",
@@ -2169,6 +2174,122 @@ ${content}`)
       members,
       "five members, five links",
     );
+
+    // Explicit convert_to_sheet replaces multi-paragraph prose cleanly with Description + sheet lines (no duplicate prose).
+    const multiPara = "Vera is a quiet lantern-maker by the east pier.\n\nShe keeps spare oil for the night watch.";
+    books.push({
+      id: "convert-book",
+      data: { name: "Convert lore", category: "world" },
+      entries: [
+        {
+          id: "conv-vera",
+          name: "Vera",
+          keys: ["Vera"],
+          tag: "character",
+          description: "Lantern-maker by the east pier.",
+          content: multiPara,
+        },
+      ],
+    });
+    await saveSettings(documents, {
+      sheets: { character: ["Description", "Role"] },
+      scribe: { proseMode: "convert_to_sheet" },
+    });
+    const convertWorld = await createCompendium(documents, { name: "Convert", lorebookIds: ["convert-book"] });
+    answer = (prompt) => {
+      if (isLinks(prompt)) return JSON.stringify({ entries: [] });
+      return JSON.stringify({
+        entries: [
+          {
+            id: shortId(prompt, "Vera"),
+            fields: [
+              { field: "Description", value: "Vera is a quiet lantern-maker by the east pier." },
+              { field: "Role", value: "Lantern-maker" },
+            ],
+          },
+        ],
+      });
+    };
+    const convRun = await runScribeWeaver(convertWorld.id);
+    assert.equal(convRun.status, "done");
+    const convProposal = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "conv-vera")!;
+    assert.equal(convProposal.patch.replaceProse, true);
+    await applyProposal(runtime, convProposal.id);
+    assert.equal(
+      (books.find((b) => b.id === "convert-book")!.entries[0] as Record<string, unknown>).content,
+      "Description: Vera is a quiet lantern-maker by the east pier.\nRole: Lantern-maker",
+      "convert_to_sheet replaces multi-paragraph raw prose instead of appending duplicate lines below it",
+    );
+    assert.equal(await countUntidied(convertWorld.id), 0);
+
+    // Default keep_prose leaves prose-only entries untouched (no missing sheet lines or fieldEdits), while filling structured entries.
+    books.push({
+      id: "keep-prose-book",
+      data: { name: "Keep prose lore", category: "world" },
+      entries: [
+        {
+          id: "kp-maren",
+          name: "Maren",
+          keys: ["Maren"],
+          tag: "character",
+          description: "Dockmaster at the east pier.",
+          content: "Maren is the dockmaster at the east pier. She keeps an iron whistle on a braided cord.",
+        },
+        {
+          id: "kp-bram",
+          name: "Bram",
+          keys: ["Bram"],
+          tag: "character",
+          description: "Bram is a harbor pilot.",
+          content: "Role: Harbor pilot\nAffiliation: East Pier Guild",
+        },
+      ],
+    });
+    await saveSettings(documents, {
+      sheets: { character: ["Description", "Role"] },
+      scribe: { proseMode: "keep_prose" },
+    });
+    const keepProseWorld = await createCompendium(documents, { name: "Keep Prose", lorebookIds: ["keep-prose-book"] });
+    answer = (prompt) => {
+      if (isLinks(prompt)) return JSON.stringify({ entries: [] });
+      return JSON.stringify({
+        entries: [
+          {
+            id: shortId(prompt, "Maren"),
+            fields: [
+              { field: "Description", value: "Dockmaster at the east pier." },
+              { field: "Role", value: "Dockmaster" },
+            ],
+          },
+          {
+            id: shortId(prompt, "Bram"),
+            fields: [{ field: "Description", value: "Harbor pilot for the East Pier Guild." }],
+          },
+        ],
+      });
+    };
+    const keepProseRun = await runScribeWeaver(keepProseWorld.id);
+    assert.equal(keepProseRun.status, "done");
+    const kpBlocks = tidyPrompt().split(/\n\n/u);
+    assert.ok(
+      !kpBlocks.find((block) => block.includes("] Maren\n"))!.includes("missing sheet lines:"),
+      "keep_prose never emits missing sheet lines for prose-only entries",
+    );
+    assert.match(
+      kpBlocks.find((block) => block.includes("] Bram\n"))!,
+      /missing sheet lines: Description\n/,
+      "keep_prose still asks for missing template fields on entries that already use Field: lines",
+    );
+    const kpPending = (await listProposals(documents, "pending")).filter((p) => p.lorebookId === "keep-prose-book");
+    assert.equal(
+      kpPending.find((p) => p.targetEntryId === "kp-maren"),
+      undefined,
+      "keep_prose discards fieldEdits on prose-only entries instead of creating a sheet proposal",
+    );
+    const bramProposal = kpPending.find((p) => p.targetEntryId === "kp-bram")!;
+    assert.deepEqual(bramProposal.patch.fieldEdits, [
+      { field: "Description", from: null, to: "Harbor pilot for the East Pier Guild." },
+    ]);
   } finally {
     stopScribeWeaver();
     resetLiveClaims();

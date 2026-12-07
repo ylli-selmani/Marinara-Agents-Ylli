@@ -42,7 +42,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import { scribeAfterLoresmith } from "./scribe-weaver.js";
-import { agentAddedToChat, compendiumForChat } from "./live-claims.js";
+import { agentAddedToChat, compendiumForChat, resolveCompendiumForChat } from "./live-claims.js";
 import { STORY_SPEAKERS, clipText, formatChatMessages, messageBody } from "./chat-excerpts.js";
 import { parseExtra } from "./live-retrieval.js";
 import {
@@ -633,7 +633,7 @@ export async function runLoresmith(
       : options.force
         ? "manual"
         : "auto";
-  const compendium = compendiumForChat(chatId);
+  const compendium = await resolveCompendiumForChat(chatId);
   const base = (status: LmLoresmithRunStatus, detail?: string): LmLoresmithRunRecord => ({
     at: new Date().toISOString(),
     chatId,
@@ -1139,7 +1139,7 @@ interface BackfillJob {
 const backfillJobs = new Map<string, BackfillJob>();
 
 async function olderUnreadMessages(chatId: string, runtime: LorebookManagerRuntimeHost) {
-  const compendium = compendiumForChat(chatId);
+  const compendium = await resolveCompendiumForChat(chatId);
   const settings = await getSettings(runtime.persistence.documents);
   const loresmith = compendium
     ? resolveLoresmithSettings(settings.loresmith, compendium.overrides)
@@ -1230,6 +1230,7 @@ export async function startLoresmithRange(
   range: { from: number; to: number },
 ): Promise<LmLoresmithBackfillJob> {
   const runtime = getLorebookManagerRuntime();
+  await resolveCompendiumForChat(chatId);
   assertBackfillCanStart(chatId, runtime);
   const previous = backfillJobs.get(chatId);
   const job: BackfillJob = {

@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import type { LmLiveRunRecord } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import {
   createCompendium,
+  getChatCompendiumBinding,
   updateCompendium,
   setChatCompendiumBinding,
 } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendiums-store.js";
@@ -732,7 +733,72 @@ async function main() {
     await setChatCompendiumBinding(documents, "chat-1", null);
     await refreshLiveClaims();
     assert.equal(claimLorebooksForChat({ chatId: "chat-1", chatMeta: added }), null, "unbinding releases the claim");
-    restoreRuntime();
+
+    // Branched chats inherit parent Compendium bindings unless explicitly rebound or unbound.
+    await setChatCompendiumBinding(documents, "parent-chat", worldBCompendium.id);
+    await refreshLiveClaims();
+    const branchChats: Record<string, { id: string; parentId?: string }> = {
+      "parent-chat": { id: "parent-chat" },
+      "branch-1": { id: "branch-1", parentId: "parent-chat" },
+      "branch-2": { id: "branch-2", parentId: "branch-1" },
+    };
+    const lookupBranchChat = async (id: string) => {
+      const rec = branchChats[id];
+      return rec
+        ? {
+            id: rec.id,
+            name: rec.id,
+            characterIds: ["ash"],
+            personaId: "ylva",
+            branch: rec.parentId ? { parentChatId: rec.parentId } : null,
+          }
+        : null;
+    };
+    const b1 = await getChatCompendiumBinding(documents, "branch-1", lookupBranchChat);
+    assert.equal(b1.compendiumId, worldBCompendium.id);
+    assert.equal(b1.inheritedFromChatId, "parent-chat");
+    const b2 = await getChatCompendiumBinding(documents, "branch-2", lookupBranchChat);
+    assert.equal(b2.compendiumId, worldBCompendium.id);
+    assert.equal(b2.inheritedFromChatId, "parent-chat");
+    const branchRuntimeRelease = configureLorebookManagerRuntime({
+      ...runtime,
+      persistence: { ...runtime.persistence, getChat: lookupBranchChat },
+    });
+    try {
+      const branchLore = await provideLiveLore({
+        ...previewRequest,
+        chatId: "branch-2",
+        chatMeta: added,
+      });
+      assert.ok(
+        branchLore.entries.some((entry) => entry.entryId === "oath"),
+        "provideLiveLore inherits Compendium binding across branch hops",
+      );
+      assert.deepEqual(
+        claimLorebooksForChat({
+          chatId: "branch-1",
+          chatMeta: { enableAgents: true, activeAgentIds: ["lorebook-manager"], branchParentChatId: "parent-chat" },
+        }),
+        ["court"],
+        "claimLorebooksForChat inherits immediately via chatMeta.branchParentChatId",
+      );
+      await setChatCompendiumBinding(documents, "branch-1", null);
+      await refreshLiveClaims();
+      const b1Unbound = await getChatCompendiumBinding(documents, "branch-1", lookupBranchChat);
+      assert.equal(b1Unbound.compendiumId, null);
+      assert.equal(b1Unbound.inheritedFromChatId, null);
+      assert.equal(
+        claimLorebooksForChat({
+          chatId: "branch-1",
+          chatMeta: { enableAgents: true, activeAgentIds: ["lorebook-manager"], branchParentChatId: "parent-chat" },
+        }),
+        null,
+        "explicit null unbind on a branch stops inheritance",
+      );
+    } finally {
+      branchRuntimeRelease();
+      restoreRuntime();
+    }
   } finally {
     resetLiveClaims();
     release();

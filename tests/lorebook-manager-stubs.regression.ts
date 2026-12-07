@@ -760,7 +760,19 @@ async function main() {
           name: name!,
           category: category!,
           fields: [
-            { field: category === "event" ? "Goal" : category === "character" ? "Role" : "Type", value: "Scout" },
+            {
+              field:
+                category === "event"
+                  ? "Goal"
+                  : category === "character"
+                    ? "Role"
+                    : category === "item"
+                      ? "Properties"
+                      : category === "location"
+                        ? "Atmosphere"
+                        : "Goals",
+              value: "Scout",
+            },
           ],
         },
       ];

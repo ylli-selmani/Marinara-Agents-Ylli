@@ -32,22 +32,13 @@ export const LM_SHEET_TEMPLATES: Readonly<Record<EntityFamily, readonly string[]
     "Relationships",
     "Currently",
   ],
-  location: [
-    LM_SHEET_LEAD,
-    "Backstory",
-    "Type",
-    "Region",
-    "Atmosphere",
-    "Notable features",
-    "Inhabitants",
-    "Currently",
-  ],
-  faction: [LM_SHEET_LEAD, "Backstory", "Type", "Leader", "Headquarters", "Members", "Goals", "Stance", "Currently"],
-  item: [LM_SHEET_LEAD, "Type", "Owner", "Properties", "Condition", "Origin", "Currently"],
-  creature: [LM_SHEET_LEAD, "Nature", "Habitat", "Abilities", "Weaknesses", "Currently"],
-  species: [LM_SHEET_LEAD, "Traits", "Origin", "Habitat", "Notable members"],
-  ability: [LM_SHEET_LEAD, "Type", "Users", "Effect", "Requirements", "Limits"],
-  quest: [LM_SHEET_LEAD, "Goal", "Giver", "Status", "Steps", "Reward", "Currently"],
+  location: [LM_SHEET_LEAD, "Backstory", "Atmosphere", "Notable features", "Currently"],
+  faction: [LM_SHEET_LEAD, "Backstory", "Goals", "Stance", "Currently"],
+  item: [LM_SHEET_LEAD, "Properties", "Condition", "Origin", "Currently"],
+  creature: [LM_SHEET_LEAD, "Nature", "Abilities", "Weaknesses", "Currently"],
+  species: [LM_SHEET_LEAD, "Traits", "Origin"],
+  ability: [LM_SHEET_LEAD, "Effect", "Requirements", "Limits"],
+  quest: [LM_SHEET_LEAD, "Goal", "Status", "Steps", "Reward", "Currently"],
   lore: [],
 };
 
@@ -329,6 +320,42 @@ export function applyFieldEdits(content: string, edits: readonly LmFieldEdit[]):
     content = lines.join(ending);
   }
   return content;
+}
+
+export function isProseOnlyContent(content: string): boolean {
+  return Boolean(content.trim()) && parseSheetLines(content).length === 0;
+}
+
+/**
+ * Format field edits into a clean standalone sheet (used when explicitly converting a prose-only entry to a sheet),
+ * keeping Description first, template order next (or existing order), any extra fields before Currently, and
+ * Currently last.
+ */
+export function replaceProseWithSheet(edits: readonly LmFieldEdit[], template?: readonly string[]): string {
+  const byKey = new Map<string, { field: string; value: string }>();
+  for (const edit of edits) {
+    const value = sheetValue(edit.field, edit.to);
+    if (!value) continue;
+    const key = edit.field.toLowerCase();
+    byKey.set(key, { field: byKey.get(key)?.field ?? edit.field, value });
+  }
+  const ordered: Array<{ field: string; value: string }> = [];
+  const take = (key: string) => {
+    const hit = byKey.get(key);
+    if (!hit) return;
+    byKey.delete(key);
+    ordered.push(hit);
+  };
+  take(LM_SHEET_LEAD.toLowerCase());
+  for (const field of template ?? []) {
+    const key = field.toLowerCase();
+    if (key !== "currently") take(key);
+  }
+  for (const key of [...byKey.keys()]) {
+    if (key !== "currently") take(key);
+  }
+  take("currently");
+  return ordered.map(({ field, value }) => `${field}: ${value}`).join("\n");
 }
 
 export function createSheetContent(template: readonly string[], raw: unknown): string {

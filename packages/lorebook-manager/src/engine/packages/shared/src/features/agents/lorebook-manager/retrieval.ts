@@ -293,25 +293,38 @@ function tokenMatchesText(
   return options.caseSensitive ? text.includes(token) : text.toLocaleLowerCase().includes(token.toLocaleLowerCase());
 }
 
-function findMatchingKey(entry: LmEntryNode, text: string): string | null {
+type KeyMatchResult = { primary: string; secondary: string[] };
+
+function findMatchingKey(entry: LmEntryNode, text: string): KeyMatchResult | null {
   const opts = {
     caseSensitive: entry.caseSensitive,
     matchWholeWords: entry.matchWholeWords,
     useRegex: entry.useRegex,
   };
   const matchedPrimary = entry.keys.find((key) => tokenMatchesText(key, text, opts)) ?? null;
-  if (!entry.selective || entry.secondaryKeys.length === 0) return matchedPrimary;
+  if (!entry.selective || entry.secondaryKeys.length === 0) {
+    return matchedPrimary ? { primary: matchedPrimary, secondary: [] } : null;
+  }
 
   const matchedSecondary = entry.secondaryKeys.filter((key) => tokenMatchesText(key, text, opts));
   const logic = entry.selectiveLogic ?? "andAny";
-  if (logic === "orAny") return matchedPrimary ?? matchedSecondary[0] ?? null;
+  if (logic === "orAny") {
+    if (matchedPrimary) return { primary: matchedPrimary, secondary: [] };
+    return matchedSecondary[0] ? { primary: matchedSecondary[0], secondary: [] } : null;
+  }
   if (!matchedPrimary) return null;
-  if (logic === "andAny" && matchedSecondary.length === 0) return null;
-  if (logic === "andAll" && matchedSecondary.length < entry.secondaryKeys.length) return null;
+  if (logic === "andAny") {
+    return matchedSecondary.length > 0 ? { primary: matchedPrimary, secondary: [matchedSecondary[0]!] } : null;
+  }
+  if (logic === "andAll") {
+    return matchedSecondary.length >= entry.secondaryKeys.length
+      ? { primary: matchedPrimary, secondary: matchedSecondary }
+      : null;
+  }
   if (logic === "notAny" && matchedSecondary.length > 0) return null;
   if (logic === "notAll" && matchedSecondary.length >= entry.secondaryKeys.length) return null;
 
-  return matchedPrimary;
+  return { primary: matchedPrimary, secondary: [] };
 }
 
 /** Places the World State's location brings in at most, the most specific first. */
@@ -332,7 +345,7 @@ function locationMatch(entry: LmEntryNode, text: string): string | null {
   const said = (token: string) => tokenMatchesText(token, text, LOCATION_MATCH);
   const matched = [entry.name.trim()].filter(said);
   const keyHit = findMatchingKey(asPlace, text);
-  if (keyHit) matched.push(keyHit.trim(), ...entry.keys.filter(said).map((key) => key.trim()));
+  if (keyHit) matched.push(keyHit.primary.trim(), ...entry.keys.filter(said).map((key) => key.trim()));
   return matched.reduce<string | null>((best, token) => (!best || token.length > best.length ? token : best), null);
 }
 
@@ -779,7 +792,9 @@ export function simulateLorebookRetrieval(
     if (keywordHit) {
       tier ??= "direct";
       score += 10;
-      reasons.push({ kind: "keyword", detail: `Keyword "${keywordHit}"`, score: 10 });
+      const secondaryLabel =
+        keywordHit.secondary.length > 0 ? ` + ${keywordHit.secondary.map((key) => `"${key}"`).join(", ")}` : "";
+      reasons.push({ kind: "keyword", detail: `Keyword "${keywordHit.primary}"${secondaryLabel}`, score: 10 });
     }
 
     // The map links this entry to where the chat is: forced in, like the Engine's `current_location` entries.
@@ -953,12 +968,15 @@ export function simulateLorebookRetrieval(
   // A constant is in every turn, so its 100 says nothing about this one: it primes and seeds neighbours only when a key,
   // the location or the text found it as well (Ylli, 2026-12-02 and 2026-12-04). Found by text alone, it needs the
   // loose-hit score like any other entry.
+  const looseMatchesPullLinks = input.looseMatchesPullLinks === true;
   const turnScore = (direct: DirectCandidate) => direct.score - (direct.tier === "constant" ? 100 : 0);
   const LOOSE_SEED_THRESHOLD = 3.5;
   const isConfirmedSeed = (direct: DirectCandidate) =>
     direct.reasons.some((reason) => reason.kind === "keyword" || reason.kind === "location");
   const seedsNeighbours = (direct: DirectCandidate) =>
-    turnScore(direct) >= (isConfirmedSeed(direct) ? 2.2 : LOOSE_SEED_THRESHOLD);
+    isConfirmedSeed(direct)
+      ? turnScore(direct) >= 2.2
+      : looseMatchesPullLinks && turnScore(direct) >= LOOSE_SEED_THRESHOLD;
 
   const primingSeeds = new Map<string, string>();
   for (const [ref, direct] of directCandidates) {
@@ -1087,8 +1105,11 @@ export function simulateLorebookRetrieval(
       }
     });
 
-    // Meaning-only picks get at most half the text slots, so they can't push every text match out.
-    const maxMeaningOnly = Math.ceil(maxTextHits / 2);
+    // Meaning-only picks get at most maxMeaningOnlyHits slots, so they can't push every text match out.
+    const maxMeaningOnly =
+      typeof input.maxMeaningOnlyHits === "number" && Number.isFinite(input.maxMeaningOnlyHits)
+        ? Math.max(0, Math.min(maxTextHits, Math.round(input.maxMeaningOnlyHits)))
+        : Math.ceil(maxTextHits / 2);
     let taken = 0;
     let meaningOnlyTaken = 0;
     const ordered = [...fused.values()].sort(

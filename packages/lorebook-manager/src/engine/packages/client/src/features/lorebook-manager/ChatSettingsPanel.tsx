@@ -75,6 +75,9 @@ export function ChatSettingsPanel({ props }: { props: CapabilityProps }) {
           onChange={(next) => void handleBindingChange(next)}
           className="mari-chrome-field h-8 w-full rounded px-2 text-xs"
         />
+        {bindingQuery.data?.inheritedFromChatId ? (
+          <p className="text-[0.6875rem] text-[var(--muted-foreground)]">Inherited from parent chat</p>
+        ) : null}
       </div>
       <LoresmithActivity chatId={chatId} title="Loresmith" showBackfill />
     </div>

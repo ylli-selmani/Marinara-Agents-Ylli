@@ -193,6 +193,45 @@ function pureStage1() {
   const picked = capped.activated.map((item) => item.entry.ref);
   assert.equal(picked.length, 4, `four text slots: ${picked.join(", ")}`);
   assert.equal(picked.filter((ref) => ref.startsWith("lore:m-")).length, 2, "two of them for meaning-only hits");
+
+  // Explicit maxMeaningOnlyHits overrides the half-cap (both tighter and looser, still bounded by maxTextHits).
+  const oneMeaning = simulateLorebookRetrieval(payloadOf([...textHits, ...meaningOnly]), {
+    ...baseInput,
+    queryText: pairs.flat().join(" "),
+    maxTextHits: 4,
+    maxMeaningOnlyHits: 1,
+    semanticScores: Object.fromEntries(meaningOnly.map((entry, index) => [entry.ref, 0.95 - index * 0.01])),
+  });
+  assert.equal(
+    oneMeaning.activated.filter((item) => item.entry.ref.startsWith("lore:m-")).length,
+    1,
+    "maxMeaningOnlyHits=1 limits meaning-only picks to 1",
+  );
+  const allMeaning = simulateLorebookRetrieval(payloadOf([textHits[0]!, ...meaningOnly]), {
+    ...baseInput,
+    queryText: pairs.flat().join(" "),
+    maxTextHits: 4,
+    maxMeaningOnlyHits: 4,
+    semanticScores: Object.fromEntries(meaningOnly.map((entry, index) => [entry.ref, 0.95 - index * 0.01])),
+  });
+  assert.equal(
+    allMeaning.activated.filter((item) => item.entry.ref.startsWith("lore:m-")).length,
+    3,
+    "maxMeaningOnlyHits=4 lifts the old half-cap so 3 meaning-only picks fit alongside 1 BM25 hit",
+  );
+  const zeroMeaning = simulateLorebookRetrieval(payloadOf([...textHits, ...meaningOnly]), {
+    ...baseInput,
+    queryText: pairs.flat().join(" "),
+    maxTextHits: 4,
+    maxMeaningOnlyHits: 0,
+    semanticScores: Object.fromEntries(meaningOnly.map((entry, index) => [entry.ref, 0.95 - index * 0.01])),
+  });
+  assert.equal(
+    zeroMeaning.activated.filter((item) => item.entry.ref.startsWith("lore:m-")).length,
+    0,
+    "maxMeaningOnlyHits=0 blocks meaning-only picks while keeping BM25 hits",
+  );
+  assert.equal(zeroMeaning.activated.length, 4);
 }
 
 // ---- Server: vectors, cache, fallbacks ---------------------------------------------------------------------------

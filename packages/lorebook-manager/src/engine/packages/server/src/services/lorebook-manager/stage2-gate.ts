@@ -15,6 +15,7 @@ import type {
   LmRetrievalActivatedItem,
   LmRetrievalReason,
   LmRetrievalResult,
+  LmStage2GateScope,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { getLorebookManagerRuntime } from "./package-runtime.js";
 import { getSettings } from "./settings-store.js";
@@ -64,10 +65,30 @@ const LOOSE_REASONS = new Set(["bm25", "semantic", "primed"]);
  * and card hits are trusted and never checked. (3c-2 first checked meaning-only picks, but almost every meaning match
  * also shares a word, so the gate never had anything to check; the noise Ylli saw was shared-word hits.)
  */
-export function gateCandidates(result: LmRetrievalResult): LmRetrievalActivatedItem[] {
-  return result.activated.filter(
+/**
+ * Entries evaluated by Stage 2: always includes loose picks (shared words / meaning only), plus optionally 1-hop
+ * neighbors (`countsAgainstHopCap`, so pinned `part_of` sections are never checked separately from their parent).
+ */
+export function gateCandidates(
+  result: LmRetrievalResult,
+  scope: LmStage2GateScope = "loose",
+): LmRetrievalActivatedItem[] {
+  const looseItems = result.activated.filter(
     (item) => item.reasons.length > 0 && item.reasons.every((reason) => LOOSE_REASONS.has(reason.kind)),
   );
+  if (scope === "loose") return looseItems;
+  const looseRefs = new Set(looseItems.map((item) => item.entry.ref));
+  const hopItems = result.activated.filter((item) => {
+    if (looseRefs.has(item.entry.ref) || !countsAgainstHopCap(item)) return false;
+    if (scope === "loose_and_all_1hop") return true;
+    return (
+      item.reasons.length > 0 &&
+      item.reasons.every(
+        (reason) => reason.kind === "graph_1hop" && reason.fromRef !== undefined && looseRefs.has(reason.fromRef),
+      )
+    );
+  });
+  return [...looseItems, ...hopItems];
 }
 
 /** Reasons that only say a link brought the entry in. */
@@ -259,8 +280,7 @@ async function decisionRejects(
 ): Promise<{ rejected: string[]; model: string | null } | "unavailable"> {
   const decisions = getLorebookManagerRuntime().decisions;
   if (!decisions) return "unavailable";
-  const asked = candidates.slice(0, GATE_MAX_DECISION_QUESTIONS);
-  const questions = asked.map((item, index) => {
+  const questions = candidates.map((item, index) => {
     const question = `Would the lore entry "${item.entry.name}" meaningfully help write the next reply for what is happening right now? Entry: ${summaryOf(item)}`;
     return {
       id: `e${index + 1}`,
@@ -274,7 +294,7 @@ async function decisionRejects(
   });
   if (!result) return "unavailable";
   const rejected: string[] = [];
-  asked.forEach((item, index) => {
+  candidates.forEach((item, index) => {
     const answer = result.answers[`e${index + 1}`];
     // A missing answer keeps the entry: the gate only removes what the model actually turned down.
     if (typeof answer === "number" && answer < result.threshold) rejected.push(item.entry.ref);
@@ -470,7 +490,8 @@ function withoutRejected(
  * wrong, the entry stays, so the gate can cost noise but never lore.
  */
 export async function runStage2Gate(
-  settings: Pick<LmCompendiumRetrievalSettings, "stage2Gate" | "librarianConnectionId">,
+  settings: Pick<LmCompendiumRetrievalSettings, "stage2Gate" | "librarianConnectionId"> &
+    Partial<Pick<LmCompendiumRetrievalSettings, "stage2GateScope" | "stage2MaxChecks">>,
   result: LmRetrievalResult,
   context: GateContext,
   finalize: (result: LmRetrievalResult) => LmRetrievalResult = (value) => value,
@@ -478,13 +499,16 @@ export async function runStage2Gate(
   const generation = verdictGeneration;
   const mode = settings.stage2Gate;
   if (mode === "instant") return { result, info: null };
-  const candidates = gateCandidates(result);
-  const checked = mode === "decision" ? Math.min(candidates.length, GATE_MAX_DECISION_QUESTIONS) : candidates.length;
+  const scope = settings.stage2GateScope ?? "loose";
+  const maxChecks = Math.max(1, Math.min(32, Math.round(settings.stage2MaxChecks ?? GATE_MAX_DECISION_QUESTIONS)));
+  const candidates = gateCandidates(result, scope);
+  const checked = Math.min(candidates.length, maxChecks);
+  const asked = candidates.slice(0, checked);
   const base = { mode, checked, dropped: [] as LmGateRunInfo["dropped"], ms: 0 };
   if (candidates.length === 0) return { result, info: { ...base, status: "nothing_to_check" } };
 
   const connectionId = mode === "librarian" ? settings.librarianConnectionId : null;
-  const refs = candidates.slice(0, checked).map((item) => item.entry.ref);
+  const refs = asked.map((item) => item.entry.ref);
   const librarianPrompt = mode === "librarian" ? await librarianSystem() : undefined;
   const key = verdictKey(context, mode, connectionId, refs, librarianPrompt);
   const started = Date.now();
@@ -530,8 +554,8 @@ export async function runStage2Gate(
     const answer = await withGateDeadline(
       (signal) =>
         mode === "decision"
-          ? decisionRejects(candidates, context, signal)
-          : librarianRejects(candidates, context, connectionId, signal, librarianPrompt!),
+          ? decisionRejects(asked, context, signal)
+          : librarianRejects(asked, context, connectionId, signal, librarianPrompt!),
       budget,
     );
     if (answer === "unavailable")

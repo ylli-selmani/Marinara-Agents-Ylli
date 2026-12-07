@@ -445,13 +445,22 @@ function ProposalCard({
     else draftCache.delete(draftKey(proposal));
   }, [draftCache, draft, dropped, extraLinks, edited, hasExtras, proposal]);
   const kept = Object.fromEntries(
-    Object.entries(draft).filter(([field, value]) => !dropped.has(field) && !isBlank(value)),
+    Object.entries(draft).filter(([field, value]) => {
+      if (dropped.has(field) || isBlank(value)) return false;
+      if (field === "replaceProse") {
+        const hasFieldEdits =
+          !dropped.has("fieldEdits") && Array.isArray(draft.fieldEdits) && draft.fieldEdits.length > 0;
+        return hasFieldEdits;
+      }
+      return true;
+    }),
   );
   const previousOf = (field: string): unknown => {
     if (proposal.before && field in proposal.before) return proposal.before[field];
     return current ? (current as unknown as Record<string, unknown>)[field] : undefined;
   };
   const shown = pending ? draft : proposal.patch;
+  const shownEntries = Object.entries(shown).filter(([field]) => field !== "replaceProse");
   const draftLinks = Array.isArray(draft.addLinks) ? (draft.addLinks as ReviewLink[]) : [];
   // Keys as the pickers compare them: a lore entry by its bare id, a card or persona by its ref and by the id of the
   // entry that represents it. A gate the entry holds is not a link.
@@ -500,7 +509,7 @@ function ProposalCard({
             {proposal.source === "scribe_weaver"
               ? Array.isArray(proposal.patch.addLinks) &&
                 proposal.patch.addLinks.length > 0 &&
-                Object.keys(proposal.patch).filter((key) => key !== "addLinks").length === 0
+                Object.keys(proposal.patch).filter((key) => key !== "addLinks" && key !== "replaceProse").length === 0
                 ? "Weaver"
                 : Array.isArray(proposal.patch.addLinks) && proposal.patch.addLinks.length > 0
                   ? "Scribe & Weaver"
@@ -510,6 +519,11 @@ function ProposalCard({
                 : "Loresmith"}
             {proposal.fill ? " · fill" : null}
           </span>
+          {shown.replaceProse === true && !dropped.has("fieldEdits") ? (
+            <span className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+              Converts prose to sheet
+            </span>
+          ) : null}
           {edited || hasExtras ? (
             <span className="text-[0.625rem] text-[var(--muted-foreground)]">· Edited</span>
           ) : null}
@@ -599,7 +613,7 @@ function ProposalCard({
       ) : null}
 
       <dl className="space-y-1">
-        {Object.entries(shown).map(([field, next]) => {
+        {shownEntries.map(([field, next]) => {
           const previous = isCreate ? undefined : previousOf(field);
           const leftOut = pending && (dropped.has(field) || (Array.isArray(next) && next.length === 0));
           const editable =

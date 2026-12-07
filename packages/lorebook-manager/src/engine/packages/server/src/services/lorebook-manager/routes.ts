@@ -52,7 +52,7 @@ import {
   scribeAfterLoresmith,
   untidiedEntryIds,
 } from "./scribe-weaver.js";
-import { refreshLiveClaimsSafely } from "./live-claims.js";
+import { recordChatParent, refreshLiveClaimsSafely, resolveCompendiumForChat } from "./live-claims.js";
 import { clearLiveRuns, listLiveRuns } from "./live-retrieval.js";
 import { normalizeFillOptions } from "./fill-entry.js";
 import { getActiveNodeToolJob, getNodeToolJob, planNodeTool, startNodeToolJob, stopNodeToolJob } from "./node-tools.js";
@@ -691,6 +691,7 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const body = asJsonRecord(request.body);
       const chatId = body.chatId;
       if (typeof chatId !== "string" || !chatId) throw new CompendiumStoreError("chatId is required", 400);
+      await resolveCompendiumForChat(chatId);
       const range = messageRangeOf(body.from, body.to);
       return reply
         .code(202)
@@ -1075,7 +1076,13 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
   app.get("/chats/:chatId/binding", async (request, reply) => {
     try {
       const { chatId } = request.params as { chatId: string };
-      const binding = await getChatCompendiumBinding(getLorebookManagerRuntime().persistence.documents, chatId);
+      const { persistence } = getLorebookManagerRuntime();
+      const binding = await getChatCompendiumBinding(
+        persistence.documents,
+        chatId,
+        persistence.getChat,
+        recordChatParent,
+      );
       return { binding };
     } catch (error) {
       return sendRouteError(reply, error);

@@ -332,7 +332,7 @@ async function main() {
           {
             name: "unseelie court",
             category: "faction",
-            fields: [{ field: "Type", value: "Court of the night" }],
+            fields: [{ field: "Description", value: "Court of the night" }],
             keys: ["Night Court"],
           },
         ],
@@ -425,10 +425,15 @@ async function main() {
         ],
         creates: [
           { name: "Brannoc the Smith", category: "character", fields: [{ field: "Role", value: "Smith" }], keys: [] },
-          { name: "Lantern Market", category: "location", fields: [{ field: "Type", value: "Market" }], keys: [] },
+          {
+            name: "Lantern Market",
+            category: "location",
+            fields: [{ field: "Atmosphere", value: "Market" }],
+            keys: [],
+          },
           // The same place twice in one answer: one card.
-          { name: "Ivory Gate", category: "location", fields: [{ field: "Type", value: "Gate" }], keys: [] },
-          { name: "The Ivory Gate", category: "location", fields: [{ field: "Type", value: "Gate" }], keys: [] },
+          { name: "Ivory Gate", category: "location", fields: [{ field: "Atmosphere", value: "Gate" }], keys: [] },
+          { name: "The Ivory Gate", category: "location", fields: [{ field: "Atmosphere", value: "Gate" }], keys: [] },
         ],
       });
     // A Create & fill card waiting in Review counts like a Loresmith create of the same name.

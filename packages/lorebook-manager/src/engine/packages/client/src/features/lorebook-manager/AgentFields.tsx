@@ -5,6 +5,7 @@ import type {
   LmLoresmithMode,
   LmLoresmithOverride,
   LmLoresmithSettings,
+  LmScribeProseMode,
   LmScribeSettings,
   LmScribeTrigger,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
@@ -22,6 +23,16 @@ export const LORESMITH_MODE_LABELS: Record<LmLoresmithMode, string> = {
 const SCRIBE_TRIGGER_LABELS: Record<LmScribeTrigger, string> = {
   after_loresmith: "After a Loresmith change is applied",
   on_demand: "Only when I run it",
+};
+
+const SCRIBE_PROSE_MODE_LABELS: Record<LmScribeProseMode, string> = {
+  keep_prose: "Keep prose as-is",
+  convert_to_sheet: "Convert prose to sheet",
+};
+
+const SCRIBE_PROSE_MODE_DESCRIPTIONS: Record<LmScribeProseMode, string> = {
+  keep_prose: "Tidy fixes keys, summary, and tag without adding sheet lines to prose entries.",
+  convert_to_sheet: "Replaces prose entries with a clean Description and non-repeating sheet lines (shown in Review).",
 };
 
 function ConnectionSelect({
@@ -287,6 +298,21 @@ export function ScribeWeaverFields({
             options={(Object.keys(SCRIBE_TRIGGER_LABELS) as LmScribeTrigger[]).map((trigger) => ({
               value: trigger,
               label: SCRIBE_TRIGGER_LABELS[trigger],
+            }))}
+          />
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span className="text-[var(--muted-foreground)]">Prose entries</span>
+          <LmSelect
+            label="Prose entries"
+            disabled={disabled}
+            value={value.proseMode}
+            onChange={(nextValue) => onChange("proseMode", nextValue as LmScribeProseMode)}
+            className="mari-chrome-field h-8 rounded px-2 text-xs"
+            options={(Object.keys(SCRIBE_PROSE_MODE_LABELS) as LmScribeProseMode[]).map((mode) => ({
+              value: mode,
+              label: SCRIBE_PROSE_MODE_LABELS[mode],
+              description: SCRIBE_PROSE_MODE_DESCRIPTIONS[mode],
             }))}
           />
         </label>

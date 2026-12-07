@@ -7,11 +7,13 @@ export {
   isStubPlaceholderDescription,
 } from "../../../../shared/src/features/agents/lorebook-manager/text-helpers.js";
 import {
+  LM_SHEET_LEAD,
   isPopulatedSheetValue,
   applyFieldEdits,
   foldFieldEdits,
   normalizeFieldEdits,
   populatedSheetFields,
+  replaceProseWithSheet,
   sheetLineValues,
   type LmFieldEdit,
 } from "../../../../shared/src/features/agents/lorebook-manager/sheets.js";
@@ -43,7 +45,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { CompendiumStoreError, LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
 import type { LorebookManagerDocumentStore, LorebookManagerRuntimeHost } from "./package-runtime.js";
-import { advanceScribeFill, scribeHash, scribeSettingsForProposal } from "./scribe-weaver.js";
+import { advanceScribeFill, scribeHash, scribeSettingsForProposal, scribeSheetFields } from "./scribe-weaver.js";
 import { mergeKeys } from "./writer-helpers.js";
 import { comparableFact } from "../../../../shared/src/features/agents/lorebook-manager/names.js";
 
@@ -710,6 +712,7 @@ export async function applyProposal(
     const {
       newFacts: _newFacts,
       fieldEdits: _fieldEdits,
+      replaceProse: _replaceProse,
       ...fields
     } = resolveScribeAdditions(writePatch, current, proposal);
     if (typeof fields.name === "string" && proposal.source === "scribe_weaver") {
@@ -737,12 +740,14 @@ export async function applyProposal(
     // listed twice, the first line is the one edits read and write (`sheetFieldEdits`, `applyFieldEdits`).
     const present = populatedSheetFields(content);
     const currentLineValues = sheetLineValues(content);
-    // Scribe fills missing lines only; a line written while its card waited stays. A fill may also replace a line it
-    // saw (`from`), checked below.
+    const replaceProse = proposal.source === "scribe_weaver" && proposal.patch.replaceProse === true;
+    // Scribe fills missing lines only (unless explicitly converting prose to a sheet). A fill may also replace a line
+    // it saw (`from`), checked below.
     const fieldEdits = normalizeFieldEdits(proposal.patch.fieldEdits).filter(
       (edit) =>
         proposal.source !== "scribe_weaver" ||
         !present.has(edit.field.toLowerCase()) ||
+        (replaceProse && edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase()) ||
         (proposal.fill === true && isPopulatedSheetValue(edit.from)),
     );
     // An edit that saw a value applies only while the line still reads it, also when you apply by hand. Automatic
@@ -792,10 +797,36 @@ export async function applyProposal(
         409,
       );
     }
-    const patch =
-      facts.length > 0 || fieldEdits.length > 0
-        ? { ...fields, content: applyFieldEdits(mergeNewFacts(content, facts), fieldEdits) }
-        : fields;
+    // Ordinary Scribe fills and renames stay tidied; Fill entry brings new facts for Scribe & Weaver to check.
+    const scribeFill =
+      proposal.source === "scribe_weaver" &&
+      !proposal.fill &&
+      (fieldEdits.length > 0 || typeof fields.name === "string");
+    const scribeSettings = scribeFill ? await scribeSettingsForProposal(proposal) : undefined;
+    const entryMetaFor = (data: Record<string, unknown>) => ({
+      id: proposal.targetEntryId ?? "",
+      name: typeof data.name === "string" ? data.name : "",
+      tag: typeof data.tag === "string" ? data.tag : "",
+      ...(typeof data.outletName === "string" ? { outletName: data.outletName } : {}),
+      ...(typeof data.position === "number" ? { position: data.position } : {}),
+      content: typeof data.content === "string" ? data.content : "",
+      relationships: asRecord(data.relationships) as Record<string, string>,
+      ...classifyEntryWithFallback(
+        typeof data.tag === "string" ? data.tag : "",
+        typeof book?.data.category === "string" ? book.data.category : "",
+      ),
+    });
+    const convertingProse =
+      replaceProse && fieldEdits.some((edit) => edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase());
+    const nextContent = convertingProse
+      ? replaceProseWithSheet(
+          fieldEdits,
+          scribeSettings
+            ? scribeSheetFields(entryMetaFor(current), scribeSettings.sheets, scribeSettings.placement)
+            : undefined,
+        )
+      : applyFieldEdits(mergeNewFacts(content, facts), fieldEdits);
+    const patch = facts.length > 0 || fieldEdits.length > 0 ? { ...fields, content: nextContent } : fields;
     const reverseLinks = Array.isArray(writePatch.addLinks)
       ? writePatch.addLinks
           .map((raw) => asRecord(raw))
@@ -825,29 +856,12 @@ export async function applyProposal(
         throw new CompendiumStoreError("Nothing is left to apply; dismiss the suggestion instead", 400);
     }
     const before = structuredClone(Object.fromEntries(Object.keys(patch).map((key) => [key, current[key] ?? null])));
-    // Ordinary Scribe fills and renames stay tidied; Fill entry brings new facts for Scribe & Weaver to check.
-    const scribeFill =
-      proposal.source === "scribe_weaver" &&
-      !proposal.fill &&
-      (fieldEdits.length > 0 || typeof patch.name === "string");
-    const scribeSettings = scribeFill ? await scribeSettingsForProposal(proposal) : undefined;
     const hashOf = (data: Record<string, unknown>) =>
       scribeHash(
-        {
-          id: proposal.targetEntryId ?? "",
-          name: typeof data.name === "string" ? data.name : "",
-          tag: typeof data.tag === "string" ? data.tag : "",
-          ...(typeof data.outletName === "string" ? { outletName: data.outletName } : {}),
-          ...(typeof data.position === "number" ? { position: data.position } : {}),
-          content: typeof data.content === "string" ? data.content : "",
-          relationships: asRecord(data.relationships) as Record<string, string>,
-          ...classifyEntryWithFallback(
-            typeof data.tag === "string" ? data.tag : "",
-            typeof book?.data.category === "string" ? book.data.category : "",
-          ),
-        },
+        entryMetaFor(data),
         scribeSettings?.sheets,
         scribeSettings?.placement,
+        scribeSettings?.scribe.proseMode,
       );
     const preApplyHash = scribeFill ? hashOf(current) : "";
     let postApplyHash = "";

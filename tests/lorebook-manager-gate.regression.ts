@@ -993,10 +993,124 @@ async function fragmentHoldsNoGroupCase() {
   }
 }
 
+async function gateScopeCases() {
+  const looseSeed = item("loose", "Loose", ["bm25"]);
+  const kwSeed = item("kw", "Keyword", ["keyword"]);
+  const hopFromLoose: LmRetrievalActivatedItem = {
+    entry: entry("hop-loose", "HopLoose", "Loose neighbor"),
+    tokens: 15,
+    score: 2,
+    tier: "graph_1hop",
+    reasons: [{ kind: "graph_1hop", detail: "1-hop", score: 2, fromRef: looseSeed.entry.ref }],
+    viaRefs: [looseSeed.entry.ref],
+  };
+  const hopFromKw: LmRetrievalActivatedItem = {
+    entry: entry("hop-kw", "HopKw", "Keyword neighbor"),
+    tokens: 15,
+    score: 2,
+    tier: "graph_1hop",
+    reasons: [{ kind: "graph_1hop", detail: "1-hop", score: 2, fromRef: kwSeed.entry.ref }],
+    viaRefs: [kwSeed.entry.ref],
+  };
+  const hopFromBoth: LmRetrievalActivatedItem = {
+    entry: entry("hop-both", "HopBoth", "Shared neighbor"),
+    tokens: 15,
+    score: 2,
+    tier: "graph_1hop",
+    reasons: [
+      { kind: "graph_1hop", detail: "1-hop", score: 2, fromRef: looseSeed.entry.ref },
+      { kind: "graph_1hop", detail: "1-hop", score: 2, fromRef: kwSeed.entry.ref },
+    ],
+    viaRefs: [looseSeed.entry.ref, kwSeed.entry.ref],
+  };
+  const pinnedSection: LmRetrievalActivatedItem = {
+    entry: entry("pinned-sec", "PinnedSection", "Split section"),
+    tokens: 15,
+    score: 1.8,
+    tier: "graph_1hop",
+    reasons: [
+      {
+        kind: "graph_1hop",
+        detail: "2-hop part_of (Pin) → HopLoose",
+        score: 1.8,
+        fromRef: hopFromLoose.entry.ref,
+        relation: "part_of",
+        pull: "pin",
+      },
+    ],
+    viaRefs: [hopFromLoose.entry.ref],
+  };
+
+  const scoped = stage1([looseSeed, kwSeed, hopFromLoose, hopFromKw, hopFromBoth, pinnedSection]);
+  assert.deepEqual(
+    gateCandidates(scoped, "loose").map((i) => i.entry.ref),
+    ["lore:loose"],
+  );
+  assert.deepEqual(
+    gateCandidates(scoped, "loose_and_their_1hop").map((i) => i.entry.ref),
+    ["lore:loose", "lore:hop-loose"],
+    "loose_and_their_1hop includes only 1-hop pulled solely by loose hits (excluding dual/keyword/pinned)",
+  );
+  assert.deepEqual(
+    gateCandidates(scoped, "loose_and_all_1hop").map((i) => i.entry.ref),
+    ["lore:loose", "lore:hop-loose", "lore:hop-kw", "lore:hop-both"],
+    "loose_and_all_1hop checks all non-pinned 1-hop neighbors while leaving pinned sections tied to parent",
+  );
+
+  // stage2MaxChecks overrides the default 16 cap (e.g. 2 or 20).
+  resetGateVerdicts();
+  const askedCounts: number[] = [];
+  const release = configureLorebookManagerRuntime(
+    baseRuntime({
+      decisions: {
+        async evaluate(request) {
+          askedCounts.push(request.questions.length);
+          const answers: Record<string, number> = {};
+          request.questions.forEach((q, idx) => {
+            // Reject the 2nd checked entry (hop-loose when scope = loose_and_their_1hop).
+            answers[q.id] = idx === 1 ? 0.1 : 0.9;
+          });
+          return { model: "noul-small", answers, choices: {}, threshold: 0.5 };
+        },
+      },
+    }),
+  );
+  try {
+    const scopeRun = await runStage2Gate(
+      { ...decision, stage2GateScope: "loose_and_their_1hop", stage2MaxChecks: 10 },
+      scoped,
+      context({ chatId: "scope-check" }),
+    );
+    assert.equal(scopeRun.info?.checked, 2);
+    assert.deepEqual(scopeRun.info?.dropped, [{ ref: "lore:hop-loose", name: "HopLoose" }]);
+    assert.ok(
+      !scopeRun.result.activated.some((row) => row.entry.ref === "lore:hop-loose"),
+      "rejected 1-hop entry is dropped",
+    );
+    assert.ok(
+      !scopeRun.result.activated.some((row) => row.entry.ref === "lore:pinned-sec"),
+      "pinned section orphaned when its rejected 1-hop parent drops",
+    );
+    assert.ok(
+      scopeRun.result.activated.some((row) => row.entry.ref === "lore:loose"),
+      "surviving loose parent stays",
+    );
+
+    resetGateVerdicts();
+    const many = stage1(Array.from({ length: 22 }, (_v, i) => item(`m${i}`, `M${i}`, ["semantic"])));
+    await runStage2Gate({ ...decision, stage2MaxChecks: 20 }, many, context({ chatId: "cap-20" }));
+    assert.equal(askedCounts.at(-1), 20, "stage2MaxChecks=20 sends 20 checks instead of 16");
+  } finally {
+    release();
+    resetGateVerdicts();
+  }
+}
+
 async function main() {
   await summaryRefundFallbackCase();
   await fragmentHoldsNoGroupCase();
   await pulledParentLinesCase();
+  await gateScopeCases();
   await unitCases();
   await liveCase();
   console.log("lorebook-manager gate regression passed");

@@ -33,7 +33,7 @@ import type {
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { armLoresmith } from "./loresmith.js";
 import { LOREBOOK_MANAGER_PACKAGE_ID } from "./compendiums-store.js";
-import { agentAddedToChat, compendiumForChat } from "./live-claims.js";
+import { agentAddedToChat, resolveCompendiumForChat } from "./live-claims.js";
 import {
   getLorebookManagerRuntime,
   type LorebookManagerGameStateRecord,
@@ -481,7 +481,7 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
   const chatId = request.chatId ?? "";
   if (!chatId || !agentAddedToChat(chatMeta)) return { entries: [] };
   const startedAt = Date.now();
-  const compendium = compendiumForChat(chatId);
+  const compendium = await resolveCompendiumForChat(chatId, chatMeta);
   if (!compendium || compendium.lorebookIds.length === 0) return { entries: [] };
   const excluded = new Set(request.excludedLorebookIds ?? []);
   const lorebookIds = new Set(compendium.lorebookIds.filter((id) => !excluded.has(id)));
@@ -592,7 +592,9 @@ export async function provideLiveLore(request: LiveLorebookProviderRequest): Pro
         : {}),
       tokenBudget: settings.tokenBudget,
       maxOneHop: settings.maxOneHop,
+      looseMatchesPullLinks: settings.looseMatchesPullLinks,
       maxTextHits: settings.maxTextHits,
+      maxMeaningOnlyHits: settings.maxMeaningOnlyHits,
       respectBookBudgets: settings.respectBookBudgets,
       bookTokenBudgets: settings.bookTokenBudgets,
       extraStopwords: settings.extraStopwords,

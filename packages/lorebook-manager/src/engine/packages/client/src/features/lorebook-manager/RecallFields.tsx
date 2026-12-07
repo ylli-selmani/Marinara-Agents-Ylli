@@ -12,6 +12,7 @@ import type {
   LmBm25Strictness,
   LmRecallSettings,
   LmStage2Gate,
+  LmStage2GateScope,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
 import { fetchTextConnections, lmQueryKeys } from "./api";
 
@@ -44,6 +45,18 @@ const GATE_DESCRIPTIONS: Record<LmStage2Gate, string> = {
   instant: "Loose matches go in as found. No extra call.",
   decision: "The Decision model from Settings checks them. Quick.",
   librarian: "One short language-model call per turn, about 1–2 seconds.",
+};
+
+const GATE_SCOPE_LABELS: Record<LmStage2GateScope, string> = {
+  loose: "Loose matches only",
+  loose_and_their_1hop: "Loose + their 1-hop links",
+  loose_and_all_1hop: "Loose + all 1-hop links",
+};
+
+const GATE_SCOPE_DESCRIPTIONS: Record<LmStage2GateScope, string> = {
+  loose: "Only entries matched by shared words or meaning alone.",
+  loose_and_their_1hop: "Loose matches plus 1-hop neighbors pulled only by them.",
+  loose_and_all_1hop: "Loose matches plus all 1-hop pulled neighbors (split sections stay with their parent).",
 };
 
 const STRICTNESS_LABELS: Record<LmBm25Strictness, string> = {
@@ -79,6 +92,7 @@ const RELATION_LABELS: Record<(typeof SUMMARY_RELATIONS)[number], string> = {
 function displayValue(key: RecallKey, settings: LmRecallSettings): string {
   const value = settings[key];
   if (key === "stage2Gate") return GATE_LABELS[value as LmStage2Gate];
+  if (key === "stage2GateScope") return GATE_SCOPE_LABELS[value as LmStage2GateScope];
   if (key === "bm25Strictness") return STRICTNESS_LABELS[value as LmBm25Strictness];
   if (key === "relatedSummariesBudgetMode") {
     return BUDGET_MODE_LABELS[value as LmRecallSettings["relatedSummariesBudgetMode"]];
@@ -153,6 +167,8 @@ function NumberField({
     | "queryMessageCount"
     | "maxOneHop"
     | "maxTextHits"
+    | "maxMeaningOnlyHits"
+    | "stage2MaxChecks"
     | "semanticThreshold"
     | "relatedSummariesBudgetPercent"
     | "relatedSummariesNamesBudgetPercent"
@@ -307,6 +323,23 @@ export function RecallFields(props: RecallFieldsProps) {
         <InheritMark field="respectBookBudgets" inherit={inherit} disabled={disabled} />
       </div>
 
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2 text-[var(--muted-foreground)]">
+          <input
+            type="checkbox"
+            disabled={disabled}
+            checked={value.looseMatchesPullLinks}
+            onChange={(event) => onChange("looseMatchesPullLinks", event.target.checked)}
+          />
+          <span>Loose matches can pull linked entries</span>
+        </label>
+        <LmHelp
+          label="loose link pulls"
+          text="Allows entries found only by shared words or meaning (score 3.5+) to pull 1-hop linked neighbors. Off by default."
+        />
+        <InheritMark field="looseMatchesPullLinks" inherit={inherit} disabled={disabled} />
+      </div>
+
       <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-[var(--muted-foreground)]">
@@ -333,6 +366,14 @@ export function RecallFields(props: RecallFieldsProps) {
               min={0.05}
               max={0.95}
               step={0.05}
+              props={props}
+            />
+            <NumberField
+              field="maxMeaningOnlyHits"
+              label="Max meaning-only"
+              help="Most entries found by meaning alone (without shared words). Capped by Shared-word matches."
+              min={0}
+              max={25}
               props={props}
             />
             {props.meaningExtra}
@@ -503,6 +544,36 @@ export function RecallFields(props: RecallFieldsProps) {
             </div>
             <InheritMark field="stage2Gate" inherit={inherit} disabled={disabled} />
           </div>
+          {value.stage2Gate !== "instant" ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--muted-foreground)]">What to check</span>
+                <LmSelect
+                  label="What to check"
+                  disabled={disabled}
+                  value={value.stage2GateScope}
+                  onChange={(nextValue) => onChange("stage2GateScope", nextValue as LmStage2GateScope)}
+                  className="mari-chrome-field h-8 rounded px-2 text-xs"
+                  options={(Object.keys(GATE_SCOPE_LABELS) as LmStage2GateScope[]).map((scope) => ({
+                    value: scope,
+                    label: GATE_SCOPE_LABELS[scope],
+                    description: GATE_SCOPE_DESCRIPTIONS[scope],
+                  }))}
+                />
+              </div>
+              <InheritMark field="stage2GateScope" inherit={inherit} disabled={disabled} />
+            </div>
+          ) : null}
+          {value.stage2Gate !== "instant" ? (
+            <NumberField
+              field="stage2MaxChecks"
+              label="Max checks"
+              help="Maximum entries the model checks per turn. Unchecked entries stay in."
+              min={1}
+              max={32}
+              props={props}
+            />
+          ) : null}
           {value.stage2Gate === "librarian" ? (
             <div className="flex flex-col gap-1">
               <label className="flex items-center gap-1.5">

@@ -190,7 +190,9 @@ export interface LmRetrievalInput {
   currentLocationId?: string | null;
   tokenBudget: number;
   maxOneHop: number;
+  looseMatchesPullLinks?: boolean;
   maxTextHits?: number;
+  maxMeaningOnlyHits?: number;
   respectBookBudgets?: boolean;
   bookTokenBudgets?: Record<string, number>;
   /**
@@ -295,7 +297,11 @@ export interface LmRecallSettings {
   /** Live retrieval matches the last this-many messages (1–10). */
   queryMessageCount: number;
   maxOneHop: number;
+  /** Whether entries found only by shared words or meaning (score 3.5+) can pull 1-hop linked neighbors. */
+  looseMatchesPullLinks: boolean;
   maxTextHits: number;
+  /** Most entries admitted from meaning match alone (without shared words). */
+  maxMeaningOnlyHits: number;
   respectBookBudgets: boolean;
   /** Meaning match: also pick entries whose embeddings are close to the recent messages. Off by default. */
   semanticEnabled: boolean;
@@ -306,8 +312,12 @@ export interface LmRecallSettings {
    * "Include character context"). On by default here: a scene's places and people are mostly in the replies.
    */
   meaningIncludeReplies: boolean;
-  /** Stage 2: how meaning-only picks are checked before they reach the prompt. `instant` = not at all. */
+  /** Stage 2: how loose picks (and optionally 1-hop links) are checked before they reach the prompt. `instant` = not at all. */
   stage2Gate: LmStage2Gate;
+  /** Which entries Stage 2 evaluates when enabled. */
+  stage2GateScope: LmStage2GateScope;
+  /** Maximum candidates Stage 2 evaluates per turn (1–32). */
+  stage2MaxChecks: number;
   /** The Librarian's connection. null = the agents' default connection, then the chat's. */
   librarianConnectionId: string | null;
   /** Words to skip on top of the built-in list (lowercase, one word each). */
@@ -352,8 +362,12 @@ export interface LmLoresmithSettings {
 
 export type LmScribeTrigger = "after_loresmith" | "on_demand";
 
+export type LmScribeProseMode = "keep_prose" | "convert_to_sheet";
+
 export interface LmScribeSettings {
   trigger: LmScribeTrigger;
+  /** How Scribe handles prose-only entries (no Field: lines): keep prose as-is, or convert prose into a sheet. */
+  proseMode: LmScribeProseMode;
   /** null = the Loresmith's connection. */
   connectionId: string | null;
   /** Entries per call when Scribe & Weaver checks a batch (5–50). */
@@ -442,6 +456,8 @@ export interface LmCompendiumOverrides {
 }
 
 export type LmStage2Gate = "instant" | "decision" | "librarian";
+
+export type LmStage2GateScope = "loose" | "loose_and_their_1hop" | "loose_and_all_1hop";
 
 /**
  * How the Stage 2 gate went on one turn. Only `used` and `cached` dropped anything; every other status kept the
@@ -886,6 +902,8 @@ export interface LmChatCompendiumBinding {
   compendiumId: string | null;
   revision: number;
   updatedAt: string;
+  /** Present and non-null when the effective binding is inherited from an ancestor chat branch. */
+  inheritedFromChatId?: string | null;
 }
 
 export interface LmLoresmithBackfillJob {

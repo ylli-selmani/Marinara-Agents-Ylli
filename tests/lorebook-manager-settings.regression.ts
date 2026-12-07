@@ -176,6 +176,15 @@ function pureHelpers() {
     { character: ["Rank", "Role"], relationships: ["Bond"] },
   );
   assert.deepEqual(normalizeSheetOverrides({ character: [...LM_SHEET_TEMPLATES.character] }), {});
+  // Trimmed default templates omit pure-topology fields handled by Links:.
+  assert.ok(!LM_SHEET_TEMPLATES.location.includes("Region") && !LM_SHEET_TEMPLATES.location.includes("Type"));
+  assert.ok(!LM_SHEET_TEMPLATES.faction.includes("Leader") && !LM_SHEET_TEMPLATES.faction.includes("Headquarters"));
+  assert.equal(settingsHelpers.DEFAULT_SCRIBE_SETTINGS.proseMode, "keep_prose");
+  assert.equal(
+    settingsHelpers.normalizeScribeSettings({ proseMode: "convert_to_sheet" }).proseMode,
+    "convert_to_sheet",
+  );
+  assert.equal(settingsHelpers.normalizeScribeSettings({ proseMode: "unknown" }).proseMode, "keep_prose");
   assert.deepEqual(
     normalizeSheetOverrides({ notes: [] }),
     { notes: [] },

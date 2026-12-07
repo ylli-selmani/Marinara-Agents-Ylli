@@ -561,13 +561,19 @@ function constantsAloneDoNotSeed() {
   const textual = entries.map((item) =>
     item.id === "realm" ? { ...item, content: "Salt marshes and tidewater flats." } : item,
   );
-  const weak = run(textual, { ...options, queryText: "tidewater flats by the harbor" });
+  const weak = run(textual, { ...options, looseMatchesPullLinks: true, queryText: "tidewater flats by the harbor" });
   const weakScore =
     weak.activated.find((item) => item.entry.ref === "lore:realm")?.reasons.find((reason) => reason.kind === "bm25")
       ?.score ?? 0;
   assert.ok(weakScore >= 2.2 && weakScore < 3.5, `precondition: a weak text match (${weakScore})`);
   assert.ok(!has(weak, "dock"), "a weak text match primes no secondary keys");
-  const strong = run(textual, { ...options, queryText: "salt marshes and tidewater flats by the harbor" });
+  const strongOff = run(textual, { ...options, queryText: "salt marshes and tidewater flats by the harbor" });
+  assert.ok(!has(strongOff, "cosmos"), "a text-matched constant pulls nothing while looseMatchesPullLinks is off");
+  const strong = run(textual, {
+    ...options,
+    looseMatchesPullLinks: true,
+    queryText: "salt marshes and tidewater flats by the harbor",
+  });
   assert.ok(has(strong, "dock") && has(strong, "cosmos"), "a strong one primes and pulls like any entry");
 }
 

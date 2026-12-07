@@ -70,7 +70,9 @@ function adHocRetrieval(
   LmRetrievalInput,
   | "tokenBudget"
   | "maxOneHop"
+  | "looseMatchesPullLinks"
   | "maxTextHits"
+  | "maxMeaningOnlyHits"
   | "respectBookBudgets"
   | "bookTokenBudgets"
   | "semanticThreshold"
@@ -80,7 +82,9 @@ function adHocRetrieval(
   return {
     tokenBudget: recall.tokenBudget,
     maxOneHop: recall.maxOneHop,
+    looseMatchesPullLinks: recall.looseMatchesPullLinks,
     maxTextHits: recall.maxTextHits,
+    maxMeaningOnlyHits: recall.maxMeaningOnlyHits,
     respectBookBudgets: recall.respectBookBudgets,
     bookTokenBudgets: undefined,
     semanticThreshold: undefined,
@@ -244,7 +248,9 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
       ...prev,
       tokenBudget: compendium.retrievalSettings.tokenBudget,
       maxOneHop: compendium.retrievalSettings.maxOneHop,
+      looseMatchesPullLinks: compendium.retrievalSettings.looseMatchesPullLinks,
       maxTextHits: compendium.retrievalSettings.maxTextHits,
+      maxMeaningOnlyHits: compendium.retrievalSettings.maxMeaningOnlyHits,
       respectBookBudgets: compendium.retrievalSettings.respectBookBudgets,
       semanticThreshold: compendium.retrievalSettings.semanticThreshold,
       extraStopwords: compendium.retrievalSettings.extraStopwords,

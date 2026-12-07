@@ -16,10 +16,12 @@ import type {
   LmLoresmithSettings,
   LmRecallSettings,
   LmRelatedSummarySettings,
+  LmScribeProseMode,
   LmScribeSettings,
   LmScribeTrigger,
   LmSettings,
   LmStage2Gate,
+  LmStage2GateScope,
   LmWorldSettings,
 } from "./schema.js";
 
@@ -55,7 +57,9 @@ export const DEFAULT_RECALL_SETTINGS: Readonly<LmRecallSettings> = Object.freeze
   tokenBudget: 2000,
   queryMessageCount: 2,
   maxOneHop: 6,
+  looseMatchesPullLinks: false,
   maxTextHits: 5,
+  maxMeaningOnlyHits: 3,
   // Off (Ylli, 2026-12-05): lorebooks imported with cards often carry small budgets (500, 1,500) that starve recall,
   // and the Compendium has its own budget.
   respectBookBudgets: false,
@@ -63,6 +67,8 @@ export const DEFAULT_RECALL_SETTINGS: Readonly<LmRecallSettings> = Object.freeze
   semanticThreshold: 0.15,
   meaningIncludeReplies: true,
   stage2Gate: "instant",
+  stage2GateScope: "loose",
+  stage2MaxChecks: 16,
   librarianConnectionId: null,
   extraStopwords: [] as string[],
   bm25Strictness: "normal",
@@ -111,6 +117,7 @@ export const DEFAULT_LORESMITH_SETTINGS: Readonly<LmLoresmithSettings> = Object.
 
 export const DEFAULT_SCRIBE_SETTINGS: Readonly<LmScribeSettings> = Object.freeze({
   trigger: "after_loresmith",
+  proseMode: "keep_prose",
   connectionId: null,
   batchSize: 20,
   // Twice Loresmith's: 20 entries' answers plus a thinking model's reasoning cut off at 3,500 (Ylli's round 5).
@@ -130,9 +137,11 @@ export const LORESMITH_OVERRIDE_KEYS = ["mode", "everyNTurns"] as const satisfie
 >;
 
 const STAGE2_GATES: readonly LmStage2Gate[] = ["instant", "decision", "librarian"];
+const STAGE2_GATE_SCOPES: readonly LmStage2GateScope[] = ["loose", "loose_and_their_1hop", "loose_and_all_1hop"];
 const BM25_STRICTNESS: readonly LmBm25Strictness[] = ["loose", "normal", "strict"];
 const LORESMITH_MODES: readonly LmLoresmithMode[] = ["off", "suggest", "automatic"];
 const SCRIBE_TRIGGERS: readonly LmScribeTrigger[] = ["after_loresmith", "on_demand"];
+const SCRIBE_PROSE_MODES: readonly LmScribeProseMode[] = ["keep_prose", "convert_to_sheet"];
 
 function toNumber(value: unknown): number {
   return typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
@@ -193,12 +202,16 @@ export function normalizeRecallSettings(
     tokenBudget: clampInt(record.tokenBudget, fallback.tokenBudget, 100, 128000),
     queryMessageCount: clampInt(record.queryMessageCount, fallback.queryMessageCount, 1, 10),
     maxOneHop: clampInt(record.maxOneHop, fallback.maxOneHop, 0, 20),
+    looseMatchesPullLinks: boolOr(record.looseMatchesPullLinks, fallback.looseMatchesPullLinks),
     maxTextHits: clampInt(record.maxTextHits, fallback.maxTextHits, 0, 25),
+    maxMeaningOnlyHits: clampInt(record.maxMeaningOnlyHits, fallback.maxMeaningOnlyHits, 0, 25),
     respectBookBudgets: boolOr(record.respectBookBudgets, fallback.respectBookBudgets),
     semanticEnabled: boolOr(record.semanticEnabled, fallback.semanticEnabled),
     semanticThreshold: clampFloat(record.semanticThreshold, fallback.semanticThreshold, 0.05, 0.95),
     meaningIncludeReplies: boolOr(record.meaningIncludeReplies, fallback.meaningIncludeReplies),
     stage2Gate: oneOf(record.stage2Gate, STAGE2_GATES, fallback.stage2Gate),
+    stage2GateScope: oneOf(record.stage2GateScope, STAGE2_GATE_SCOPES, fallback.stage2GateScope),
+    stage2MaxChecks: clampInt(record.stage2MaxChecks, fallback.stage2MaxChecks, 1, 32),
     librarianConnectionId: connectionIdOr(record.librarianConnectionId, fallback.librarianConnectionId),
     extraStopwords: Array.isArray(record.extraStopwords)
       ? normalizeStopwordList(record.extraStopwords)
@@ -230,6 +243,7 @@ export function normalizeScribeSettings(
   const record = asRecord(raw);
   return {
     trigger: oneOf(record.trigger, SCRIBE_TRIGGERS, fallback.trigger),
+    proseMode: oneOf(record.proseMode, SCRIBE_PROSE_MODES, fallback.proseMode),
     connectionId: connectionIdOr(record.connectionId, fallback.connectionId),
     batchSize: clampInt(record.batchSize, fallback.batchSize, 5, 50),
     maxTokens: clampInt(record.maxTokens, fallback.maxTokens, 512, 65536),
@@ -369,6 +383,10 @@ export function migrateLegacyRetrievalSettings(raw: unknown): {
   // Fields added after the hub never were in an old Compendium: they follow the defaults, so the diff cannot pin them.
   const legacyBase: LmRecallSettings = {
     ...LEGACY_COMPENDIUM_DEFAULTS,
+    looseMatchesPullLinks: DEFAULT_RECALL_SETTINGS.looseMatchesPullLinks,
+    maxMeaningOnlyHits: DEFAULT_RECALL_SETTINGS.maxMeaningOnlyHits,
+    stage2GateScope: DEFAULT_RECALL_SETTINGS.stage2GateScope,
+    stage2MaxChecks: DEFAULT_RECALL_SETTINGS.stage2MaxChecks,
     extraStopwords: [],
     bm25Strictness: "normal",
     meaningIncludeReplies: DEFAULT_RECALL_SETTINGS.meaningIncludeReplies,

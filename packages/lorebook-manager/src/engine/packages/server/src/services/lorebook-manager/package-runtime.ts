@@ -63,6 +63,8 @@ export interface LorebookManagerChatRecord {
   personaId: string | null;
   connectionId?: string | null;
   mode?: string;
+  /** Present on branched chats (`branch.parentChatId` links back to the source chat). */
+  branch?: { parentChatId?: string | null; title?: string | null } | null;
   /** The chat's metadata: a JSON string or an object (Review Agent Outputs, the agents added to the chat). */
   metadata?: unknown;
 }

@@ -22,8 +22,8 @@ export interface CardFields {
   aliases: string[];
   /**
    * The allowlist a fill may send to a model, labelled, in order: name, description, personality, scenario and the
-   * appearance/backstory extensions, or a persona's name, description and appearance. System prompts, post-history
-   * instructions, creator notes, embedded lorebooks, greetings and example messages never appear.
+   * appearance/backstory/aboutMe extensions for both Character Cards and unified Personas. System prompts,
+   * post-history instructions, creator notes, embedded lorebooks, greetings and example messages never appear.
    */
   fields: CardField[];
   /** What the graph scans for mentions: the allowlist's text, plus a persona's comment. Never sent to a model. */
@@ -38,25 +38,19 @@ export function cardFields(rawData: unknown, kind: "char" | "persona", comment?:
   const top = asJsonRecord(rawData);
   const inner = asRecord(top.data);
   // A V2 card (`data.data`) reads only its data block: its top level is a V1 copy the card editor never shows (D3b-2).
-  const source = kind === "char" && Object.keys(inner).length > 0 ? inner : top;
+  const source = Object.keys(inner).length > 0 ? inner : top;
   const extensions = asRecord(source.extensions);
   const name = text(source.name) || text(top.name);
   const description = text(source.description);
-  const labelled: Array<[string, string]> =
-    kind === "char"
-      ? [
-          ["Name", name],
-          ["Description", description],
-          ["Personality", text(source.personality)],
-          ["Scenario", text(source.scenario)],
-          ["Appearance", text(extensions.appearance)],
-          ["Backstory", text(extensions.backstory)],
-        ]
-      : [
-          ["Name", name],
-          ["Description", description],
-          ["Appearance", text(extensions.appearance)],
-        ];
+  const labelled: Array<[string, string]> = [
+    ["Name", name],
+    ["Description", description],
+    ["Personality", text(source.personality)],
+    ["Scenario", text(source.scenario)],
+    ["Appearance", text(extensions.appearance)],
+    ["Backstory", text(extensions.backstory)],
+    ["About me", text(extensions.aboutMe)],
+  ];
   const fields = labelled.filter(([, value]) => value).map(([label, value]) => ({ label, value }));
   const aliases = [
     ...new Set([

@@ -1029,9 +1029,11 @@ export async function runScribeWeaver(
           return false;
         })
         .slice(0, 6);
-      if (fieldEdits.length > 0) {
+      const hasLead = fieldEdits.some((edit) => edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase());
+      const hasExtraSheetLine = fieldEdits.some((edit) => edit.field.toLowerCase() !== LM_SHEET_LEAD.toLowerCase());
+      if (fieldEdits.length > 0 && !(convertingProse && hasLead && !hasExtraSheetLine)) {
         patch.fieldEdits = fieldEdits;
-        if (convertingProse && fieldEdits.some((edit) => edit.field.toLowerCase() === LM_SHEET_LEAD.toLowerCase())) {
+        if (convertingProse && hasLead) {
           patch.replaceProse = true;
         }
       }

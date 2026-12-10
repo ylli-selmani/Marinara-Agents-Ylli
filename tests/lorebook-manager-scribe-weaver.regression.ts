@@ -2222,6 +2222,51 @@ ${content}`)
     );
     assert.equal(await countUntidied(convertWorld.id), 0);
 
+    // Guard against lossy Description-only conversions: if Scribe emits only Description (zero extra sheet lines), leave prose untouched.
+    const jungleProse =
+      "The southern jungles are a warmer rainforest biome with a distinct ecosystem and different flora, fauna, and monsters.";
+    books.push({
+      id: "convert-lossy-book",
+      data: { name: "Lossy guard lore", category: "world" },
+      entries: [
+        {
+          id: "conv-jungle",
+          name: "Great Jungle - South",
+          keys: ["Great Jungle"],
+          tag: "location",
+          description: "Southern rainforest portion of the Great Forest.",
+          content: jungleProse,
+        },
+      ],
+    });
+    await saveSettings(documents, {
+      sheets: { location: ["Description", "Atmosphere"] },
+      scribe: { proseMode: "convert_to_sheet" },
+    });
+    const convertLossyWorld = await createCompendium(documents, {
+      name: "Convert Lossy",
+      lorebookIds: ["convert-lossy-book"],
+    });
+    answer = (prompt) => {
+      if (isLinks(prompt)) return JSON.stringify({ entries: [] });
+      return JSON.stringify({
+        entries: [
+          {
+            id: shortId(prompt, "Great Jungle - South"),
+            fields: [{ field: "Description", value: "The southern jungles are a warmer rainforest biome." }],
+          },
+        ],
+      });
+    };
+    const lossyRun = await runScribeWeaver(convertLossyWorld.id);
+    assert.equal(lossyRun.status, "done");
+    const lossyProposal = (await listProposals(documents, "pending")).find((p) => p.targetEntryId === "conv-jungle");
+    assert.equal(lossyProposal, undefined, "Description-only convert_to_sheet result never drops prose flavor");
+    assert.equal(
+      (books.find((b) => b.id === "convert-lossy-book")!.entries[0] as Record<string, unknown>).content,
+      jungleProse,
+    );
+
     // Default keep_prose leaves prose-only entries untouched (no missing sheet lines or fieldEdits), while filling structured entries.
     books.push({
       id: "keep-prose-book",

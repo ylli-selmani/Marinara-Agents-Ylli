@@ -21,6 +21,7 @@ import type {
   LmScribeRunRecord,
 } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/schema.js";
 import { buildLorebookManagerGraph } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/routes.js";
+import { cardFields } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/card-fields.js";
 import { cardSourceText } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/fill-entry.js";
 import type { LorebookManagerRuntimeHost } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/package-runtime.js";
 import {
@@ -164,6 +165,43 @@ async function cardsReadOneWay() {
 
   assert.equal(scanTextByRef.get("persona:me"), "The player.\nTall\nMain persona", "a comment helps find mentions");
   assert.equal(cardSourceText(me, "persona"), "Name: Me\nDescription: The player.\nAppearance: Tall", "never sent");
+
+  const fullPersona = JSON.stringify({
+    name: "Wren Tallow",
+    description: "D-rank rogue out of Aprida.",
+    personality: "Quick and mouthy.",
+    scenario: "Adventurers Guild hall.",
+    extensions: {
+      appearance: "Wiry, chipped front tooth.",
+      backstory: "Third daughter of a chandler.",
+      aboutMe: "Call me Magpie.",
+    },
+  });
+  assert.equal(
+    cardSourceText(fullPersona, "persona"),
+    [
+      "Name: Wren Tallow",
+      "Description: D-rank rogue out of Aprida.",
+      "Personality: Quick and mouthy.",
+      "Scenario: Adventurers Guild hall.",
+      "Appearance: Wiry, chipped front tooth.",
+      "Backstory: Third daughter of a chandler.",
+      "About me: Call me Magpie.",
+    ].join("\n"),
+    "unified persona cards pass all allowlisted fields to Fill without leaking comment",
+  );
+  assert.equal(
+    cardFields(fullPersona, "persona", "Guild note").scanText,
+    [
+      "D-rank rogue out of Aprida.",
+      "Quick and mouthy.",
+      "Adventurers Guild hall.",
+      "Wiry, chipped front tooth.",
+      "Third daughter of a chandler.",
+      "Call me Magpie.",
+      "Guild note",
+    ].join("\n"),
+  );
 }
 
 function card(fields: Partial<LmProposal> & { patch: Record<string, unknown> }): LmProposal {

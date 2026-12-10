@@ -25,6 +25,7 @@ import type {
   LmCompendium,
   LmGateRunInfo,
   LmGraphPayload,
+  LmLiveRunPrimed,
   LmLiveRunRecord,
   LmLiveRunSkip,
   LmLocationRunInfo,
@@ -48,6 +49,8 @@ export const LIVE_RUN_DOC_KIND = "live_run";
 const MAX_RECORDED_RUNS = 20;
 /** Budget skips kept per run: 20 runs per chat, so the list stays small; the rest is a count. */
 const MAX_RECORDED_SKIPS = 30;
+/** Primed/related-summary entries kept per run; summarized entries sort first. */
+const MAX_RECORDED_PRIMED = 40;
 
 // ── Turn reuse: a swipe (or the send after a Peek) of the same moment gets the same lore. ──
 // Like the Engine's own memory recall, retrieval runs again only when something it reads changed: the messages it
@@ -364,6 +367,53 @@ export function toLiveRunRecord(
     (item): item is typeof item & { reason: LmLiveRunSkip["reason"] } =>
       item.reason === "over_budget" || item.reason === "hop_limit",
   );
+  const summaryByRef = new Map<string, { name: string; relation: string; summary?: string; summaryUnder?: string }>();
+  for (const [parentRef, parent] of blocks) {
+    const parentName = recorded.find((r) => r.entry.ref === parentRef)?.entry.name;
+    for (const line of parent.lines) {
+      if (line.kind !== "summary" || recordedRefs.has(line.childRef) || summaryByRef.has(line.childRef)) continue;
+      summaryByRef.set(line.childRef, {
+        name: line.name,
+        relation: line.relation,
+        ...(line.description ? { summary: line.description.slice(0, 220) } : {}),
+        ...(parentName ? { summaryUnder: parentName } : {}),
+      });
+    }
+  }
+  const primedMap = new Map<string, LmLiveRunPrimed>();
+  for (const item of result.primed ?? []) {
+    if (recordedRefs.has(item.ref)) continue;
+    const parentActive =
+      recordedRefs.has(item.primedByRef) ||
+      item.primedByRef.startsWith("char:") ||
+      item.primedByRef.startsWith("persona:");
+    const sum = summaryByRef.get(item.ref);
+    if (!parentActive && !sum) continue;
+    primedMap.set(item.ref, {
+      ref: item.ref,
+      name: item.name,
+      ...(item.lorebookName ? { lorebookName: item.lorebookName } : {}),
+      ...(parentActive ? { primedBy: item.primedByName } : {}),
+      relation: sum?.relation ?? item.relation,
+      ...(sum ? { hasSummary: true } : {}),
+      ...(sum?.summary ? { summary: sum.summary } : {}),
+      ...(sum?.summaryUnder ? { summaryUnder: sum.summaryUnder } : {}),
+    });
+  }
+  for (const [ref, sum] of summaryByRef) {
+    if (primedMap.has(ref)) continue;
+    primedMap.set(ref, {
+      ref,
+      name: sum.name,
+      relation: sum.relation,
+      hasSummary: true,
+      ...(sum.summary ? { summary: sum.summary } : {}),
+      ...(sum.summaryUnder ? { summaryUnder: sum.summaryUnder } : {}),
+    });
+  }
+  const primedAll = [...primedMap.values()].sort(
+    (a, b) => Number(Boolean(b.hasSummary)) - Number(Boolean(a.hasSummary)) || a.name.localeCompare(b.name),
+  );
   return {
     at,
     compendiumId: compendium.id,
@@ -395,7 +445,18 @@ export function toLiveRunRecord(
         tier: item.tier,
         ...sentText(item),
         tokens: item.tokens,
-        reasons: item.reasons.map((reason) => ({ kind: reason.kind, detail: reason.detail.slice(0, 120) })),
+        ...(typeof item.score === "number" && Number.isFinite(item.score)
+          ? { score: Math.round(item.score * 10) / 10 }
+          : {}),
+        reasons: item.reasons.map((reason) => ({
+          kind: reason.kind,
+          detail: reason.detail.slice(0, 120),
+          ...(typeof reason.score === "number" && Number.isFinite(reason.score)
+            ? { score: Math.round(reason.score * 10) / 10 }
+            : {}),
+          ...(reason.fromRef ? { fromRef: reason.fromRef } : {}),
+          ...(reason.relation ? { relation: reason.relation } : {}),
+        })),
       };
     }),
     suppressedCount: result.suppressed.length,
@@ -410,6 +471,12 @@ export function toLiveRunRecord(
             detail: item.detail.slice(0, 120),
           })),
           ...(skips.length > MAX_RECORDED_SKIPS ? { skippedMore: skips.length - MAX_RECORDED_SKIPS } : {}),
+        }
+      : {}),
+    ...(primedAll.length > 0
+      ? {
+          primed: primedAll.slice(0, MAX_RECORDED_PRIMED),
+          ...(primedAll.length > MAX_RECORDED_PRIMED ? { primedMore: primedAll.length - MAX_RECORDED_PRIMED } : {}),
         }
       : {}),
     ...(semantic ? { semantic } : {}),

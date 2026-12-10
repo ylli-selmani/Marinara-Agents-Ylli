@@ -268,9 +268,21 @@ export interface LmRelatedSummaryInfo {
   }>;
 }
 
+export interface LmRetrievalPrimedItem {
+  ref: string;
+  name: string;
+  lorebookName: string;
+  primedByRef: string;
+  primedByName: string;
+  relation: string;
+  weight: number;
+}
+
 export interface LmRetrievalResult {
   activated: LmRetrievalActivatedItem[];
   suppressed: LmRetrievalSuppressedItem[];
+  /** Linked neighbours primed by active seeds that were not activated as full entries this turn. */
+  primed?: LmRetrievalPrimedItem[];
   totalTokens: number;
   tokenBudget: number;
   durationMs: number;
@@ -555,7 +567,15 @@ export interface LmLiveRunRecord {
     outletName?: string;
     groupTag?: string | null;
     tokens: number;
-    reasons: Array<{ kind: LmRetrievalReasonKind; detail: string }>;
+    /** Combined retrieval score (absent on runs recorded before score breakdown support). */
+    score?: number;
+    reasons: Array<{
+      kind: LmRetrievalReasonKind;
+      detail: string;
+      score?: number;
+      fromRef?: string;
+      relation?: string;
+    }>;
     /** Link names in this item's links block. */
     linkNames?: number;
     /** Related-summary lines in this item's links block. */
@@ -566,6 +586,10 @@ export interface LmLiveRunRecord {
   skipped?: LmLiveRunSkip[];
   /** Left out beyond the `skipped` list. */
   skippedMore?: number;
+  /** Linked neighbours that remained primed (and/or received a related summary) without triggering in full. */
+  primed?: LmLiveRunPrimed[];
+  /** Left out beyond the `primed` list. */
+  primedMore?: number;
   /** Absent on runs recorded before the semantic lane. */
   semantic?: LmSemanticRunInfo;
   /** Where the chat was this turn, when known. Absent on older runs and when no location source answered. */
@@ -586,6 +610,18 @@ export interface LmLiveRunSkip {
   tokens: number;
   reason: Extract<LmRetrievalSuppressedReason, "over_budget" | "hop_limit">;
   detail: string;
+}
+
+/** A linked entry that was primed and/or received a related summary without full injection. */
+export interface LmLiveRunPrimed {
+  ref: string;
+  name: string;
+  lorebookName?: string;
+  primedBy?: string;
+  relation: string;
+  hasSummary?: boolean;
+  summary?: string;
+  summaryUnder?: string;
 }
 
 /** The location a live run used: World Maps (linked entries + boost) or the World State tracker (boost only). */

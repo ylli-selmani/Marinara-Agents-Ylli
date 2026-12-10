@@ -1669,9 +1669,29 @@ export function simulateLorebookRetrieval(
           };
         })
     : suppressed;
+  const activatedRefs = new Set(activated.map((item) => item.entry.ref));
+  const primed = [...primedByRef.entries()]
+    .filter(([ref]) => !activatedRefs.has(ref))
+    .flatMap(([ref, prime]) => {
+      const entry = entriesByRef.get(ref);
+      if (!entry) return [];
+      return [
+        {
+          ref,
+          name: entry.name,
+          lorebookName: entry.lorebookName,
+          primedByRef: prime.seedRef,
+          primedByName: prime.seedName,
+          relation: prime.relation,
+          weight: prime.weight,
+        },
+      ];
+    })
+    .sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name));
   return {
     activated,
     suppressed: finalSuppressed,
+    ...(primed.length > 0 ? { primed } : {}),
     totalTokens,
     tokenBudget: budget,
     durationMs: Math.max(0, nowMs() - startedAt),

@@ -2,6 +2,7 @@ import { activate } from "../packages/lorebook-manager/src/engine/packages/serve
 import { LIVE_CONTRIBUTOR_TIMEOUT_MS } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
 import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
 import { normalizePlacementSettings } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
+import { simulateLorebookRetrieval } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/retrieval.js";
 /**
  * Slice 3a: live Stage 1 retrieval. A chat bound to a Compendium claims that Compendium's books (so the Engine's
  * scan skips them) and gets them through the package's prompt-context contributor instead.
@@ -456,6 +457,136 @@ async function main() {
     assert.equal(record.skipped?.length, 30, "the list is capped");
     assert.equal(record.skippedMore, 3, "the rest is a count");
     assert.equal(record.suppressedCount, 34);
+    assert.deepEqual(
+      record.primed,
+      [
+        {
+          ref: "lore:guard",
+          name: "Guard",
+          relation: "member_of",
+          hasSummary: true,
+          summary: "a guard.",
+          summaryUnder: "hall",
+        },
+      ],
+      "entries receiving related summaries appear in primed even without stage1 primedByRef",
+    );
+
+    // Primed list + score breakdown via real simulateLorebookRetrieval -> toLiveRunRecord:
+    const primePayload = {
+      lorebooks: [{ id: "court", name: "Court" }],
+      nodes: [
+        {
+          nodeType: "lore",
+          ref: "lore:aprida",
+          id: "aprida",
+          lorebookId: "court",
+          lorebookName: "Court",
+          name: "Aprida",
+          tag: "location",
+          family: "location",
+          category: "location",
+          content: "Walled city on the river.",
+          description: "Walled city on the river.",
+          keys: ["Aprida"],
+          secondaryKeys: [],
+          selective: false,
+          selectiveLogic: "andAny",
+          enabled: true,
+          constant: false,
+          matchWholeWords: true,
+          caseSensitive: false,
+          useRegex: false,
+          excludeRecursion: false,
+          preventRecursion: false,
+          relationships: {
+            "lore:market": "near",
+            ...Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`lore:p${i}`, "related_to"])),
+          },
+          tokens: 30,
+        },
+        {
+          nodeType: "lore",
+          ref: "lore:market",
+          id: "market",
+          lorebookId: "court",
+          lorebookName: "Court",
+          name: "Market Square",
+          tag: "location",
+          family: "location",
+          category: "location",
+          content: "Lantern-lit stalls.",
+          description: "Bustling market district.",
+          keys: ["Market Square"],
+          secondaryKeys: [],
+          selective: false,
+          selectiveLogic: "andAny",
+          enabled: true,
+          constant: false,
+          matchWholeWords: true,
+          caseSensitive: false,
+          useRegex: false,
+          excludeRecursion: false,
+          preventRecursion: false,
+          relationships: {},
+          tokens: 30,
+        },
+        ...Array.from({ length: 45 }, (_, i) => ({
+          nodeType: "lore" as const,
+          ref: `lore:p${i}`,
+          id: `p${i}`,
+          lorebookId: "court",
+          lorebookName: "Court",
+          name: `Primed ${String(i).padStart(2, "0")}`,
+          tag: "character",
+          family: "character",
+          category: "character",
+          content: `Resident ${i}.`,
+          description: `Resident ${i}.`,
+          keys: [`ResidentXYZ${i}`],
+          secondaryKeys: [],
+          selective: false,
+          selectiveLogic: "andAny" as const,
+          enabled: true,
+          constant: false,
+          matchWholeWords: true,
+          caseSensitive: false,
+          useRegex: false,
+          excludeRecursion: false,
+          preventRecursion: false,
+          relationships: {},
+          tokens: 20,
+        })),
+      ],
+      edges: [],
+    } as unknown as Parameters<typeof simulateLorebookRetrieval>[0];
+    const simResult = simulateLorebookRetrieval(primePayload, {
+      queryText: "We arrived at Aprida before dusk.",
+      activeCharacterIds: [],
+      tokenBudget: 1000,
+      maxOneHop: 0,
+      maxTextHits: 0,
+      relatedSummaries: {
+        budgetMode: "leftover",
+        budgetPercent: 25,
+        namesBudgetPercent: 10,
+        maxPerParent: 4,
+        maxPerPulledParent: 0,
+        maxChars: 140,
+        optionalRelations: ["near"],
+      },
+    });
+    assert.ok((simResult.primed?.length ?? 0) >= 45, "simulate exposes unactivated primed entries");
+    const simRecord = toLiveRunRecord(compendium, simResult, new Date().toISOString());
+    const apridaRow = simRecord.activated.find((item) => item.ref === "lore:aprida")!;
+    assert.ok(typeof apridaRow.score === "number" && apridaRow.score > 0, "activated row records numeric score");
+    assert.ok(typeof apridaRow.reasons[0]?.score === "number", "reasons preserve numeric score");
+    assert.equal(simRecord.primed?.length, 40, "primed list is capped at 40");
+    assert.ok((simRecord.primedMore ?? 0) >= 5, "overflow primed count is recorded");
+    assert.equal(simRecord.primed![0]!.name, "Market Square", "summarized entries sort ahead of primed-only entries");
+    assert.equal(simRecord.primed![0]!.hasSummary, true);
+    assert.equal(simRecord.primed![0]!.summaryUnder, "Aprida");
+    assert.equal(simRecord.primed![0]!.summary, "Bustling market district.");
 
     // Review: dismiss, apply an update (with an Undo snapshot), apply a create, refuse a locked entry.
     const toDismiss = await createProposal(documents, {

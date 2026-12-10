@@ -179,6 +179,9 @@ function RunCard({
           ))}
         </div>
       )}
+      {run.primed?.length ? (
+        <PrimedFold primed={run.primed} primedMore={run.primedMore} onInspectNode={onInspectNode} />
+      ) : null}
       {run.skipped?.length ? (
         // Precedent: SimulatePanel's "Suppressed / Skipped" rows (dashed), in RunCard's Details fold.
         <details className="text-[0.6875rem]">
@@ -214,6 +217,77 @@ function RunCard({
   );
 }
 
+function PrimedFold({
+  primed,
+  primedMore,
+  onInspectNode,
+}: {
+  primed: NonNullable<LmLiveRunRecord["primed"]>;
+  primedMore?: number;
+  onInspectNode: (ref: string) => void;
+}) {
+  const total = primed.length + (primedMore ?? 0);
+  const summaryCount = primed.filter((item) => item.hasSummary).length;
+  return (
+    <details className="text-[0.6875rem]">
+      <summary className="cursor-pointer text-[var(--muted-foreground)]">
+        Primed &amp; related summaries ({total}
+        {summaryCount > 0 ? ` · ${summaryCount} with summary` : ""})
+      </summary>
+      <div className="mt-1 space-y-1">
+        {primed.map((item) => {
+          const provenance = item.summaryUnder
+            ? `Summary under ${item.summaryUnder} (${item.relation})`
+            : item.primedBy
+              ? `Primed by ${item.primedBy} (${item.relation})`
+              : item.relation;
+          return (
+            <div
+              key={`primed-${item.ref}`}
+              className="space-y-0.5 rounded border border-dashed border-[var(--border)] px-2.5 py-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="truncate font-medium">{item.name}</span>
+                  <span
+                    style={
+                      item.hasSummary
+                        ? { borderColor: "#38bdf8", color: "#7dd3fc" }
+                        : { borderColor: "var(--border)", color: "var(--muted-foreground)" }
+                    }
+                    className="rounded border px-1.5 py-0.5 text-[0.625rem]"
+                  >
+                    {item.hasSummary ? "Summary sent" : "Primed"}
+                  </span>
+                  {item.lorebookName ? (
+                    <span className="text-[0.625rem] text-[var(--muted-foreground)]">{item.lorebookName}</span>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 text-[var(--muted-foreground)]">
+                  <span className="max-w-[16rem] truncate text-[0.625rem]" title={provenance}>
+                    {provenance}
+                  </span>
+                  <button
+                    type="button"
+                    title="Show in Graph"
+                    aria-label={`Show ${item.name} in Graph`}
+                    onClick={() => onInspectNode(item.ref)}
+                    className="shrink-0 p-0.5 hover:text-[var(--foreground)]"
+                  >
+                    <Network size="0.75rem" />
+                  </button>
+                </div>
+              </div>
+              {item.summary ? <p className="text-[0.625rem] text-[var(--muted-foreground)]">{item.summary}</p> : null}
+            </div>
+          );
+        })}
+        {primedMore ? <p className="text-[var(--muted-foreground)]">and {primedMore} more</p> : null}
+      </div>
+    </details>
+  );
+}
+
 /**
  * One entry the turn sent. Every row opens to its text (Gate 2: only rows with related summaries opened, since only
  * their sent text differed from the entry); the sent text when it differed, else the entry as the open graph has it,
@@ -233,6 +307,8 @@ function EntryRow({
     item.linkNames || item.relatedSummaryLines
       ? linksCountLabel(item.linkNames ?? 0, item.relatedSummaryLines ?? 0)
       : "";
+  const showBreakdown =
+    item.score !== undefined || item.reasons.some((reason) => reason.score !== undefined || Boolean(reason.fromRef));
   return (
     <details
       open={open}
@@ -301,6 +377,57 @@ function EntryRow({
           </div>
         ) : null}
       </summary>
+      {showBreakdown ? (
+        <div className="space-y-1 rounded border border-[var(--border)] bg-[var(--background)]/60 px-2 py-1.5 text-[0.6875rem]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--muted-foreground)]">
+            <span className="font-medium text-[var(--foreground)]">Match breakdown</span>
+            <span className="tabular-nums">
+              {item.score !== undefined ? `Total score: ${item.score} · ` : ""}Tier:{" "}
+              {TIER_LABEL[item.tier] ?? item.tier}
+            </span>
+          </div>
+          {item.reasons.length > 0 ? (
+            <div className="space-y-0.5">
+              {item.reasons.map((reason, index) => {
+                const palette = REASON_BADGE_STYLE[reason.kind] ?? {
+                  border: "var(--border)",
+                  text: "var(--muted-foreground)",
+                };
+                return (
+                  <div key={`${item.ref}-bd-${index}`} className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        style={{ borderColor: palette.border, color: palette.text }}
+                        className="shrink-0 rounded border px-1 py-0 text-[0.5625rem] uppercase"
+                      >
+                        {reason.kind.replace(/_/gu, " ")}
+                      </span>
+                      <span className="truncate">{reason.detail}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5 tabular-nums text-[var(--muted-foreground)]">
+                      {reason.score !== undefined ? <span>+{reason.score}</span> : null}
+                      {reason.fromRef ? (
+                        <button
+                          type="button"
+                          title="Show boosting entry in Graph"
+                          aria-label={`Show source for ${reason.detail} in Graph`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onInspectNode(reason.fromRef!);
+                          }}
+                          className="p-0.5 hover:text-[var(--foreground)]"
+                        >
+                          <Network size="0.7rem" />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {text === null ? (
         <p className="text-[0.6875rem] text-[var(--muted-foreground)]">
           This entry isn&apos;t in the open graph. Open its Compendium to read it here.

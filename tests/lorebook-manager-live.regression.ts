@@ -1,6 +1,10 @@
 import { activate } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/server-entry.js";
 import { LIVE_CONTRIBUTOR_TIMEOUT_MS } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/stage2-gate.js";
 import { saveSettings } from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/settings-store.js";
+import {
+  exportCompendiumBackup,
+  importCompendiumBackup,
+} from "../packages/lorebook-manager/src/engine/packages/server/src/services/lorebook-manager/compendium-backup.js";
 import { normalizePlacementSettings } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/placement.js";
 import { simulateLorebookRetrieval } from "../packages/lorebook-manager/src/engine/packages/shared/src/features/agents/lorebook-manager/retrieval.js";
 /**
@@ -930,6 +934,74 @@ async function main() {
       branchRuntimeRelease();
       restoreRuntime();
     }
+
+    // Compendium export & cross-install import round-trip (remapping book/entry/persona IDs by name and skipping locked entries):
+    const backup = await exportCompendiumBackup(runtime, compendium.id);
+    assert.equal(backup.format, "marinara-lorebook-manager-compendium");
+    assert.equal(backup.schemaVersion, 1);
+    const hallBackup = backup.entries.find((item) => item.id === "hall")!;
+    assert.ok(hallBackup, "export includes compendium entries with relations/tags/descriptions");
+
+    const freshUpdated = new Map<string, Record<string, unknown>>();
+    const freshDocs = makeMemoryDocStore();
+    const freshRuntime = {
+      persistence: { documents: freshDocs },
+      resources: {
+        async listCharacters() {
+          return [{ id: "new-ash", data: JSON.stringify({ name: "Ash" }), comment: "" }];
+        },
+        async listPersonas() {
+          return [{ id: "new-ylva", data: JSON.stringify({ name: "Ylva" }), comment: "" }];
+        },
+        async listLorebooks() {
+          return [
+            {
+              id: "new-court",
+              data: { name: "Fae Court" },
+              entries: [
+                {
+                  id: "new-hall",
+                  name: "Moon Hall",
+                  tag: "",
+                  description: "",
+                  locked: false,
+                  relationships: {},
+                },
+                {
+                  id: "new-well",
+                  name: "Old Well",
+                  tag: "",
+                  description: "",
+                  locked: true,
+                  relationships: {},
+                },
+              ],
+            },
+          ];
+        },
+        async updateLorebookEntry(entryId: string, patch: Record<string, unknown>) {
+          freshUpdated.set(entryId, patch);
+          return null;
+        },
+      },
+    } as unknown as Parameters<typeof importCompendiumBackup>[0];
+    // Give the source entry an explicit relation to Old Well and Ylva so import verifies target remapping too.
+    hallBackup.relationships = { "lore:well": "near", "persona:ylva": "represents" };
+    hallBackup.targetNames = {
+      "lore:well": { kind: "lore", name: "Old Well", lorebookName: "Fae Court" },
+      "persona:ylva": { kind: "persona", name: "Ylva" },
+    };
+    const imported = await importCompendiumBackup(freshRuntime, backup);
+    assert.equal(imported.created, true);
+    assert.equal(imported.matchedLorebooks, 1);
+    assert.deepEqual(imported.compendium.lorebookIds, ["new-court"]);
+    assert.equal(imported.updatedEntries, 1);
+    assert.equal(imported.skippedLocked, 1, "locked entries are never overwritten on restore");
+    assert.equal(imported.restoredLinks, 2);
+    assert.deepEqual(freshUpdated.get("new-hall")?.relationships, {
+      "lore:new-well": "near",
+      "persona:new-ylva": "represents",
+    });
   } finally {
     resetLiveClaims();
     release();

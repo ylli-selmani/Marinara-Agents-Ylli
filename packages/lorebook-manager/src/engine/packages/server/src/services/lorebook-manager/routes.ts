@@ -32,6 +32,7 @@ import {
   type CreateCompendiumInput,
   type UpdateCompendiumInput,
 } from "./compendiums-store.js";
+import { exportCompendiumBackup, importCompendiumBackup } from "./compendium-backup.js";
 import {
   getLoresmithBackfillStatus,
   listLoresmithRuns,
@@ -1036,6 +1037,28 @@ export const lorebookManagerRoutes: FastifyPluginAsync = async (app) => {
       const compendium = await createCompendium(getLorebookManagerRuntime().persistence.documents, body);
       await refreshLiveClaimsSafely();
       return reply.code(201).send({ compendium });
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.post("/compendiums/import", async (request, reply) => {
+    try {
+      const body = asJsonRecord(request.body);
+      const targetCompendiumId = asString(body.targetCompendiumId).trim() || undefined;
+      const result = await importCompendiumBackup(getLorebookManagerRuntime(), body.backup, { targetCompendiumId });
+      await refreshLiveClaimsSafely();
+      return { result };
+    } catch (error) {
+      return sendRouteError(reply, error);
+    }
+  });
+
+  app.get("/compendiums/:id/export", async (request, reply) => {
+    try {
+      const { id } = request.params as { id: string };
+      const backup = await exportCompendiumBackup(getLorebookManagerRuntime(), id);
+      return { backup };
     } catch (error) {
       return sendRouteError(reply, error);
     }

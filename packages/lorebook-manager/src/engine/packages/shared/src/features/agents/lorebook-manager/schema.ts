@@ -974,3 +974,48 @@ export interface LmLoresmithBackfillStatus {
   rangeDefault?: { from: number; to: number } | null;
   rangeEstimate?: LmLoresmithRangeEstimate;
 }
+
+export interface LmCompendiumBackupTarget {
+  kind: "lore" | "char" | "persona" | "loc";
+  name: string;
+  lorebookName?: string;
+}
+
+export interface LmCompendiumBackupEntry {
+  lorebookId: string;
+  lorebookName: string;
+  id: string;
+  name: string;
+  tag?: string;
+  description?: string;
+  relationships: Record<string, string>;
+  targetNames?: Record<string, LmCompendiumBackupTarget>;
+}
+
+export interface LmCompendiumBackupV1 {
+  format: "marinara-lorebook-manager-compendium";
+  schemaVersion: 1;
+  exportedAt: string;
+  compendium: {
+    name: string;
+    description: string;
+    lorebooks: Array<{ id: string; name: string }>;
+    characters: Array<{ id: string; name: string }>;
+    personas: Array<{ id: string; name: string }>;
+    worldMapId: string | null;
+    overrides: LmCompendiumOverrides;
+    bookTokenBudgets: Record<string, number>;
+  };
+  entries: LmCompendiumBackupEntry[];
+}
+
+export interface LmCompendiumImportResult {
+  compendium: LmCompendium;
+  created: boolean;
+  matchedLorebooks: number;
+  updatedEntries: number;
+  restoredLinks: number;
+  skippedLocked: number;
+  unmatchedEntries: number;
+  unmatchedTargets: number;
+}

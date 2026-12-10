@@ -1333,6 +1333,13 @@ export function LorebookManagerDetail({ props }: { props: CapabilityProps }) {
           }}
           onSave={handleSaveCompendium}
           onDelete={handleDeleteCompendium}
+          onImported={async (result) => {
+            await queryClient.invalidateQueries({ queryKey: lmQueryKeys.compendiums });
+            await queryClient.invalidateQueries({ queryKey: lmQueryKeys.graphRoot });
+            await notifyLorebooksChanged();
+            setCompendiumModal({ open: false, editing: null });
+            openCompendiumWorkbench(result.compendium);
+          }}
         />
 
         <CreateEntryModal

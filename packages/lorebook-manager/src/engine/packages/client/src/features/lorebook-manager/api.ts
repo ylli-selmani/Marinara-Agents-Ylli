@@ -16,6 +16,8 @@ import type {
   LmProposalStatus,
   LmChatCompendiumBinding,
   LmCompendium,
+  LmCompendiumBackupV1,
+  LmCompendiumImportResult,
   LmCompendiumOverrides,
   LmWorldSettings,
   LmGraphPayload,
@@ -685,4 +687,29 @@ export async function createEntryApi(input: LmEntryCreateInput): Promise<string>
   if (!response.ok) throw new Error(await readErrorMessage(response));
   const payload = (await response.json()) as { entry: { id: string } };
   return payload.entry.id;
+}
+
+export async function exportCompendiumBackupApi(compendiumId: string): Promise<LmCompendiumBackupV1> {
+  const response = await fetch(`${API_ROOT}/compendiums/${encodeURIComponent(compendiumId)}/export`, {
+    credentials: "same-origin",
+    headers: getAdminSecretHeader(),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  const payload = (await response.json()) as { backup: LmCompendiumBackupV1 };
+  return payload.backup;
+}
+
+export async function importCompendiumBackupApi(
+  backup: unknown,
+  targetCompendiumId?: string,
+): Promise<LmCompendiumImportResult> {
+  const response = await fetch(`${API_ROOT}/compendiums/import`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: writeHeaders(),
+    body: JSON.stringify({ backup, ...(targetCompendiumId ? { targetCompendiumId } : {}) }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  const payload = (await response.json()) as { result: LmCompendiumImportResult };
+  return payload.result;
 }

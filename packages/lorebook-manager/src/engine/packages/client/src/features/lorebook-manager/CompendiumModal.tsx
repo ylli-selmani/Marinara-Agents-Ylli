@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { Loader2, Save, Settings, Sparkles, Trash2, X } from "lucide-react";
+import { Download, Loader2, Save, Settings, Sparkles, Trash2, Upload, X } from "lucide-react";
 import {
   collectLinkedCastForLorebooks,
   normalizeBookTokenBudgets,
@@ -12,12 +12,19 @@ import {
 } from "../../../../shared/src/features/agents/lorebook-manager/settings-helpers.js";
 import type {
   LmCompendium,
+  LmCompendiumImportResult,
   LmEntityNode,
   LmEntryNode,
   LmLorebookSummary,
   LmSemanticIndexStatus,
 } from "../../../../shared/src/features/agents/lorebook-manager/schema.js";
-import { fetchLorebookManagerGraph, indexSemanticApi, type LmCompendiumSavePayload } from "./api";
+import {
+  exportCompendiumBackupApi,
+  fetchLorebookManagerGraph,
+  importCompendiumBackupApi,
+  indexSemanticApi,
+  type LmCompendiumSavePayload,
+} from "./api";
 import { confirmWithHostOrBrowser, getHostComponents } from "./host-components";
 
 const MODAL_STYLE = `
@@ -45,6 +52,7 @@ export interface CompendiumModalProps {
   onClose: () => void;
   onSave: (payload: LmCompendiumSavePayload, existingId?: string) => Promise<void>;
   onDelete?: (compendium: LmCompendium) => Promise<void>;
+  onImported?: (result: LmCompendiumImportResult) => Promise<void> | void;
   /** Parent navigates to the full Compendium settings page (Recall, categories, placement, Loresmith). */
   onOpenSettings?: () => void;
 }
@@ -76,6 +84,7 @@ export function CompendiumModal({
   onClose,
   onSave,
   onDelete,
+  onImported,
   onOpenSettings,
 }: CompendiumModalProps) {
   const [name, setName] = useState("");
@@ -90,6 +99,8 @@ export function CompendiumModal({
   const [indexing, setIndexing] = useState(false);
   const [indexStatus, setIndexStatus] = useState<LmSemanticIndexStatus | null>(null);
   const [discoveringCast, setDiscoveringCast] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const discoverSessionRef = useRef(0);
 
   useEffect(() => {
@@ -554,11 +565,11 @@ export function CompendiumModal({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
-        <div>
+        <div className="flex flex-wrap items-center gap-1.5">
           {compendium && onDelete ? (
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || backupBusy}
               onClick={() => void handleDelete()}
               data-lm-tap
               className="mari-chrome-control mari-chrome-control--small text-[var(--destructive)]"
@@ -567,6 +578,104 @@ export function CompendiumModal({
               Delete Compendium
             </button>
           ) : null}
+          {compendium ? (
+            <button
+              type="button"
+              disabled={saving || backupBusy}
+              onClick={() => {
+                setBackupBusy(true);
+                void exportCompendiumBackupApi(compendium.id)
+                  .then((backup) => {
+                    const slug =
+                      compendium.name
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/gu, "-")
+                        .replace(/^-|-$/gu, "") || "compendium";
+                    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.download = `${slug}-compendium-backup.json`;
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    URL.revokeObjectURL(url);
+                    toast.success(`Exported ${backup.entries.length} entries for "${compendium.name}"`);
+                  })
+                  .catch((error) => {
+                    toast.error(error instanceof Error ? error.message : "Could not export Compendium backup");
+                  })
+                  .finally(() => setBackupBusy(false));
+              }}
+              data-lm-tap
+              title="Download Compendium settings, bindings, and hand-curated relations as JSON"
+              className="mari-chrome-control mari-chrome-control--small"
+            >
+              <Download size="0.75rem" />
+              Export backup
+            </button>
+          ) : null}
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              void (async () => {
+                let parsed: unknown;
+                try {
+                  parsed = JSON.parse(await file.text());
+                } catch {
+                  toast.error("Could not read backup JSON file");
+                  return;
+                }
+                if (compendium) {
+                  const ok = await confirmWithHostOrBrowser({
+                    title: "Restore Compendium backup",
+                    message: `Restore settings and links from this backup into "${compendium.name}"? Existing locked entries are skipped.`,
+                    confirmLabel: "Restore backup",
+                    confirmVariant: "primary",
+                  });
+                  if (!ok) return;
+                }
+                setBackupBusy(true);
+                try {
+                  const result = await importCompendiumBackupApi(parsed, compendium?.id);
+                  const extras = [
+                    result.skippedLocked > 0 ? `${result.skippedLocked} locked skipped` : "",
+                    result.unmatchedEntries > 0 ? `${result.unmatchedEntries} entries not found` : "",
+                    result.unmatchedTargets > 0 ? `${result.unmatchedTargets} link targets not found` : "",
+                  ].filter(Boolean);
+                  toast.success(
+                    `Restored ${result.restoredLinks} links across ${result.updatedEntries} entries (${result.matchedLorebooks} lorebooks)${extras.length > 0 ? ` · ${extras.join(", ")}` : ""}`,
+                  );
+                  await onImported?.(result);
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not import Compendium backup");
+                } finally {
+                  setBackupBusy(false);
+                }
+              })();
+            }}
+          />
+          <button
+            type="button"
+            disabled={saving || backupBusy}
+            onClick={() => importInputRef.current?.click()}
+            data-lm-tap
+            title={
+              compendium
+                ? "Restore settings and relations from a backup JSON into this Compendium"
+                : "Create a Compendium and restore relations from a backup JSON file"
+            }
+            className="mari-chrome-control mari-chrome-control--small"
+          >
+            <Upload size="0.75rem" />
+            Import backup
+          </button>
         </div>
         <div className="flex items-center gap-2">
           <button
